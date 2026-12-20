@@ -553,3 +553,14 @@
   - `S08 Pure Torsion (20×8×8)`: 6/6 통과 (`pcg C0 2.6s/0.00%/100.0%`, `kratos_only 22.8s/0.00%/100.0%`, `pcg C1 90.3s/0.02%/98.6%`, `td ON 68.9s/0.41%/97.7%`, `td OFF 26.2s/0.58%/96.3%`).
   - `S08 Michell (24×6×12)`: `pcg C0 7.3s/0.00%/100.0%`, `kratos_only 35.5s/0.00%/100.0%`, `pcg C1 164.1s/0.12%/85.3%`, `td ON 133.9s/7.81%/79.7%` (`OFF 34.2s/17.83%/76.3%`).
 - **GitHub 출고**: `main` 브랜치 초기화 및 `https://github.com/WonhoLee1/wht-hto.git` 커밋·푸시 진행.
+
+
+## Turn 26 (2026-12-21) — 마스터플랜(`v3.0.1`) 및 전 문서 동기화 · `108 passed` 단일 회귀 · GitHub 푸시
+
+- **문서 동기화**:
+  - `docs/MASTER_PLAN_PRD_TDD.md` (`v3.0.1`): 헤더, §2.2 `FR-07` 표준 솔버명(`auto`, `fem_3d`, `hidenn_td`, `hidenn_pcg` + 별칭/`kratos_only`), §4.5 `S06~S08` 6종 솔버 실측·분리 컬러바 수치, §5 저장소 구조(18개 테스트 모듈 및 신규 코어 모듈), §8.1 `13/13 Done` 요약·후속 선택 확장 목록, §8.2 `v3.0.1` 누적 로그.
+  - `README.md`: 테스트 수(`108 passed: CPU 99 + Kratos 9`), `v3.0.0` 확장 API 예제 블록, 문서 버전(`v3.0.1`).
+  - `AGENTS.md`: 기준 문서 버전(`v3.0.1`), 솔버 표준명/`effective_solver` 규칙, 회귀 기준선(`108`).
+  - `dev_log/handoff_20261221.md`: 신규 인계 문서 작성(기존 `handoff_20261220.md` 보존).
+- **단일 실행 전체 회귀 검증**: `uv run pytest` → **`108 passed in 60.03s`** (CPU **99** + Kratos **9**, 0 failed).
+- **GitHub 푸시**: `origin/main` (`https://github.com/WonhoLee1/wht-hto.git`) 문서 동기화 커밋 푸시 완료.

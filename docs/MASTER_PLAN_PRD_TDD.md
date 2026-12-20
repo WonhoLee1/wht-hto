@@ -2,7 +2,7 @@
 
 > **문서 성격**: 본 문서는 다물체 동역학(MBD) 기반 로봇 프레임의 초고속 동적 위상최적화(Dynamic Topology Optimization) 프레임워크 `WHT-HTO`의 마스터플랜(Master Plan), 제품 요구사항 정의서(PRD), 기술 설계서(TDD), 문헌 자기검증표, 그리고 기능 구현·변경·개선 이력 관리 대장(Living Document)을 통합한 단일 기준 문서(Single Source of Truth)입니다.
 >
-> **문서 버전**: `v3.0.0 (Current Implemented State; 설계 기준선 v1.5.0)` | **기준일**: `2026-12-21` | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI) 프레임워크 구현 및 검증 통합 기준 문서
+> **문서 버전**: `v3.0.1 (Current Implemented State; 설계 기준선 v1.5.0)` | **기준일**: `2026-12-21` | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI) 프레임워크 구현 및 검증 통합 기준 문서
 
 ## 1. 배경, 개발 필요성 및 개발 원칙
 
@@ -96,7 +96,7 @@
 | **FR-04** | **동적 관성력 & Inertia Relief** | 강체 모션으로부터 요소별 D'Alembert 관성력(병진·원심·오일러·중력)을 체적력으로 인가하고, Free-Free 프레임에는 **관성 완화(Inertia Relief)** 지원. | P0 | 자유낙하/순수회전 해석해 및 Kratos 기준해 대비 평형 오차 `< 1e-10`. | 
 | **FR-05** | **시변 하중 추출 & 멀티로드 TO** | 시계열 동적 응답에서 동적 변형에너지 피크·방향 엔벨로프·클러스터링으로 핵심 시점 $\{t_1^*, \dots, t_S^*\}$의 ESL을 추출해 **멀티로드 컨디션 TO** 수행. | P0 | 다중 ESL 가중/KS Min-Max 목적함수 단조 수렴 확인. | 
 | **FR-06** | **다중 동작(Multi-Motion) 통합 TO** | 여러 로봇 동작 시나리오 $\{ \mathcal{M}_1, \dots, \mathcal{M}_K \}$ 동시 입력 시 전 동작을 만족하는 **단일 통합 최적 구조** 도출. | P1 | 단일 동작 특화 형상 대비 전 동작 Worst-case 응력/처짐 개선 입증. | 
-| **FR-07** | **선택형 솔버 & 하이브리드 모드** | `solver_mode` 옵션으로 `c_hidenn_td` (1D 분리), `hidenn_fem` (Warp/JAX 3D AD), `jax_rom` (INN-TD/POD), **`kratos_only` (Kratos 10.4.4 단독 해석·최적화)**, **`hidenn_kratos_hybrid` (HiDeNN 탐색 + Kratos 보완/보정)** 선택 지원. | P0 | 동일 벤치마크에서 모드별 속도·정확도·메모리 자동 비교 리포트 출력. | 
+| **FR-07** | **선택형 솔버 & 하이브리드 모드** | `solver_mode` 표준명 `auto` (`n_dof < 25,000 → fem_3d`, 이상 `hidenn_pcg`), `fem_3d`, `hidenn_td` (순수 1D 분리 PGD-ALS, `inn_enhanced`), `hidenn_pcg` (1D 분리 + 행렬-프리 Jacobi-PCG, `use_chidenn` 3축 합성곱 패치) + 구 별칭(`c_hidenn_td`/`hybrid_pgd_pcg`) 자동 매핑(`metadata["effective_solver"]`), **`kratos_only`** (`run_kratos_only_case` 실시간 Kratos `10.4.4` 단독 최적화), **`hidenn_kratos_hybrid`** (HiDeNN 탐색 + Kratos 독립 검증/보정) 지원. | P0 | 동일 벤치마크에서 모드별 `C_final`, `C_Kratos` 오차, `IoU`, 소요 시간 자동 비교 리포트 출력. | 
 | **FR-08** | **동적 ESL 재추출 루프** | 설계 $\rho^{(k)}$ 변동에 따라 고유모드($f_1 \dots f_m$) 및 과도 동적 응답을 재계산해 $\mathbf{f}_{\text{ESL}}(\rho^{(k)})$를 주기적으로 갱신. | P0 | Outer ESL 루프 2회 이상 갱신 시 ESL 수렴 오차 `< 5%` 및 Kratos 검증 $f_1 \ge f_{\min}$. | 
 | **FR-09** | **모션·하중 변경 시 초고속 재최적화** | 고정 모델에서 새 모션·하중 입력 시 Warm-Start + Warp/JAX `C-HiDeNN-TD`/`INN-TD`로 Cold Kratos FEM 대비 수십 배 빠르게 새 위상 도출(타당성 범위 내). | P1 | Cold Kratos 대비 `>= 10×` 가속 + Kratos 독립 검증 오차 `< 10%`. | 
 | **FR-10** | **성능 재검토 & 정적 vs 동적 실증** | 초기 vs 최적 형상의 전 모션 구간 응력($\sigma_{\text{vM}}$ P99/Max), 변형률($\varepsilon_{\text{eq}}$), 변위, $f_1$, 체적 변화를 리포트하고, **단일 정적 피크 TO vs 동적 ESL TO**의 실 모션 성능 비교 실증 제공. | P0 | Kratos Implicit Dynamic 기준 동적 ESL TO의 피크 동적 응력·에너지 우월성 정량 입증. | 
@@ -283,9 +283,9 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **`S03`** | **3D L-Bracket** (응력 집중 + 변위 제어) | 비설계 영역(Void cutout + 체결부), **P-norm 응력 제약**, **변위 프로파일(`SPCD`)** 동시 테스트 | 재진입 코너 응력 완화율(Kratos 정밀 $\sigma_{\text{vM}}$ 검증), `SPCD` 반력 일치성 | 
 | **`S04`** | **3D Multi-Load Box/Bridge** (복합 하중) | 굽힘 + 비틀림 + 축력 6-DoF 다중 하중, **RBE2/RBE3** 결합, 가중합 vs KS Min-Max | 다중 하중 균형 강성, RBE2 vs RBE3 국부 응력 비교, Kratos OptApp 대비 가속 배수 | 
 | **`S05`** | **제조 공정 제약 통합 검증 블록** | 동일 하중 조건에 `Single/Split Draw`, `Extrusion`, `AM 45° Overhang`, `Cyclic Symmetry` 개별·조합 적용 | 언더컷/오버행 위반율 `= 0%`, 공정 제약 유무에 따른 컴플라이언스 트레이드오프 및 시간 비교 | 
-| **`S06`** | **3D True Half-MBB Beam** (HiDeNN vs Kratos) | `30×6×10` (`10 mm`, `1,800` el, `7,161` DoF), `x=0` `ux=0` + 우하단 `uz=0` 분리 롤러 BC, `OC` / `NLopt MMA` | **C-HiDeNN-TD (`0 B 3D K`) vs Full 3D FEM / Kratos `10.4.4`** 1:1 비교 (`OC IoU=84.9%`, `MMA IoU=67.6%`, `2/2 OK`) | 
-| **`S07`** | **3D Arch Bridge** (HiDeNN vs Kratos) | `30×6×10` (`10 mm`, `1,800` el), 상판 `Fz=-2000 N`, `Pinned-Pinned` vs `Pinned-Roller` Rank-1 분리 핀선 BC | **C-HiDeNN-TD (`0 B 3D K`, `pen=1e3, M=18`) vs Kratos `10.4.4`** 1:1 비교 (`Arch IoU=80.5%`, `Roller IoU=51.7%`, `2/2 OK`) | 
-| **`S08`** | **3D Pure Torsion & Michell** (HiDeNN vs Kratos) | 순수 비틀림 `20×8×8` (`Mx=100 N·m, vf=0.46`) + Michell 외팔보 `24×6×12` (`Fz=-1000 N, vf=0.30`) | **C-HiDeNN-TD (`0 B 3D K`) vs Kratos `10.4.4`** 1:1 비교 (`Torsion IoU=96.7%`, `Michell IoU=72.0%`, `2/2 OK`) | 
+| **`S06`** | **3D True Half-MBB Beam** (6종 솔버 vs Kratos) | `30×6×10` (`10 mm`, `1,800` el, `7,161` DoF), `x=0` `ux=0` + 우하단 `uz=0` 분리 롤러 BC, OC 35회 | **6/6 통과** (`hidenn_pcg C0 8.6s err=0.00% IoU=100.0%`, `kratos_only 28.4s 0.00%/100.0%`, `hidenn_td ON 2.33%/90.7%` vs `OFF 3.01%/88.5%`, `pcg C1 0.07%/91.6%`) | 
+| **`S07`** | **3D Arch Bridge** (6종 솔버 · 분리 컬러바) | `30×6×10` (`10 mm`, `1,800` el), 상판 `Fz=-2000 N`, `Pinned-Pinned` vs `Pinned-Roller` 분리 핀선 BC, 독립 MPa 컬러바 | `pcg C0`·`kratos_only` **`0.00%/100.0%`**, `PP td ON 1.30%/87.6%` (`OFF 23.83%/73.9%`), `PR td ON 91.61%/56.6%` (`OFF 340.31%/51.3%`), `pcg C1 PP 149.45%/88.2%`·`PR 57.52%/84.4%` | 
+| **`S08`** | **3D Pure Torsion & Michell** (6종 솔버 · 독립 컬러바) | 순수 비틀림 `20×8×8` (`Mx=100 N·m, vf=0.46`) + Michell 외팔보 `24×6×12` (`Fz=-1000 N, vf=0.30`), 독립 MPa 컬러바 | 비틀림 **6/6 통과** (`pcg C0 2.6s 0.00%/100.0%`, `pcg C1 0.02%/98.6%`, `td ON 0.41%/97.7%`); Michell `pcg C0 7.3s 0.00%/100.0%`, `pcg C1 0.12%/85.3%`, `td ON 7.81%/79.7%` (`OFF 17.83%/76.3%`) | 
 
 * **빠른 시작 및 오프라인 HTML 해설 포털**: `examples/quickstart_high_level_api.py` (`12×6×6`, `outputs/quickstart/`)와 전 13종 예제(`QS` + `S01~S08` + `D01~D04`)의 PNG 대시보드·친절한 해설을 묶은 오프라인 포털(`examples/benchmark_guides.py` → `outputs/index.html`, 총 14개 HTML)이 자동 생성됩니다.
 
@@ -401,16 +401,21 @@ wht-hto/
 │   └── benchmark_static_vs_dynamic.yaml # 단일 정적 피크 vs 동적 ESL 실증 벤치마크 설정
 ├── src/
 │   └── wht_hto/
-│       ├── __init__.py
+│       ├── __init__.py                  # 최상위 통합 공개 API (`__version__ = "3.0.0"`)
+│       ├── api.py                       # DesignProblem / OptimizationResult (solver_mode 통일, NLopt, Outer ESL)
+│       ├── cli.py                       # wht-hto-info / wht-hto-app CLI 진입점
 │       ├── config.py                    # Pydantic 스키마 (단위계, device, 공정제약 상호배타 검증)
+│       ├── examples_catalog.py          # 대표 위상최적화 모델 7종 (M01~M07) 프리셋 카탈로그
+│       ├── loadcases.py                 # ForceLoadCase / EnforcedMotionLoadCase / DynamicMBDLoadCase / LoadCaseSet
 │       ├── backends/                    # Windows CPU / GPU 이중 가속 추상화 계층
 │       │   ├── device_manager.py        # `cpu` / `cuda` / `auto` 감지 및 백엔드 라우터
 │       │   ├── warp_backend.py          # NVIDIA Warp (`warp-lang`) Windows CUDA/CPU 커널 & AD
 │       │   └── jax_backend.py           # JAX AD / 1D-TD / INN-TD 연산 및 Warp 인터롭
 │       ├── geometry/
-│       │   ├── mesh_model.py            # MeshModel (정형 H8 / 비정형 Tet4·Hex8 / 설계·비설계 영역)
+│       │   ├── mesh_model.py            # StructuredHexMesh3D (정형 H8, S0_centroid, 집중 질량)
+│       │   ├── unstructured_mesh.py     # UnstructuredMesh3D (Tet4/Hex8 `.mdpa`/`.vtk`/Gmsh v2.2 `.msh` 파서·무손실 `.mdpa` 라이터)
 │       │   ├── mpc_coupling.py          # RBE2 / RBE3 다점 구속 및 6-DoF 축면 분산기
-│       │   └── voxel_sdf.py             # CAD/STL → 복셀 SDF 변환 및 Void Padding
+│       │   └── voxel_sdf.py             # SDF / 비정형 메시 / 닫힌 삼각형 표면 복셀화 & Void Padding 라우터
 │       ├── mbd/
 │       │   ├── base_adapter.py          # BaseMBDAdapter (하중/변위/모션 통합 인터페이스)
 │       │   ├── csv_mujoco_adapter.py    # MuJoCo / CSV 시계열 로더 + 로컬↔글로벌 SO(3) 변환
@@ -426,8 +431,9 @@ wht-hto/
 │       │   ├── base_solver.py           # BasePhysicsSolver 공통 인터페이스
 │       │   ├── chidenn_1d_basis.py      # 1D C-HiDeNN (p, s, a) 형상함수 (경계 MLS 완전성 보장)
 │       │   ├── nonneg_cp_hals.py        # 비음수 HALS CP 분해기 (SPD 보장, Warp/JAX 가속)
-│       │   ├── chidenn_td_solver.py     # Data-Free 1D 분리 C-HiDeNN-TD / PGD 솔버
-│       │   ├── hidenn_fem_solver.py     # Warp/JAX 기반 미분가능 3D HiDeNN-FEM 솔버
+│       │   ├── chidenn_td_solver.py     # Data-Free 1D 분리 PGD-ALS (`hidenn_td`) / 행렬-프리 PCG (`hidenn_pcg`) / 3축 C-HiDeNN
+│       │   ├── node_morphing_td.py      # 비균일 1D 노드 모핑 격자(`MorphedGrid1D`) 분리 PGD 연산자
+│       │   ├── hidenn_fem_solver.py     # Warp/JAX 기반 미분가능 3D HiDeNN-FEM 인터페이스 (후속 확장 scaffold)
 │       │   └── rom_inn_surrogate.py     # 선형중첩 기저 / INN-TD / POD 파라메트릭 가속기
 │       ├── kratos_adapter/              # Kratos Multiphysics 10.4.4 공식 통합 어댑터
 │       │   ├── mdpa_bridge.py           # MeshModel ↔ Kratos .mdpa / ModelPart 양방향 변환기
@@ -456,26 +462,41 @@ wht-hto/
 ├── examples/
 │   ├── quickstart_high_level_api.py     # 최상위 API 빠른 시작 (`12×6×6` 영구 대시보드 PNG/JSON)
 │   ├── benchmark_guides.py              # 전 13종 예제 오프라인 HTML 해설 및 outputs/index.html 생성기
+│   ├── pgd_accuracy_limit_demo.py       # 저모드 분리 PGD 정확도 한계 진단 데모 스크립트
 │   ├── stage1_static/                   # [1단계] C-HiDeNN-TD-TO 정적 표준 벤치마크 & Kratos 시간/정확도 비교
 │   │   ├── s01_3d_cantilever_scaling.py # 3D Cantilever (`12×6×6`·`48×12×12`·`18×6×6` TO PGD vs FEM)
 │   │   ├── s02_3d_mbb_symmetry.py       # 3D MBB Beam (대칭 BC, MINDIM, NLopt LD_CCSAQ vs OC)
 │   │   ├── s03_lbracket_stress_spcd.py  # 3D L-Bracket (P-norm 응력 제약 + 변위 프로파일 SPCD)
 │   │   ├── s04_multiload_rbe_box.py     # 3D Multi-Load 굽힘+비틀림 (RBE2/RBE3, KS Min-Max)
 │   │   ├── s05_mfg_constraints_suite.py # 주조 Draw / Extrusion / AM Overhang / Symmetry 검증
-│   │   ├── s06_3d_true_mbb_roller.py    # 3D True Half-MBB (`30×6×10` 롤러 BC, OC vs NLopt MMA)
-│   │   ├── s07_3d_arch_bridge.py        # 3D Arch Bridge (`30×6×10` Pinned-Pinned vs Pinned-Roller)
-│   │   └── s08_3d_torsion_and_michell.py # 3D 순수 비틀림 튜브(`20×8×8`) + Michell 외팔보(`24×6×12`)
+│   │   ├── s06_3d_true_mbb_roller.py    # 3D True Half-MBB (`30×6×10` 롤러 BC, 6종 솔버 비교)
+│   │   ├── s07_3d_arch_bridge.py        # 3D Arch Bridge (`30×6×10` PP vs PR, 분리 컬러바 · 6종 솔버)
+│   │   └── s08_3d_torsion_and_michell.py # 3D 순수 비틀림(`20×8×8`) + Michell(`24×6×12`), 독립 컬러바 · 6종 솔버
 │   └── stage2_dynamic/                  # [2단계] 동적 하중 · MBD · ESL · Kratos Implicit Dynamic 검증
 │       ├── d01_eigenfreq_frf_beam.py    # 고유진동수 최대화(max f1) 및 조화 가진 FRF 검증
 │       ├── d02_transient_pulse_esl.py   # 과도 충격·사인파 ESL TO vs Kratos Implicit Dynamic
 │       ├── d03_robot_frame_mbd_proof.py # MuJoCo 6-DoF+관성력 TO 및 정적 피크 vs 동적 ESL 실증
 │       └── d04_multi_motion_reopt.py    # 다중 동작 통합 구조 & 모션 변경 초고속 재최적화 벤치마크
-└── tests/
-    ├── test_windows_backends.py         # Warp CPU/GPU 및 JAX 인터롭·디바이스 전환 테스트
+└── tests/                               # 전체 18개 테스트 모듈 (108 passed: CPU + Kratos 10.4.4)
+    ├── conftest.py
+    ├── test_advanced_theory.py
+    ├── test_app_and_7models.py
+    ├── test_benchmarks_and_warmstart.py
     ├── test_chidenn_kronecker_equiv.py  # 1D 분리 연산자 vs 3D FEM 에너지 오차 < 1e-12 검증
+    ├── test_code_review_hardening.py
+    ├── test_config_and_backends.py      # CPU/GPU 백엔드 전환 및 스키마 검증
+    ├── test_extended_manufacturing.py   # 3-pln-xyz / cyclic / split·radial draw / MAXDIM FD 검증 (11건)
+    ├── test_inertia_relief.py           # Free-Free Inertia Relief 자가평형·3-2-1 불변성 검증 (5건)
+    ├── test_kratos_10_4_4_adapter.py    # Kratos 10.4.4 모달·Implicit Dynamic 연동 테스트
+    ├── test_library_api.py              # 패키지 메타데이터(3.0.0)·API·설정 검증
+    ├── test_manufacturing_filters.py    # 기본 공정 필터·민감도(FD) 검증
     ├── test_mbd_inertia_spcd.py         # 로컬↔글로벌 변환, D'Alembert 관성력, SPCD 반력 검증
-    ├── test_manufacturing_filters.py    # Draw/Extrusion/Overhang/Symmetry 기하·민감도(FD) 검증
-    └── test_kratos_10_4_4_adapter.py    # Kratos 10.4.4 모달·Implicit Dynamic·OptApp 연동 테스트
+    ├── test_nlopt_multiconstraint.py    # NLopt LD_CCSAQ/LD_MMA 다중 제약 4종 FD 검증
+    ├── test_outer_esl_and_inertia_sens.py # Outer ESL 재추출 및 관성 민감도 FD 검증
+    ├── test_pgd_and_verification.py     # 솔버 네이밍/별칭, 3축 C-HiDeNN, INN ON/OFF, kratos_only, 과도감사
+    ├── test_pgd_matrix_free_solver.py   # Matrix-Free PGD/ALS, MorphedGrid1D, SeparatedPenaltyBC
+    ├── test_unstructured_mesh_and_sdf.py # Tet4/Hex8 파서·.mdpa/.vtk 왕복·SDF/표면 복셀화 검증 (10건)
+    └── test_visualization_dashboards.py # 대시보드 PNG(공유/분리 컬러바)·오프라인 HTML 포털 검증
 
 
 
@@ -549,6 +570,8 @@ wht-hto/
 | **F-12** | 2-Stage 기술 검증 벤치마크 스위트 (Stage 1 정적 S01\~S08 · Stage 2 동적 D01\~D04) | Phase 2\~4 | `Done` | `examples/stage1_static/`, `examples/stage2_dynamic/` | 전 13종 예제 완료; `S06~S08` 6종 솔버(`fem_3d`, `hidenn_td` OFF/ON, `hidenn_pcg` C0/C1, `kratos_only`) 실측·S07/S08 케이스별 독립 MPa 컬러바·14개 HTML 포털(`broken=0, bom=0`) 완료 |
 | **F-13** | 실전 가드레일 (FP64/FP32 정밀도 계약 · MBD 전처리 · 3D 연결성 게이트) | MVP-1 | `Done` | `backends/`, `mbd/signal_conditioning.py`, `verification/connectivity_gate.py` | `FP64` 기본 계약·MBD 저역통과 필터/리샘플링/합력 검증·26-연결 H8 연결성 게이트 및 부유 섬 정리 완료 |
 
+> **상태 요약 (`v3.0.1`)**: 핵심 기능 **13/13 `Done`**. 후속 선택 확장(Optional Phase 3~4)으로는 ① 비정형 3D 미분가능 `HiDeNNFEMSolver3D` (`hidenn_fem_solver.py` scaffold), ② `CyIPOPT (IPOPT)` 선택 백엔드(`ipopt_optimizer.py`), ③ 진성 Craig-Bampton CMS 축소(`modal_cms.py`)·1D 분리 고유치(`modal_1d_td.py`)·INN-TD 대리모델(`rom_inn_surrogate.py`) 고도화, ④ NVIDIA CUDA GPU 장비 확보 후 `@pytest.mark.cuda` 및 CPU↔CUDA 해 오차 `< 1e-5` 실측이 남아 있습니다.
+
 ### 8.2 변경 및 개선 이력 로그 (Change & Improvement Log)
 
 | 버전 | 일자 | 구분 | 변경 / 개선 내용 | 근거 및 정량 효과 | 
@@ -582,4 +605,5 @@ wht-hto/
 | `v2.8.0` | 2026-12-20 | 고해상도 교과서 대표 정적 벤치마크 3종(`S06`~`S08`) & 성분별 롤러 BC(`fixed_dofs`) 추가 | ① `api.py`·`implicit_dynamic.py`: `DesignProblem(..., fixed_dofs=...)` 및 `run_kratos_static_verification(..., fixed_dofs=...)` 성분별 Dirichlet/롤러 경계조건 지원 추가(롤러 BC 시 Full 3D FEM 자동 라우팅). ② `s06_3d_true_mbb_roller.py` (`30×6×10`, `1,800` el, `7,161` DoF, 진짜 Half-MBB 대칭/롤러 BC, `OC` vs `NLopt MMA`). ③ `s07_3d_arch_bridge.py` (`30×6×10`, `1,800` el, 상판 균일 `Fz=-2000 N`, `Pinned-Pinned` 아치교 vs `Pinned-Roller` 단순지지교). ④ `s08_3d_torsion_and_michell.py` (`20×8×8` 순수 비틀림 중공 튜브 `Mx=100 N·m, vf=0.46` + `24×6×12` Michell 대칭 외팔보 `vf=0.30`). ⑤ `benchmark_guides.py`: `S06~S08` 해설 HTML 및 `outputs/index.html` 포털 통합(**13 예제, 총 14 HTML**). ⑥ `test_benchmarks_and_warmstart.py`: 롤러 BC FD 민감도·Kratos 정합 테스트 2건 신설. | 총 **73 passed** (CPU 65 + Kratos 8), scoped `ruff (E4,E7,E9,F)` 0건, **14개 HTML(이미지 33·링크 119) 전원 유효**; **`S06`** `OC C=63.15/MMA 65.51, Mnd=6.75~8.52%, Kratos u_err=3.76~4.75e-12, 2/2 OK`, **`S07`** `Arch C=6.60/Roller 18.06, Mnd=5.15~6.90%, Kratos u_err=1.55e-13~1.41e-12, 2/2 OK`, **`S08`** `Torsion C=23.42, Mnd=10.35%, Kratos u_err=1.65e-13`·`Michell C=30.80, Mnd=9.54%, Kratos u_err=6.76e-13, 2/2 OK`. |
 | `v2.8.1` | 2026-12-20 | 롤러 BC 회귀 테스트 안정화 & 마스터플랜 전면 동기화 | ① `tests/test_benchmarks_and_warmstart.py`: `test_design_problem_component_wise_roller_bc_and_fd_gradients` 격자를 `8×2×4` → `10×3×5`(`10 mm` 정육면체, `min_n=3`으로 필터 반경 상한 적용), `beta_max=6.0, n_iter=18` 및 `res.actual_vol_frac` 검증으로 안정화. ② `docs/MASTER_PLAN_PRD_TDD.md`: 문서 헤더(`v2.8.1`), §4.5 Stage 1 표(`S01` 갱신 + `S06~S08` 및 HTML 포털 안내 추가), §5 저장소 구조(`benchmark_dashboard.py`·`benchmark_report_html.py`·`quickstart`·`benchmark_guides`·`S06~S08`), §8.1 기능 상태 보드(`F-01`/`F-02`/`F-03`/`F-05`/`F-08`/`F-09`/`F-10`/`F-13` 현행화) 일괄 동기화. | `uv run ruff check --select E4,E7,E9,F tests/test_benchmarks_and_warmstart.py`: **All checks passed!**; `uv run pytest`: **73 passed in 31.22s** (CPU **65** + Kratos **8**). |
 | `v2.9.0` | 2026-12-20 | `C-HiDeNN-TD` 롤러/핀 분리 BC 통합 및 `S01`·`S06`~`S08` **HiDeNN vs Kratos `10.4.4`** 1:1 비교 대시보드 구축 | ① `chidenn_td_solver.py`: `SeparatedPenaltyBC`, `build_separated_bcs_from_fixed_dofs()`(평면 1D 강제 경계 + 최소 Rank-1 분리 페널티, `penalty_scale=1e3`), 성분별 `solve_pgd_separated_3d()` 확장. ② `api.py`: `DesignProblem.solve()`에 `pgd_n_modes`/`pgd_n_als`/`pgd_tol` 추가 및 롤러/임의 `fixed_dofs`에서도 `solver_mode="c_hidenn_td"` (`0 B 3D K`) 실행 허용. ③ `benchmark_dashboard.py`: `render_paired_comparison_dashboard()` 2×2 레이아웃 확장. ④ `S01` Kratos `10.4.4` 정합 추가 및 `S06`~`S08` 전 케이스를 **C-HiDeNN-TD(`0 B`) vs Full 3D FEM / Kratos `10.4.4`** 1:1 비교 대시보드로 개편(`S07` `penalty_scale=1e3, M=18` 재실행). ⑤ `benchmark_guides.py`: 비교 표·고대비 대각 PGD 주의사항 갱신(14개 HTML 무결성 확인). ⑥ 회귀 테스트 3건 신설(`test_pgd_matrix_free_solver.py` +2, `test_visualization_dashboards.py` +1). | **`76 passed in 33.70s`** (CPU **68** + Kratos **8**), scoped `ruff` **0건**, **14 HTML(33 imgs, 119 hrefs, broken=0)**; **`S08 Torsion`** `IoU=96.7%, C_Kr=23.52 vs 23.45, u_err=6.43e-2`, **`S06 OC`** `IoU=84.9%, C_Kr=64.34 vs 63.64, u_err=6.84e-2`, **`S07 Arch PP`** `IoU=80.5%, C_Kr=6.97 vs 6.61, u_err=4.43e-1`, **`S01 TO`** `IoU=75.0%, C_Kr=121.2 vs 84.0`, **`S08 Michell`** `IoU=72.0%, C_Kr=46.38 vs 31.01`, **`S06 MMA`** `IoU=67.6%, C_Kr=77.67 vs 71.29`, **`S07 Roller PR`** `IoU=51.7%, C_Kr=43.85 vs 18.09`(이전 `1e5/M=16` `93.79` 대비 대폭 개선; 고대비 대각 트러스 저모드 PGD 과소추정 괴리를 Kratos `10.4.4` 게이트가 정확히 포착함을 실증). |
-| `v3.0.0` | 2026-12-21 | 솔버 네이밍 통일·3축 C-HiDeNN·`kratos_only`·과도감사·`F-02/F-04/F-08` 병렬 완성 및 `S06~S08` 6종 솔버 검증 | ① `api.py`·`chidenn_td_solver.py`: 표준 솔버명(`auto`, `fem_3d`, `hidenn_td`, `hidenn_pcg` + 구 별칭 `c_hidenn_td`/`hybrid_pgd_pcg` 매핑, `metadata["effective_solver"]`), 순수 1D PGD-ALS `inn_enhanced` ON/OFF(`3M×3M` Galerkin + 적응형 모드 상한 + Top-4 Back-Fitting), 3축 `use_chidenn` 합성곱 패치 민감도, BLAS `np.matmul` 기반 `matvec` **5.5× 가속**(`129.5→23.4 ms`, `rel_diff=1.71e-16`), Rayleigh `u_init` 웜스타트. ② `kratos_opt_runner.py`·`full_transient_audit.py`: 실시간 Kratos `10.4.4` 단독 최적화(`run_kratos_only_case`, `compute_topology_iou`) 및 초기 vs 최적 과도 감사(`run_full_transient_audit`). ③ 병렬 완성: **`F-04`** Inertia Relief(`inertia_loads.py`), **`F-08`** 확장 제조 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/미분가능 `MAXDIM`), **`F-02`** 비정형 Tet4/Hex8 `.mdpa`/`.vtk`/Gmsh v2.2 `.msh` 로더 및 SDF/표면 복셀화(`unstructured_mesh.py`, `voxel_sdf.py`), 최상위 `__init__.py`·`api.py` 통합. ④ `benchmark_dashboard.py`: `per_column_colorbar=True` 열별 독립 MPa 컬러바(`S07`, `S08`) 및 `S06~S08` 6종 솔버 비교·14개 HTML 해설 갱신. | 3축 C-HiDeNN 에너지 항등식 **`2.88e-16 / 3.49e-16 < 1e-12`**; **`S06` (`30×6×10`)** 6/6 통과(`pcg C0 8.6s err=0.00% IoU=100.0%`, `kratos 28.4s err=0.00% IoU=100.0%`, `td ON 2.33%/90.7%` vs `OFF 3.01%/88.5%`, `pcg C1 0.07%/91.6%`); **`S07 PP/PR` (`30×6×10`)** `pcg C0 err=0.00% IoU=100.0%`, `kratos err=0.00% IoU=100.0%`, `PP td ON 1.30%/87.6%` vs `OFF 23.83%/73.9%`, `PR td ON 91.61%/56.6%` vs `OFF 340.31%/51.3%`, `pcg C1 PP 149.45%/88.2%`·`PR 57.52%/84.4%`; **`S08 Torsion/Michell`** `Tor` 6/6 통과(`pcg C0 2.6s 0.00%/100.0%`, `pcg C1 0.02%/98.6%`, `td ON 0.41%/97.7%`), `Mic` `pcg C0 7.3s 0.00%/100.0%`, `pcg C1 0.12%/85.3%`, `td ON 7.81%/79.7%` vs `OFF 17.83%/76.3%`; **`F-04/F-08/F-02`** `5+11+10=26` 신규 테스트 통과(전체 **`108 passed`** 목표 최종 확인); **14 HTML(`imgs=33, hrefs=119, broken=0, bom=0`)**. |
+| `v3.0.0` | 2026-12-21 | 솔버 네이밍 통일·3축 C-HiDeNN·`kratos_only`·과도감사·`F-02/F-04/F-08` 병렬 완성 및 `S06~S08` 6종 솔버 검증 | ① `api.py`·`chidenn_td_solver.py`: 표준 솔버명(`auto`, `fem_3d`, `hidenn_td`, `hidenn_pcg` + 구 별칭 `c_hidenn_td`/`hybrid_pgd_pcg` 매핑, `metadata["effective_solver"]`), 순수 1D PGD-ALS `inn_enhanced` ON/OFF(`3M×3M` Galerkin + 적응형 모드 상한 + Top-4 Back-Fitting), 3축 `use_chidenn` 합성곱 패치 민감도, BLAS `np.matmul` 기반 `matvec` **5.5× 가속**(`129.5→23.4 ms`, `rel_diff=1.71e-16`), Rayleigh `u_init` 웜스타트. ② `kratos_opt_runner.py`·`full_transient_audit.py`: 실시간 Kratos `10.4.4` 단독 최적화(`run_kratos_only_case`, `compute_topology_iou`) 및 초기 vs 최적 과도 감사(`run_full_transient_audit`). ③ 병렬 완성: **`F-04`** Inertia Relief(`inertia_loads.py`), **`F-08`** 확장 제조 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/미분가능 `MAXDIM`), **`F-02`** 비정형 Tet4/Hex8 `.mdpa`/`.vtk`/Gmsh v2.2 `.msh` 로더 및 SDF/표면 복셀화(`unstructured_mesh.py`, `voxel_sdf.py`), 최상위 `__init__.py`·`api.py` 통합. ④ `benchmark_dashboard.py`: `per_column_colorbar=True` 열별 독립 MPa 컬러바(`S07`, `S08`) 및 `S06~S08` 6종 솔버 비교·14개 HTML 해설 갱신. | 3축 C-HiDeNN 에너지 항등식 **`2.88e-16 / 3.49e-16 < 1e-12`**; **`S06` (`30×6×10`)** 6/6 통과(`pcg C0 8.6s err=0.00% IoU=100.0%`, `kratos 28.4s err=0.00% IoU=100.0%`, `td ON 2.33%/90.7%` vs `OFF 3.01%/88.5%`, `pcg C1 0.07%/91.6%`); **`S07 PP/PR` (`30×6×10`)** `pcg C0 err=0.00% IoU=100.0%`, `kratos err=0.00% IoU=100.0%`, `PP td ON 1.30%/87.6%` vs `OFF 23.83%/73.9%`, `PR td ON 91.61%/56.6%` vs `OFF 340.31%/51.3%`, `pcg C1 PP 149.45%/88.2%`·`PR 57.52%/84.4%`; **`S08 Torsion/Michell`** `Tor` 6/6 통과(`pcg C0 2.6s 0.00%/100.0%`, `pcg C1 0.02%/98.6%`, `td ON 0.41%/97.7%`), `Mic` `pcg C0 7.3s 0.00%/100.0%`, `pcg C1 0.12%/85.3%`, `td ON 7.81%/79.7%` vs `OFF 17.83%/76.3%`; **`F-04/F-08/F-02`** `5+11+10=26` 신규 테스트 통과(전체 **`108 passed`**); **14 HTML(`imgs=33, hrefs=119, broken=0, bom=0`)**. |
+| `v3.0.1` | 2026-12-21 | 마스터플랜 및 전 문서 전면 동기화 & `108`건 단일 회귀 확인 | ① `MASTER_PLAN_PRD_TDD.md`: 헤더(`v3.0.1`), §2.2 `FR-07` 표준 솔버명(`hidenn_td`/`hidenn_pcg` + 별칭/`kratos_only`), §4.5 Stage 1(`S06~S08` 6종 솔버 실측·분리 컬러바), §5 저장소 구조(18개 테스트 모듈·신규 코어 모듈), §8.1 핵심 `13/13 Done` 및 후속 선택 확장 명시. ② `README.md`: 테스트 수(`108 passed: CPU 99 + Kratos 9`)·`v3.0.0` 확장 API 스니펫·문서 버전 동기화. ③ `AGENTS.md`: 기준 문서 버전(`v3.0.1`)·솔버 표준명 규칙·회귀 기준선(`108`) 반영. ④ `dev_log/handoff_20261221.md` 신설(기존 `handoff_20261220.md` 보존) 및 `conversation_log_20261220.md` Turn 26 기록. | 단일 실행 `uv run pytest`: **`108 passed in 60.03s`** (CPU **99** + Kratos **9**), GitHub `origin/main` (`5f039e0` + 문서 동기화 커밋) 푸시 완료. |

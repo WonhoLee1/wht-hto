@@ -25,7 +25,7 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 76 passed: CPU 68 + Kratos 8)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 108 passed: CPU 99 + Kratos 9)
 uv run pytest
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행
@@ -86,6 +86,20 @@ res.export_vtk("out/design.vtk")
 res.export_kratos_case("out/kratos_case")
 res.export_report_json("out/report.json")
 res.plot_3d(save_path="out/design_3d.png")
+
+# (E) v3.0.0 확장 API (Kratos 단독 최적화 · 과도 감사 · Inertia Relief · 확장 제조 제약 · 비정형 메시/SDF)
+from wht_hto import (
+    run_kratos_only_case,
+    run_full_transient_audit,
+    solve_inertia_relief_static,
+    apply_split_draw_3d,
+    apply_radial_draw_3d,
+    compute_maxdim_penalty_with_grad,
+    load_unstructured_mesh,
+    voxelize_sdf_fn,
+    voxelize_surface_triangles,
+)
+# 구 별칭 c_hidenn_td -> hidenn_td, hybrid_pgd_pcg -> hidenn_pcg 자동 매핑 지원
 ```
 
 ---
@@ -130,7 +144,7 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 ---
 
 ## 5. 핵심 문서
-- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.0.0`)
+- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.0.1`)
 - `outputs/index.html` — 전 13종 벤치마크 오프라인 HTML 해설 포털 (총 14개 HTML)
 - `AGENTS.md` — 로컬 AI 코딩 에이전트(Antigravity) 전용 개발 규칙 (CPU 테스트 / GPU 이중 백엔드 유지 원칙 포함)
 - `docs/LITERATURE_AUDIT.md` — 이론별 참고 문헌 및 핵심 수식 정리
