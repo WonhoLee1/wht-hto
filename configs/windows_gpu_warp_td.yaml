@@ -1,0 +1,33 @@
+project_name: "robot_frame_warp_td"
+units: "mm_N_MPa_tonne_s"
+compute:
+  device: "auto"          # "cpu" | "cuda" | "auto"
+  backend: "warp"         # "warp" | "jax" | "numpy"
+  precision: "fp64"       # "fp64" (mandatory for solver/eigen/opt) | "mixed"
+solver:
+  mode: "hidenn_kratos_hybrid"  # "c_hidenn_td" | "hidenn_fem" | "jax_rom" | "kratos_only" | "hidenn_kratos_hybrid"
+  use_chidenn_x: true
+  p_order: 2
+  s_patch: 1
+  a_dilation: 2.5
+  rank_rho: 14
+  n_modes_pgd: 12
+  adaptive_rank_tol: 0.05
+optimization:
+  optimizer: "nlopt_ccsaq"      # "nlopt_mma" | "nlopt_ccsaq" | "native_oc" | "cyipopt" | "kratos_optapp"
+  vol_frac: 0.30
+  f_min_hz: 80.0
+  n_outer_esl: 3
+  n_inner_iter: 20
+  continuation_beta: [1.5, 3.0, 6.0, 10.0]
+manufacturing:
+  mindim_mm: 15.0
+  symmetry: "none"              # "none" | "1-pln-y" | "1-pln-z" | "2-pln-yz" | "cyclic"
+  process_constraint: "none"    # "none" | "single_draw" | "split_draw" | "extrusion" | "am_overhang"
+  process_axis: [0.0, 0.0, 1.0]
+  overhang_angle_deg: 45.0
+verification:
+  enable_kratos_gate: true
+  kratos_dynamic_mode: "both"   # "modal" | "implicit_dynamic" | "both"
+  gap_alert_pct: 10.0
+  enable_connectivity_gate: true

@@ -1,0 +1,21 @@
+project_name: "robot_frame_am_overhang"
+units: "mm_N_MPa_tonne_s"
+compute:
+  device: "auto"
+  backend: "warp"
+  precision: "fp64"
+solver:
+  mode: "c_hidenn_td"
+  rank_rho: 14
+  n_modes_pgd: 12
+optimization:
+  optimizer: "nlopt_ccsaq"
+  vol_frac: 0.30
+  f_min_hz: 80.0
+manufacturing:
+  mindim_mm: 15.0
+  maxdim_mm: 45.0
+  symmetry: "1-pln-y"
+  process_constraint: "am_overhang"
+  process_axis: [0.0, 0.0, 1.0]
+  overhang_angle_deg: 45.0

@@ -1,0 +1,20 @@
+project_name: "static_peak_vs_dynamic_esl_proof"
+units: "mm_N_MPa_tonne_s"
+compute:
+  device: "auto"
+  backend: "warp"
+  precision: "fp64"
+solver:
+  mode: "c_hidenn_td"
+  rank_rho: 14
+  n_modes_pgd: 12
+optimization:
+  optimizer: "nlopt_ccsaq"
+  vol_frac: 0.30
+  f_min_hz: 80.0
+  n_outer_esl: 2
+  n_inner_iter: 15
+verification:
+  enable_kratos_gate: true
+  kratos_dynamic_mode: "both"
+  enable_connectivity_gate: true

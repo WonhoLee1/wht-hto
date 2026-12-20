@@ -1,0 +1,18 @@
+project_name: "robot_frame_kratos_only"
+units: "mm_N_MPa_tonne_s"
+compute:
+  device: "cpu"
+  backend: "numpy"
+  precision: "fp64"
+solver:
+  mode: "kratos_only"
+optimization:
+  optimizer: "kratos_optapp"
+  vol_frac: 0.30
+  f_min_hz: 80.0
+  n_outer_esl: 3
+  n_inner_iter: 25
+verification:
+  enable_kratos_gate: true
+  kratos_dynamic_mode: "implicit_dynamic"
+  enable_connectivity_gate: true

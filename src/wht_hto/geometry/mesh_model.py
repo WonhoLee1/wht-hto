@@ -1,0 +1,198 @@
+"""3D structured H8 mesh model with unit-modulus element stiffness, sparse assembly, and design/non-design masks."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from scipy import sparse
+
+
+def unit_h8_stiffness_matrix(dx: float, dy: float, dz: float, nu: float = 0.33) -> np.ndarray:
+    """24x24 H8 hexahedral element stiffness matrix for E = 1.0 (2x2x2 Gauss quadrature, FP64)."""
+    c = 1.0 / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    D = c * np.array(
+        [
+            [1.0 - nu, nu, nu, 0.0, 0.0, 0.0],
+            [nu, 1.0 - nu, nu, 0.0, 0.0, 0.0],
+            [nu, nu, 1.0 - nu, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu), 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu), 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu)],
+        ],
+        dtype=np.float64,
+    )
+    # Local node ordering: (0,0,0),(1,0,0),(1,1,0),(0,1,0),(0,0,1),(1,0,1),(1,1,1),(0,1,1)
+    xi_n = np.array([-1, 1, 1, -1, -1, 1, 1, -1], dtype=np.float64)
+    et_n = np.array([-1, -1, 1, 1, -1, -1, 1, 1], dtype=np.float64)
+    zt_n = np.array([-1, -1, -1, -1, 1, 1, 1, 1], dtype=np.float64)
+    gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
+    detJ = 0.125 * dx * dy * dz
+
+    Ke = np.zeros((24, 24), dtype=np.float64)
+    for xi in gp:
+        for et in gp:
+            for zt in gp:
+                dN_dxi = 0.125 * xi_n * (1.0 + et_n * et) * (1.0 + zt_n * zt)
+                dN_det = 0.125 * (1.0 + xi_n * xi) * et_n * (1.0 + zt_n * zt)
+                dN_dzt = 0.125 * (1.0 + xi_n * xi) * (1.0 + et_n * et) * zt_n
+                dN_dx = dN_dxi * (2.0 / dx)
+                dN_dy = dN_det * (2.0 / dy)
+                dN_dz = dN_dzt * (2.0 / dz)
+                B = np.zeros((6, 24), dtype=np.float64)
+                for a in range(8):
+                    B[0, 3 * a + 0] = dN_dx[a]
+                    B[1, 3 * a + 1] = dN_dy[a]
+                    B[2, 3 * a + 2] = dN_dz[a]
+                    B[3, 3 * a + 0] = dN_dy[a]
+                    B[3, 3 * a + 1] = dN_dx[a]
+                    B[4, 3 * a + 1] = dN_dz[a]
+                    B[4, 3 * a + 2] = dN_dy[a]
+                    B[5, 3 * a + 0] = dN_dz[a]
+                    B[5, 3 * a + 2] = dN_dx[a]
+                Ke += (B.T @ D @ B) * detJ
+    return 0.5 * (Ke + Ke.T)
+
+
+def unit_h8_centroid_stress_matrix(dx: float, dy: float, dz: float, E0: float, nu: float = 0.33) -> np.ndarray:
+    """Compute the `(6, 24)` solid stress operator `S0 = D0 @ B0` at H8 element centroid in FP64.
+
+    Args:
+        dx: Element length along X (mm).
+        dy: Element length along Y (mm).
+        dz: Element length along Z (mm).
+        E0: Base solid Young's modulus (MPa).
+        nu: Poisson's ratio in `[0, 0.5)`.
+
+    Returns:
+        `(6, 24)` `np.float64` matrix mapping 24-DOF element displacement (mm) to Voigt stress (MPa).
+    """
+    c = E0 / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    D0 = c * np.array(
+        [
+            [1.0 - nu, nu, nu, 0.0, 0.0, 0.0],
+            [nu, 1.0 - nu, nu, 0.0, 0.0, 0.0],
+            [nu, nu, 1.0 - nu, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu), 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu), 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu)],
+        ],
+        dtype=np.float64,
+    )
+    xi_n = np.array([-1, 1, 1, -1, -1, 1, 1, -1], dtype=np.float64)
+    et_n = np.array([-1, -1, 1, 1, -1, -1, 1, 1], dtype=np.float64)
+    zt_n = np.array([-1, -1, -1, -1, 1, 1, 1, 1], dtype=np.float64)
+    B0 = np.zeros((6, 24), dtype=np.float64)
+    for a in range(8):
+        dN_dx = 0.25 * xi_n[a] / dx
+        dN_dy = 0.25 * et_n[a] / dy
+        dN_dz = 0.25 * zt_n[a] / dz
+        B0[0, 3 * a + 0] = dN_dx
+        B0[1, 3 * a + 1] = dN_dy
+        B0[2, 3 * a + 2] = dN_dz
+        B0[3, 3 * a + 0] = dN_dy
+        B0[3, 3 * a + 1] = dN_dx
+        B0[4, 3 * a + 1] = dN_dz
+        B0[4, 3 * a + 2] = dN_dy
+        B0[5, 3 * a + 0] = dN_dz
+        B0[5, 3 * a + 2] = dN_dx
+    return D0 @ B0
+
+
+@dataclass
+class StructuredHexMesh3D:
+    """Structured 3D H8 mesh for robot frame design & verification (consistent units, FP64)."""
+
+    nx: int = 24
+    ny: int = 6
+    nz: int = 6
+    Lx: float = 600.0
+    Ly: float = 120.0
+    Lz: float = 120.0
+    E0: float = 70000.0       # MPa (Aluminum)
+    nu: float = 0.33
+    rho_mat: float = 2.7e-9   # tonne / mm^3
+    e_min_ratio: float = 1e-3
+
+    def __post_init__(self) -> None:
+        if min(self.nx, self.ny, self.nz) < 1:
+            raise ValueError("Mesh counts nx, ny, nz must all be >= 1.")
+        if min(self.Lx, self.Ly, self.Lz, self.E0, self.rho_mat) <= 0.0:
+            raise ValueError("Dimensions Lx, Ly, Lz, E0, and rho_mat must be positive.")
+        if not (0.0 <= self.nu < 0.5):
+            raise ValueError(f"Poisson ratio nu must lie in [0, 0.5), got {self.nu}.")
+        self.dx = self.Lx / self.nx
+        self.dy = self.Ly / self.ny
+        self.dz = self.Lz / self.nz
+        self.nnx = self.nx + 1
+        self.nny = self.ny + 1
+        self.nnz = self.nz + 1
+        self.n_elems = self.nx * self.ny * self.nz
+        self.n_nodes = self.nnx * self.nny * self.nnz
+        self.n_dof = 3 * self.n_nodes
+
+        self.xs = np.linspace(0.0, self.Lx, self.nnx, dtype=np.float64)
+        self.ys = np.linspace(-0.5 * self.Ly, 0.5 * self.Ly, self.nny, dtype=np.float64)
+        self.zs = np.linspace(-0.5 * self.Lz, 0.5 * self.Lz, self.nnz, dtype=np.float64)
+
+        X, Y, Z = np.meshgrid(self.xs, self.ys, self.zs, indexing="ij")
+        self.coords = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()])
+
+        # Element connectivity (n_elems, 8) matching unit_h8_stiffness_matrix ordering
+        ix = np.arange(self.nx)[:, None, None]
+        iy = np.arange(self.ny)[None, :, None]
+        iz = np.arange(self.nz)[None, None, :]
+
+        def nid(i, j, k):
+            return (i * self.nny + j) * self.nnz + k
+
+        self.conn = np.stack(
+            [
+                nid(ix, iy, iz),
+                nid(ix + 1, iy, iz),
+                nid(ix + 1, iy + 1, iz),
+                nid(ix, iy + 1, iz),
+                nid(ix, iy, iz + 1),
+                nid(ix + 1, iy, iz + 1),
+                nid(ix + 1, iy + 1, iz + 1),
+                nid(ix, iy + 1, iz + 1),
+            ],
+            axis=-1,
+        ).reshape(-1, 8).astype(np.int32)
+
+        self.elem_centers = np.mean(self.coords[self.conn], axis=1)
+        self.elem_vol = self.dx * self.dy * self.dz
+        self.Ke_unit = unit_h8_stiffness_matrix(self.dx, self.dy, self.dz, self.nu)
+        self.S0_centroid = unit_h8_centroid_stress_matrix(self.dx, self.dy, self.dz, self.E0, self.nu)
+
+        self.axis_A_nodes = np.flatnonzero(np.isclose(self.coords[:, 0], 0.0))
+        self.axis_B_nodes = np.flatnonzero(np.isclose(self.coords[:, 0], self.Lx))
+
+    def assemble_K(self, rho_field: np.ndarray, penal: float = 3.0) -> sparse.csc_matrix:
+        """Assemble global 3D sparse stiffness matrix K(rho) in FP64."""
+        rho_flat = np.asarray(rho_field, dtype=np.float64).ravel()
+        if rho_flat.size != self.n_elems:
+            raise ValueError(f"Expected {self.n_elems} element densities, got {rho_flat.size}.")
+        E_min = self.e_min_ratio * self.E0
+        E_elem = E_min + (rho_flat**penal) * (self.E0 - E_min)
+        edofs = np.empty((self.n_elems, 24), dtype=np.int32)
+        for a in range(8):
+            edofs[:, 3 * a + 0] = 3 * self.conn[:, a] + 0
+            edofs[:, 3 * a + 1] = 3 * self.conn[:, a] + 1
+            edofs[:, 3 * a + 2] = 3 * self.conn[:, a] + 2
+        rows = np.repeat(edofs, 24, axis=1).ravel()
+        cols = np.tile(edofs, (1, 24)).ravel()
+        vals = (E_elem[:, None, None] * self.Ke_unit[None, :, :]).ravel()
+        return sparse.csc_matrix((vals, (rows, cols)), shape=(self.n_dof, self.n_dof))
+
+    def lumped_mass_vector(self, rho_field: np.ndarray, pedersen_cutoff: float = 0.1) -> np.ndarray:
+        """Lumped nodal mass vector with Pedersen (2000) low-density modification to prevent void modes."""
+        rho_flat = np.asarray(rho_field, dtype=np.float64).ravel()
+        if rho_flat.size != self.n_elems:
+            raise ValueError(f"Expected {self.n_elems} element densities, got {rho_flat.size}.")
+        # Pedersen (2000): penalize mass sharply when rho < cutoff so E/M does not vanish
+        rho_m = np.where(rho_flat >= pedersen_cutoff, rho_flat, (rho_flat / pedersen_cutoff) ** 6 * pedersen_cutoff)
+        m_elem = self.rho_mat * self.elem_vol * rho_m
+        m_node = np.zeros(self.n_nodes, dtype=np.float64)
+        np.add.at(m_node, self.conn.ravel(), np.repeat(m_elem / 8.0, 8))
+        return np.repeat(m_node, 3)

@@ -1,0 +1,27 @@
+project_name: "robot_frame_cpu_td"
+units: "mm_N_MPa_tonne_s"
+compute:
+  device: "cpu"
+  backend: "numpy"
+  precision: "fp64"
+solver:
+  mode: "c_hidenn_td"
+  use_chidenn_x: true
+  p_order: 2
+  s_patch: 1
+  a_dilation: 2.5
+  rank_rho: 12
+  n_modes_pgd: 12
+optimization:
+  optimizer: "nlopt_ccsaq"
+  vol_frac: 0.30
+  f_min_hz: 80.0
+  n_outer_esl: 2
+  n_inner_iter: 15
+manufacturing:
+  mindim_mm: 15.0
+  symmetry: "1-pln-y"
+  process_constraint: "none"
+verification:
+  enable_kratos_gate: false
+  enable_connectivity_gate: true

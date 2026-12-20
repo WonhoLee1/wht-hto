@@ -1,0 +1,186 @@
+"""WHT-HTO: Complete High-Level Python Library for 3D Static & Dynamic Topology Optimization."""
+from wht_hto.api import DesignProblem, KratosVerificationReport, OptimizationResult
+from wht_hto.config import (
+    ComputeConfig,
+    FrameworkConfig,
+    ManufacturingConfig,
+    MaterialConfig,
+    OptimizationConfig,
+    SolverConfig,
+    VerificationConfig,
+    load_config,
+)
+from wht_hto.dynamics.esl_extractor import ModalESLExtraction
+from wht_hto.dynamics.transient_newmark import compute_modal_frf
+from wht_hto.examples_catalog import MODEL_CATALOG, build_problem_from_preset, list_models
+from wht_hto.geometry import (
+    UnstructuredMesh3D,
+    VoxelizationResult,
+    export_unstructured_to_mdpa,
+    load_unstructured_mesh,
+    voxelize_sdf_fn,
+    voxelize_surface_triangles,
+    voxelize_unstructured_mesh,
+)
+from wht_hto.kratos_adapter import KratosModalResult, KratosStaticResult, KratosTransientResult
+from wht_hto.kratos_adapter.kratos_opt_runner import (
+    KratosOnlyOptimizationResult,
+    compute_topology_iou,
+    run_kratos_only_case,
+)
+from wht_hto.kratos_adapter.mdpa_bridge import is_kratos_available
+from wht_hto.loadcases import (
+    DynamicMBDLoadCase,
+    EnforcedMotionLoadCase,
+    ForceLoadCase,
+    LoadCaseSet,
+)
+from wht_hto.mbd.inertia_loads import (
+    InertiaReliefResult,
+    build_rigid_body_modes_3d,
+    compute_dalembert_sensitivity_u_dot_df,
+    compute_inertia_relief_loads,
+    solve_inertia_relief_static,
+)
+from wht_hto.mbd.locomotion_profiles import generate_default_70kg_profiles
+from wht_hto.optimization.esl_to_pipeline import OuterESLCycleRecord
+from wht_hto.optimization.manufacturing_filters import (
+    apply_radial_draw_3d,
+    apply_split_draw_3d,
+    compute_maxdim_penalty_with_grad,
+)
+from wht_hto.optimization.nlopt_optimizer import NLoptMMAOptimizer
+from wht_hto.optimization.regularization import (
+    HelmholtzFilter3D,
+    RegularizationConfig,
+    compute_grayness_mnd,
+    heaviside_project_with_deriv,
+    robust_three_field_projections,
+)
+from wht_hto.optimization.responses import (
+    compute_element_von_mises_3d,
+    evaluate_eigenfreq_constraint,
+    evaluate_pnorm_stress_constraint,
+)
+from wht_hto.optimization.warm_start_bank import WarmStartBank, extract_motion_feature_vector
+from wht_hto.solvers.chidenn_td_solver import (
+    CHiDeNNTDSolver3D,
+    PGDSolution3D,
+    SeparatedOperator3D,
+    decompose_load_vector_3d,
+    elastic_bilinear_3x3,
+    solve_hybrid_pgd_pcg,
+    solve_pgd_separated_3d,
+    solve_pure_pgd_als,
+)
+from wht_hto.solvers.node_morphing_td import (
+    MorphedGrid1D,
+    build_morphed_operator_from_field,
+    build_morphed_separated_operator,
+    evaluate_separated_strain_energy,
+    solve_morphed_pgd_displacement,
+)
+from wht_hto.solvers.nonneg_cp_hals import adaptive_nonneg_cp_hals_3d
+from wht_hto.verification.full_transient_audit import (
+    FullTransientAuditResult,
+    PerformanceComparison,
+    run_full_transient_audit,
+)
+from wht_hto.verification.static_vs_dynamic import StaticVsDynamicProof, run_static_vs_dynamic_kratos_proof
+from wht_hto.visualization.benchmark_dashboard import (
+    BenchmarkDashboardBuilder,
+    TopologyPanelSpec,
+    configure_matplotlib_korean,
+)
+from wht_hto.visualization.benchmark_report_html import (
+    BenchmarkHtmlReportBuilder,
+    BenchmarkReportSpec,
+    FigureCard,
+    QaItem,
+)
+
+__version__ = "3.0.0"
+
+__all__ = [
+    "MODEL_CATALOG",
+    "BenchmarkDashboardBuilder",
+    "BenchmarkHtmlReportBuilder",
+    "BenchmarkReportSpec",
+    "CHiDeNNTDSolver3D",
+    "ComputeConfig",
+    "DesignProblem",
+    "DynamicMBDLoadCase",
+    "EnforcedMotionLoadCase",
+    "FigureCard",
+    "ForceLoadCase",
+    "FrameworkConfig",
+    "FullTransientAuditResult",
+    "HelmholtzFilter3D",
+    "InertiaReliefResult",
+    "KratosModalResult",
+    "KratosOnlyOptimizationResult",
+    "KratosStaticResult",
+    "KratosTransientResult",
+    "KratosVerificationReport",
+    "LoadCaseSet",
+    "ManufacturingConfig",
+    "MaterialConfig",
+    "ModalESLExtraction",
+    "MorphedGrid1D",
+    "NLoptMMAOptimizer",
+    "OptimizationConfig",
+    "OptimizationResult",
+    "OuterESLCycleRecord",
+    "PGDSolution3D",
+    "PerformanceComparison",
+    "QaItem",
+    "RegularizationConfig",
+    "SeparatedOperator3D",
+    "SolverConfig",
+    "StaticVsDynamicProof",
+    "TopologyPanelSpec",
+    "UnstructuredMesh3D",
+    "VerificationConfig",
+    "VoxelizationResult",
+    "WarmStartBank",
+    "adaptive_nonneg_cp_hals_3d",
+    "apply_radial_draw_3d",
+    "apply_split_draw_3d",
+    "build_morphed_operator_from_field",
+    "build_morphed_separated_operator",
+    "build_problem_from_preset",
+    "build_rigid_body_modes_3d",
+    "compute_dalembert_sensitivity_u_dot_df",
+    "compute_element_von_mises_3d",
+    "compute_grayness_mnd",
+    "compute_inertia_relief_loads",
+    "compute_maxdim_penalty_with_grad",
+    "compute_modal_frf",
+    "compute_topology_iou",
+    "configure_matplotlib_korean",
+    "decompose_load_vector_3d",
+    "elastic_bilinear_3x3",
+    "evaluate_eigenfreq_constraint",
+    "evaluate_pnorm_stress_constraint",
+    "evaluate_separated_strain_energy",
+    "export_unstructured_to_mdpa",
+    "extract_motion_feature_vector",
+    "generate_default_70kg_profiles",
+    "heaviside_project_with_deriv",
+    "is_kratos_available",
+    "list_models",
+    "load_config",
+    "load_unstructured_mesh",
+    "robust_three_field_projections",
+    "run_full_transient_audit",
+    "run_kratos_only_case",
+    "run_static_vs_dynamic_kratos_proof",
+    "solve_hybrid_pgd_pcg",
+    "solve_inertia_relief_static",
+    "solve_morphed_pgd_displacement",
+    "solve_pgd_separated_3d",
+    "solve_pure_pgd_als",
+    "voxelize_sdf_fn",
+    "voxelize_surface_triangles",
+    "voxelize_unstructured_mesh",
+]

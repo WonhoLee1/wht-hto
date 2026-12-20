@@ -1,0 +1,67 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wht-hto"
+version = "3.0.0"
+description = "MBD-Driven Dynamic Topology Optimization Framework powered by C-HiDeNN-TD, NVIDIA Warp, JAX, NLopt, and Kratos Multiphysics 10.4.4"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = { text = "MIT" }
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "nlopt>=2.7.1",
+    "warp-lang>=1.6.0",
+    "jax>=0.4.30",
+    "meshio>=5.3",
+]
+
+[project.scripts]
+wht-hto-app = "wht_hto.cli:launch_app"
+wht-hto-info = "wht_hto.cli:print_info"
+
+[project.optional-dependencies]
+kratos = [
+    "KratosMultiphysics==10.4.4",
+    "KratosStructuralMechanicsApplication==10.4.4",
+    "KratosOptimizationApplication==10.4.4",
+    "KratosLinearSolversApplication==10.4.4",
+    "KratosMappingApplication==10.4.4",
+]
+ipopt = [
+    "cyipopt>=1.4.1",
+]
+viz = [
+    "pyvista>=0.44",
+    "trimesh>=4.4",
+]
+app = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+dev = [
+    "pytest>=8.2",
+    "mypy>=1.10",
+    "ruff>=0.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wht_hto"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "kratos: requires KratosMultiphysics==10.4.4 installed",
+    "cuda: requires NVIDIA CUDA GPU with warp-lang CUDA runtime",
+    "slow: longer benchmark or end-to-end optimization test",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"

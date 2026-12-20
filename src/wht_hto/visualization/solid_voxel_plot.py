@@ -1,0 +1,80 @@
+"""Exposed-face solid 3D hexahedral voxel block renderer (Poly3DCollection + directional shading; no scatter)."""
+from __future__ import annotations
+
+import matplotlib
+from matplotlib import cm
+from matplotlib.colors import Normalize
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+import numpy as np
+
+
+def render_voxel_blocks_3d(
+    ax,
+    solid: np.ndarray,
+    values: np.ndarray,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    zs: np.ndarray,
+    vmax: float,
+    cmap_name: str = "inferno",
+):
+    """Render exposed outer faces of solid 3D hexahedral voxels with directional Lambert-like shading."""
+    nx, ny, nz = solid.shape
+    cmap = matplotlib.colormaps[cmap_name]
+    norm = Normalize(vmin=0.0, vmax=max(float(vmax), 1e-12))
+
+    pad = np.zeros((nx + 2, ny + 2, nz + 2), dtype=bool)
+    pad[1:-1, 1:-1, 1:-1] = solid
+
+    faces = []
+    face_colors = []
+    dir_specs = [
+        ("z+", ~pad[1:-1, 1:-1, 2:], 1.00),
+        ("y-", ~pad[1:-1, 0:-2, 1:-1], 0.92),
+        ("x+", ~pad[2:, 1:-1, 1:-1], 0.86),
+        ("x-", ~pad[0:-2, 1:-1, 1:-1], 0.78),
+        ("y+", ~pad[1:-1, 2:, 1:-1], 0.72),
+        ("z-", ~pad[1:-1, 1:-1, 0:-2], 0.65),
+    ]
+
+    for dname, exposed_nbr, shade in dir_specs:
+        mask = solid & exposed_nbr
+        ii, jj, kk = np.nonzero(mask)
+        if len(ii) == 0:
+            continue
+        x0, x1 = xs[ii], xs[ii + 1]
+        y0, y1 = ys[jj], ys[jj + 1]
+        z0, z1 = zs[kk], zs[kk + 1]
+        if dname == "z+":
+            verts = np.stack([np.stack([x0, y0, z1], 1), np.stack([x1, y0, z1], 1), np.stack([x1, y1, z1], 1), np.stack([x0, y1, z1], 1)], 1)
+        elif dname == "z-":
+            verts = np.stack([np.stack([x0, y0, z0], 1), np.stack([x0, y1, z0], 1), np.stack([x1, y1, z0], 1), np.stack([x1, y0, z0], 1)], 1)
+        elif dname == "y-":
+            verts = np.stack([np.stack([x0, y0, z0], 1), np.stack([x1, y0, z0], 1), np.stack([x1, y0, z1], 1), np.stack([x0, y0, z1], 1)], 1)
+        elif dname == "y+":
+            verts = np.stack([np.stack([x0, y1, z0], 1), np.stack([x0, y1, z1], 1), np.stack([x1, y1, z1], 1), np.stack([x1, y1, z0], 1)], 1)
+        elif dname == "x+":
+            verts = np.stack([np.stack([x1, y0, z0], 1), np.stack([x1, y1, z0], 1), np.stack([x1, y1, z1], 1), np.stack([x1, y0, z1], 1)], 1)
+        else:
+            verts = np.stack([np.stack([x0, y0, z0], 1), np.stack([x0, y0, z1], 1), np.stack([x0, y1, z1], 1), np.stack([x0, y1, z0], 1)], 1)
+
+        rgba = cmap(norm(np.clip(values[ii, jj, kk], 0.0, vmax)))
+        rgba[:, :3] = np.clip(rgba[:, :3] * shade, 0.0, 1.0)
+        rgba[:, 3] = 1.0
+        faces.append(verts)
+        face_colors.append(rgba)
+
+    if faces:
+        poly = Poly3DCollection(
+            np.concatenate(faces, axis=0),
+            facecolors=np.concatenate(face_colors, axis=0),
+            edgecolors=(0.05, 0.05, 0.05, 0.25),
+            linewidths=0.22,
+        )
+        ax.add_collection3d(poly)
+    ax.set_xlim(xs[0], xs[-1])
+    ax.set_ylim(ys[0], ys[-1])
+    ax.set_zlim(zs[0], zs[-1])
+    mappable = cm.ScalarMappable(norm=norm, cmap=cmap)
+    mappable.set_array([])
+    return mappable
