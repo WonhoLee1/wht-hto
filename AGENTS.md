@@ -1,6 +1,6 @@
 # AGENTS.md — Antigravity / Local AI Coding Agent Operating Rules
 
-본 저장소에서 작업하는 모든 AI 코딩 에이전트(Antigravity 등)는 코드 작성·수정·테스트 전 반드시 `docs/MASTER_PLAN_PRD_TDD.md` (`v3.0.1`, 설계 기준선 `v1.5.0`)와 아래 규칙을 준수해야 합니다.
+본 저장소에서 작업하는 모든 AI 코딩 에이전트(Antigravity 등)는 코드 작성·수정·테스트 전 반드시 `docs/MASTER_PLAN_PRD_TDD.md` (`v3.1.1`, 설계 기준선 `v1.5.0`)와 아래 규칙을 준수해야 합니다.
 
 ## 1. 최우선 실행 목표 (MVP-1 Vertical Slice)
 1. Windows 10/11 네이티브 + `uv` 환경에서 `device: "cpu" | "cuda" | "auto"` 전환이 동작해야 합니다.

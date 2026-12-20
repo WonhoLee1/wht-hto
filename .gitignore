@@ -13,3 +13,4 @@ outputs/
 *.vtu
 *.mdpa
 *.png
+!docs/master_plan_infographic.png

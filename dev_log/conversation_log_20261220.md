@@ -564,3 +564,92 @@
   - `dev_log/handoff_20261221.md`: 신규 인계 문서 작성(기존 `handoff_20261220.md` 보존).
 - **단일 실행 전체 회귀 검증**: `uv run pytest` → **`108 passed in 60.03s`** (CPU **99** + Kratos **9**, 0 failed).
 - **GitHub 푸시**: `origin/main` (`https://github.com/WonhoLee1/wht-hto.git`) 문서 동기화 커밋 푸시 완료.
+
+
+## Turn 27 (2026-12-21) — 마스터플랜 `v3.1.0` 업데이트 (ESL 초월 Beyond-ESL 동적 수반법 로드맵 반영)
+
+### 사용자 요청
+- ESL(등가정하중법)의 이론적 한계($\mathbf{f}_{\text{ESL}}$ 고정으로 인한 $\partial\ddot{\mathbf{u}}/\partial\rho$·감쇠·공진 이동 민감도 누락)를 능가하는 3대 동적 위상최적화 기법(① 모달 과도 수반법 [가장 추천], ② 직접 과도 수반법, ③ 시공간 분리 PGD/INN-TD) 및 2-Stage 실무 운용 전략으로 마스터플랜 업데이트 요청.
+
+### 수행 내용
+- `docs/MASTER_PLAN_PRD_TDD.md` (`v3.0.1` → `v3.1.0`):
+  - 헤더 버전, §1.2 2-Stage Beyond-ESL 전략, §2.2 `FR-14` 신설.
+  - §4.1 `Layer 2` 아키텍처 다이어그램 확장(`Mode 1` Outer ESL / `Mode 2` Modal Transient Adjoint / `Mode 3/4` Direct Transient Adjoint & Space-Time PGD/INN-TD).
+  - §4.2 `5.` 신설(3대 대안 비교표, 모달 과도 수반법 + Mode-Acceleration 정적 보정 수식, 2-Stage 실무 운용 전략).
+  - §4.5 `D05` 벤치마크 계획 신설, §5 계획 파일 표기(`modal_transient_adjoint.py`, `direct_transient_adjoint.py`, `spacetime_pgd_solver.py`, `d05_beyond_esl_modal_adjoint.py`, `test_modal_transient_adjoint.py`).
+  - §6 `Phase 5A/5B/5C` 로드맵 추가, §7 동적 수반법·체크포인팅·PGD 문헌 행 추가.
+  - §8.1 `F-14~F-16` (`Planned`) 추가 및 §8.2 `v3.1.0` 누적 로그 추가(기존 `v0.1-proto`~`v3.0.1` 무변경 보존).
+- `AGENTS.md`·`README.md`: 마스터플랜 버전 참조(`v3.1.0`) 동기화.
+- 코드 수정 및 git commit/push 미수행(문서 업데이트 전용).
+- 참고: 저장소 내 별도 "Layer 2 포스터" 파일이 없으므로 마스터플랜 내 Layer 2 아키텍처 다이어그램에 반영함.
+
+
+## Turn 28 (2026-12-21) — Gemini 공유 링크(`rETHzfm4T3er`) 참조 시도
+
+### 사용자 요청
+- 수정된 최초 마스터 플랜 참고 요청: `https://share.gemini.google/rETHzfm4T3er`
+
+### 수행 내용 및 결과
+- `urllib`로 `https://share.gemini.google/rETHzfm4T3er` 조회 시 HTTP 200으로 `https://gemini.google.com/share/291c9389ff4ffebf65160057c74b9ac0?skid=4aea92d8-ee7b-4dcd-ab4e-50714abd4849`에 리다이렉트되나, 응답 HTML(873,465 bytes)은 클라이언트 렌더링 SPA 셸(`Gemini - direct access to Google AI`)만 포함하고 있어 정적 HTTP 요청으로는 본문(`WHT-HTO`/`HiDeNN`/`Kratos`/`ESL`/`Modal`/`Adjoint` 0건, 한글 스니펫 0건, `AF_initDataCallback` 0건)을 읽을 수 없음.
+- 사용자에게 본문 직접 붙여넣기, `.md`/파일 경로 제공, 또는 `/browser` 명령 사용을 안내함.
+
+
+## Turn 29 (2026-12-21) — 다운로드 수정본 대조 정합 및 아키텍처 인포그래픽 복사·임베딩
+
+### 사용자 요청
+- `C:\Users\GOODMAN\Downloads\hidenn_dynto_masterplan_prd_tdd.md` 참고 대조.
+- `C:\Users\GOODMAN\Downloads\Code_Generated_Image (4).png`를 `docs/master_plan_infographic.png`로 복사.
+
+### 대조 결과 및 수행 내용
+- **다운로드 수정본 대조**: `hidenn_dynto_masterplan_prd_tdd.md`는 `v1.5.0`/`v2.0.0` 초안을 기반으로 §4.1 Layer 2(`Dynamic Load Extraction (ESL) & Transient Adjoint`)와 §4.2 3항(`ESL 대안 및 2단계 동적 민감도 고도화 전략`) 2곳을 수정한 문서이며, 현재 `docs/MASTER_PLAN_PRD_TDD.md` (`v3.1.0`)가 해당 내용을 100% 초집합으로 포함하고 있음을 확인함.
+- **인포그래픽 복사 & Git 예외 설정**: `Code_Generated_Image (4).png` → `docs/master_plan_infographic.png` 복사 완료(바이트 크기 일치) 및 `.gitignore`에 `!docs/master_plan_infographic.png` 예외 1줄 추가.
+- **`docs/MASTER_PLAN_PRD_TDD.md` 정합 업데이트**:
+  - §4.1: `![WHT-HTO 마스터플랜 전체 아키텍처](master_plan_infographic.png)` 임베딩, `Layer 2` 헤더명 통일(`Dynamic Load Extraction (ESL) & Transient Adjoint`), `Layer 3` `solver_mode` 5대 솔버 모드(`hidenn_td`/`hidenn_pcg`/`hidenn_fem`/`fem_3d`/`kratos_only`/`hidenn_kratos_hybrid`) 최신 표준명 정합.
+  - §5 `docs/` 트리에 `master_plan_infographic.png` 추가.
+  - §8.2 `v3.1.0` 행에 ④ 대조·인포그래픽 임베딩 내역 추가(기존 `v0.1-proto`~`v3.0.1` 무변경 보존).
+- **`README.md` §5**: `docs/master_plan_infographic.png` 안내 링크 1줄 추가.
+
+
+## Turn 30 (2026-12-21) — 미진 내용 총정리 점검 보고
+
+### 사용자 요청
+- "자, 그럼 미진 내용은?"
+
+### 점검 요약 (5대 카테고리)
+1. **Phase 5 Beyond-ESL 동적 수반 최적화 (`Planned` 3건, 핵심 미구현)**: `F-14` `Modal Transient Adjoint`(+Mode-Acceleration 정적 보정, `D05`), `F-15` `Direct Transient Adjoint`(+Binomial Checkpointing), `F-16` `Space-Time PGD / INN-TD`.
+2. **Phase 3~4 선택 확장 / 스캐폴드 잔여 (6건)**: `hidenn_fem_solver.py`(`NotImplementedError`), `ipopt_optimizer.py`(`HAS_IPOPT` 플래그만), `modal_cms.py`(전체 3D `eigsh` 래퍼만), `modal_1d_td.py`(1D 외팔보 상한 `eigh`만), `rom_inn_surrogate.py`(`LinearSuperpositionEvaluator`만), `vtk_stl_exporter.py`(VTK만, STL 미구현) + Kratos 1-step 자동 Polish 미연결.
+3. **벤치마크 정확도 미진 항목**: `hidenn_td (INN=ON)`의 `S07 PR`(`91.61% / IoU 56.6%`)·`S08 Michell`(`IoU 79.7%`), `hidenn_pcg (use_chidenn=True)`의 `S07 PP/PR`(`149.45%` / `57.52%`). (`hidenn_pcg C=OFF`는 전 케이스 `0.00% / 100.0%`.)
+4. **하드웨어·실측 미진 항목**: NVIDIA CUDA GPU `@pytest.mark.cuda` 및 CPU↔CUDA `< 1e-5` 패리티 실측, 실제 MuJoCo XML 런타임 직접 연동 스크립트.
+5. **저장소 위생·문서 잔여**: `v3.1.0` 문서 5건 + `docs/master_plan_infographic.png` 미커밋/미푸시, 미수정 기존 파일 Ruff 경고 79건, `docs/ADR/`(`ADR-001~003`) 미생성.
+
+
+## Turn 31 (2026-12-21) — Beyond-ESL 상세 이론·코드 개발 계획서 신설 및 마스터플랜 `v3.1.1` 반영
+
+### 사용자 요청
+- "beyond ESL 관련 이론적 배경 및 코드 개발 계획 md 수립 후 마스터 플랜 반영."
+
+### 수행 내용
+- **`docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` (`v1.0.0`) 신규 작성 (8개 장)**:
+  1. ESLM의 수학적 한계(Stolpe 2014/2018 KKT 비일치 증명 요약) 및 기존 `v3.0.0` 재사용 자산 정리.
+  2. Beyond-ESL 3대 기법 정량 비교 및 2-Stage 실무 운용 전략(`Outer ESL` → `Modal Transient Adjoint` Warm-Start → Kratos `10.4.4` Implicit Dynamic).
+  3. Phase 5A(`Modal Transient Adjoint`) 완전 수학 정식화: Pedersen(2000) 고유치 & Newmark-$\beta$, 15기저 Mode-Acceleration 고속화, 3종 동적 목적/제약, 일관 이산 수반(`analytic`/`jax`/`warp` 3종 시간 역전파 + 절단 고유공간 라그랑주 수반 + COM 이동 관성 민감도 합산).
+  4. Phase 5B(`Direct Transient Adjoint` + Revolve Binomial Checkpointing).
+  5. Phase 5C(`Space-Time PGD / INN-TD` + `Time-Slab PGD`).
+  6. 코드 아키텍처, 데이터클래스(`ModalTransientAdjointConfig`, `ModalTransientAdjointResult`), 마일스톤(`M5A-1~M5C-1`), 정량 Exit Gate 및 연산량/메모리 예산 추정.
+  7. 수치적 함정(중복/교차 고유치, Pedersen 접합점, 모드 절단, 감쇠 일관성, Windows CPU/CUDA FP64 계약) 방어 체크리스트.
+  8. 검증된 참고 문헌 11편(추측 DOI 없음).
+- **`docs/MASTER_PLAN_PRD_TDD.md` (`v3.1.0` → `v3.1.1`)**: 헤더, §4.2 5항 링크, §5 `docs/` 트리, §6 `Phase 5A/5B/5C` 세부 마일스톤(`M5A-1~M5C-1`), §8.1 `F-14~F-16` 및 상태 요약, §8.2 `v3.1.1` 누적 로그 추가.
+- **`AGENTS.md`·`README.md`**: 마스터플랜 버전(`v3.1.1`) 및 신규 문서 링크 동기화.
+- 코드 수정 및 git commit/push 미수행.
+
+
+## Turn 32 (2026-12-21) — Transformer 도입 필요성 질의 응답
+
+### 사용자 요청
+- "transformer 같은게 사용될 필요는 없는거지?"
+
+### 답변 요약
+- **결론**: WHT-HTO의 핵심 정적·동적 위상최적화 및 Beyond-ESL 수반 엔진에는 **Transformer가 필요 없음**.
+- 코어 물리·수반 솔버(`hidenn_pcg`, `C-HiDeNN-TD`, `Modal Transient Adjoint` Warp/JAX AD)는 **Data-Free**로 지배방정식·강한 경계조건·정확한 수반 민감도(`< 1e-5`)·연결성/안전율을 직접 만족.
+- Transformer는 대량 학습 데이터가 필요하고 OOD 하중/경계조건에서 평형 위반·단절·응력 과소추정 위험이 커서 단독 엔진으로 부적합(마스터플랜 §3 Level 3 금지 원칙과 동일).
+- 선택적 보조 용도로만 **대규모 모션 뱅크(수백~수천 건) 기반 Warm-Start 초기해($\rho_0$) 인코더** 또는 **비선형/접촉 파라메트릭 사전 스크리닝(FNO/Transolver)**에 한정해 활용 가능(단, 물리 최적화 + Kratos 검증 필수).
