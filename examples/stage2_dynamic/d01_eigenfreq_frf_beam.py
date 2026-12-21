@@ -78,9 +78,9 @@ def _save_frf_plot(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2 [D01] Eigenfrequency & FRF Benchmark")
-    parser.add_argument("--nx", type=int, default=18)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=6)
+    parser.add_argument("--nx", type=int, default=24)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=8)
     parser.add_argument("--vol-frac", type=float, default=0.42)
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 modal parity check")
     args = parser.parse_args()
@@ -251,7 +251,7 @@ def main() -> None:
             ["f1-Constrained", f"{f1_freq:.2f}", f"{res_freq.compliance_history[-1]:.1f}", f"{peak_hz_freq:.1f} Hz", kr_f_err, kr_f_cons, "OK" if res_freq.connectivity.hubs_connected_26 else "WARN"],
         ],
         plot_callback=_plot_frf,
-        cmap_name="viridis",
+        cmap_name="pasteljet",
         col_widths=[0.17, 0.10, 0.12, 0.12, 0.15, 0.24, 0.10],
     )
 

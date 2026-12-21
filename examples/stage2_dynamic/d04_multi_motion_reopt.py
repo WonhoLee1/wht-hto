@@ -31,13 +31,14 @@ OOD_PROFILE = "ankle_multigait_70kg.csv"
 
 def _make_problem(nx: int, ny: int, nz: int) -> DesignProblem:
     return (
-        DesignProblem.from_box(
+        DesignProblem.from_robot_hub_link(
             nx=nx,
             ny=ny,
             nz=nz,
-            Lx=400.0,
+            Lx=384.0,
             Ly=80.0,
             Lz=120.0,
+            r_sleeve=42.0,
             material=MaterialConfig(E_mpa=70_000.0, nu=0.33, density_kg_m3=2700.0),
         )
         .set_manufacturing(symmetry="1-pln-y")
@@ -46,9 +47,9 @@ def _make_problem(nx: int, ny: int, nz: int) -> DesignProblem:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2 [D04] Multi-Motion Unified TO & Warm-Start Re-Opt")
-    parser.add_argument("--nx", type=int, default=18)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=6)
+    parser.add_argument("--nx", type=int, default=32)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=12)
     parser.add_argument("--vol-frac", type=float, default=0.40)
     parser.add_argument("--kratos-steps", type=int, default=20)
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 verification")
@@ -74,7 +75,7 @@ def main() -> None:
         train_cases.append(lc)
         prob = _make_problem(args.nx, args.ny, args.nz).add_loadcase(lc)
         t0 = time.perf_counter()
-        res = prob.solve(vol_frac=args.vol_frac, n_iter=28, beta_max=8.0, optimizer="nlopt_ccsaq")
+        res = prob.solve(vol_frac=args.vol_frac, n_iter=20, beta_max=8.0, optimizer="nlopt_ccsaq")
         dt_s = time.perf_counter() - t0
         solved_pairs.append((lc.timeseries, res.rho_3d))
         basis_records.append({
@@ -96,7 +97,7 @@ def main() -> None:
     t0 = time.perf_counter()
     res_unified = prob_unified.solve(
         vol_frac=args.vol_frac,
-        n_iter=34,
+        n_iter=24,
         beta_max=8.0,
         aggregation="ks_minmax",
         optimizer="nlopt_ccsaq",
@@ -108,24 +109,24 @@ def main() -> None:
     ood_lc = DynamicMBDLoadCase.from_csv(prof_dir / OOD_PROFILE, name=Path(OOD_PROFILE).stem, max_esl_cases=3)
     seed_rho = bank.predict_seed_for_timeseries(ood_lc.timeseries, temperature=0.25)
 
-    # B1: Cold start (FEM 3D, NLopt LD_CCSAQ, 34 iters, 2-stage continuation)
+    # B1: Cold start (FEM 3D, NLopt LD_CCSAQ, 24 iters, 2-stage continuation)
     t0 = time.perf_counter()
     res_cold = _make_problem(args.nx, args.ny, args.nz).add_loadcase(ood_lc).solve(
-        vol_frac=args.vol_frac, n_iter=34, beta_max=8.0, outer_esl_iters=2, optimizer="nlopt_ccsaq"
+        vol_frac=args.vol_frac, n_iter=24, beta_max=8.0, outer_esl_iters=2, optimizer="nlopt_ccsaq"
     )
     t_cold = time.perf_counter() - t0
 
-    # B2: Warm-start seed + fast FEM re-opt (NLopt LD_CCSAQ, 10 iters, single stage polish)
+    # B2: Warm-start seed + fast FEM re-opt (NLopt LD_CCSAQ, 8 iters, single stage polish)
     t0 = time.perf_counter()
     res_warm_fem = _make_problem(args.nx, args.ny, args.nz).add_loadcase(ood_lc).solve(
-        vol_frac=args.vol_frac, n_iter=10, beta_max=8.0, outer_esl_iters=1, optimizer="nlopt_ccsaq", warm_start_rho=seed_rho
+        vol_frac=args.vol_frac, n_iter=8, beta_max=8.0, outer_esl_iters=1, optimizer="nlopt_ccsaq", warm_start_rho=seed_rho
     )
     t_warm_fem = time.perf_counter() - t0
 
-    # B3: Warm-start seed + Matrix-Free PGD re-opt (C-HiDeNN-TD, OC, 6 iters)
+    # B3: Warm-start seed + Matrix-Free HiDeNN-PCG re-opt (0 B 3D K, OC, 6 iters)
     t0 = time.perf_counter()
     res_warm_pgd = _make_problem(args.nx, args.ny, args.nz).add_loadcase(ood_lc).solve(
-        vol_frac=args.vol_frac, n_iter=6, beta_max=8.0, outer_esl_iters=1, solver_mode="c_hidenn_td", optimizer="oc", warm_start_rho=seed_rho
+        vol_frac=args.vol_frac, n_iter=6, beta_max=8.0, outer_esl_iters=1, solver_mode="hidenn_pcg", use_chidenn=False, optimizer="oc", warm_start_rho=seed_rho
     )
     t_warm_pgd = time.perf_counter() - t0
 
@@ -192,11 +193,11 @@ def main() -> None:
     dash_path = out_dir / "d04_multi_motion_dashboard.png"
 
     def _plot_speedup(ax) -> None:
-        labels = ["Cold\nNLopt-34", "Warm\nNLopt-10", "Warm\nPGD-6"]
+        labels = ["Cold\nNLopt-24", "Warm\nNLopt-8", "Warm\nPCG-6"]
         times = [t_cold, t_warm_fem, t_warm_pgd]
         bars = ax.bar(labels, times, color=["#64748B", "#0F766E", "#2563EB"], width=0.55)
         ax.set_yscale("log")
-        ax.set_ylim(0.05, 35.0)
+        ax.set_ylim(0.05, 65.0)
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}s" if v >= 0.01 else ""))
         ax.set_ylabel("Wall Time (s, log)")
         ax.set_title(f"OOD 전환 시간 비교 (Warm NLopt {speedup_fem:.2f}× 가속)")
@@ -216,39 +217,43 @@ def main() -> None:
 
     BenchmarkDashboardBuilder().render_multi_topology_dashboard(
         dash_path,
-        suptitle="Stage 2 [D04] 다중 동작 통합 TO & WarmStartBank OOD 재최적화 대시보드",
-        subtitle=f"{args.nx}×{args.ny}×{args.nz} (400×80×120 mm) · vf={args.vol_frac} · 학습 3종(walk/run/jump) → 미학습 OOD(ankle_multigait)",
+        suptitle="Stage 2 [D04] 이중 원통 허브 로봇 프레임 — 다중 동작 통합 TO & WarmStartBank OOD 재최적화",
+        subtitle=f"{args.nx}×{args.ny}×{args.nz} (384×80×120 mm · 이중 원통 허브) · vf={args.vol_frac} · 학습 3종 → OOD(ankle_multigait) · pasteljet",
         panels=[
             TopologyPanelSpec(
                 title="Unified 3-Motion KS Min-Max",
-                subtitle=f"f1={res_unified.f1_hz:.1f} Hz, Conn={'OK' if res_unified.connectivity.hubs_connected_26 else 'WARN (raw ≥0.35)'}",
+                subtitle=f"f1={res_unified.f1_hz:.1f} Hz, Conn={'OK' if res_unified.connectivity.hubs_connected_26 else 'WARN'}",
                 mesh=res_unified.mesh,
-                rho_3d=res_unified.rho_3d,
-                field_3d=res_unified.rho_3d,
+                rho_3d=res_unified.cleaned_rho_3d,
+                field_3d=res_unified.cleaned_rho_3d,
+                void_mask=res_unified.void_mask,
                 solid_threshold=0.45 if res_unified.connectivity.hubs_connected_26 else 0.35,
             ),
             TopologyPanelSpec(
-                title="OOD Cold NLopt-34",
+                title="OOD Cold NLopt-24",
                 subtitle=f"t={t_cold:.2f}s, f1={res_cold.f1_hz:.1f} Hz, Conn={'OK' if res_cold.connectivity.hubs_connected_26 else 'WARN'}",
                 mesh=res_cold.mesh,
-                rho_3d=res_cold.rho_3d,
-                field_3d=res_cold.rho_3d,
+                rho_3d=res_cold.cleaned_rho_3d,
+                field_3d=res_cold.cleaned_rho_3d,
+                void_mask=res_cold.void_mask,
                 solid_threshold=0.45 if res_cold.connectivity.hubs_connected_26 else 0.35,
             ),
             TopologyPanelSpec(
-                title="OOD Warm NLopt-10",
+                title="OOD Warm NLopt-8",
                 subtitle=f"t={t_warm_fem:.2f}s ({speedup_fem:.2f}×), f1={res_warm_fem.f1_hz:.1f} Hz, Conn={'OK' if res_warm_fem.connectivity.hubs_connected_26 else 'WARN'}",
                 mesh=res_warm_fem.mesh,
-                rho_3d=res_warm_fem.rho_3d,
-                field_3d=res_warm_fem.rho_3d,
+                rho_3d=res_warm_fem.cleaned_rho_3d,
+                field_3d=res_warm_fem.cleaned_rho_3d,
+                void_mask=res_warm_fem.void_mask,
                 solid_threshold=0.45 if res_warm_fem.connectivity.hubs_connected_26 else 0.35,
             ),
             TopologyPanelSpec(
-                title="OOD Warm PGD-TD-6",
-                subtitle=f"t={t_warm_pgd:.2f}s, CP_err={res_warm_pgd.metadata.get('cp_rel_err')}, Conn={'OK' if res_warm_pgd.connectivity.hubs_connected_26 else 'WARN'}",
+                title="OOD Warm HiDeNN-PCG-6",
+                subtitle=f"t={t_warm_pgd:.2f}s (0 B K), f1={res_warm_pgd.f1_hz:.1f} Hz, Conn={'OK' if res_warm_pgd.connectivity.hubs_connected_26 else 'WARN'}",
                 mesh=res_warm_pgd.mesh,
-                rho_3d=res_warm_pgd.rho_3d,
-                field_3d=res_warm_pgd.rho_3d,
+                rho_3d=res_warm_pgd.cleaned_rho_3d,
+                field_3d=res_warm_pgd.cleaned_rho_3d,
+                void_mask=res_warm_pgd.void_mask,
                 solid_threshold=0.45 if res_warm_pgd.connectivity.hubs_connected_26 else 0.35,
             ),
         ],
@@ -257,19 +262,19 @@ def main() -> None:
         table_headers=["Case", "Time", "Speedup", "f1", "Gap", "vmP99", "Conn"],
         table_rows=[
             _kr_row("Unified", "unified_on_jump", t_unified, res_unified.f1_hz, res_unified.connectivity.hubs_connected_26, "-"),
-            _kr_row("Cold-34", "ood_cold", t_cold, res_cold.f1_hz, res_cold.connectivity.hubs_connected_26, "1.00×"),
-            _kr_row("Warm-NL", "ood_warm_fem", t_warm_fem, res_warm_fem.f1_hz, res_warm_fem.connectivity.hubs_connected_26, f"{speedup_fem:.2f}×"),
-            _kr_row("Warm-PGD", "ood_warm_pgd", t_warm_pgd, res_warm_pgd.f1_hz, res_warm_pgd.connectivity.hubs_connected_26, f"{speedup_pgd:.2f}×"),
+            _kr_row("Cold-24", "ood_cold", t_cold, res_cold.f1_hz, res_cold.connectivity.hubs_connected_26, "1.00×"),
+            _kr_row("Warm-NL8", "ood_warm_fem", t_warm_fem, res_warm_fem.f1_hz, res_warm_fem.connectivity.hubs_connected_26, f"{speedup_fem:.2f}×"),
+            _kr_row("Warm-PCG6", "ood_warm_pgd", t_warm_pgd, res_warm_pgd.f1_hz, res_warm_pgd.connectivity.hubs_connected_26, f"{speedup_pgd:.2f}×"),
         ],
         plot_callback=_plot_speedup,
-        cmap_name="viridis",
+        cmap_name="pasteljet",
         col_widths=[0.19, 0.13, 0.14, 0.12, 0.13, 0.15, 0.14],
         table_fontsize=7.0,
     )
 
-    print(f"  [OOD Cold NLopt-34 ] t={t_cold:5.2f}s | C={res_cold.compliance_history[-1]:9.2f} | f1={res_cold.f1_hz:5.1f} Hz")
-    print(f"  [OOD Warm NLopt-10 ] t={t_warm_fem:5.2f}s ({speedup_fem:.2f}x) | C={res_warm_fem.compliance_history[-1]:9.2f} | f1={res_warm_fem.f1_hz:5.1f} Hz")
-    print(f"  [OOD Warm PGD-TD-6 ] t={t_warm_pgd:5.2f}s ({speedup_pgd:.2f}x) | C={res_warm_pgd.compliance_history[-1]:9.2f} | f1={res_warm_pgd.f1_hz:5.1f} Hz")
+    print(f"  [OOD Cold NLopt-24 ] t={t_cold:5.2f}s | C={res_cold.compliance_history[-1]:9.2f} | f1={res_cold.f1_hz:5.1f} Hz")
+    print(f"  [OOD Warm NLopt-8  ] t={t_warm_fem:5.2f}s ({speedup_fem:.2f}x) | C={res_warm_fem.compliance_history[-1]:9.2f} | f1={res_warm_fem.f1_hz:5.1f} Hz")
+    print(f"  [OOD Warm PCG-6    ] t={t_warm_pgd:5.2f}s ({speedup_pgd:.2f}x) | C={res_warm_pgd.compliance_history[-1]:9.2f} | f1={res_warm_pgd.f1_hz:5.1f} Hz")
     import sys
 
     if str(repo_root / "examples") not in sys.path:

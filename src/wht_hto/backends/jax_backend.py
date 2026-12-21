@@ -10,7 +10,7 @@ try:
     import jax.numpy as jnp  # type: ignore
 
     HAS_JAX = True
-except Exception:  # pragma: no cover
+except (ImportError, OSError, RuntimeError):  # pragma: no cover
     jax = None
     jnp = None
     HAS_JAX = False

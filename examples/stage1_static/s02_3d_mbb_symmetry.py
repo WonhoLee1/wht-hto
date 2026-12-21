@@ -51,11 +51,11 @@ def _solve_fem_disp(prob: DesignProblem, rho_3d: np.ndarray, f_glob: np.ndarray,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 1 [S02] 3D MBB Symmetry & Optimizer Benchmark")
-    parser.add_argument("--nx", type=int, default=20)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=8)
+    parser.add_argument("--nx", type=int, default=28)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=10)
     parser.add_argument("--vol-frac", type=float, default=0.40)
-    parser.add_argument("--n-iter", type=int, default=40)
+    parser.add_argument("--n-iter", type=int, default=36)
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 cross-check")
     args = parser.parse_args()
 
@@ -210,7 +210,7 @@ def main() -> None:
         table_headers=["Optimizer", "Time", "C (N·mm)", "vf", "sym_err", "Mnd", "Conn", "Kratos err / f1(Hz)"],
         table_rows=table_rows,
         plot_callback=_plot_conv,
-        cmap_name="viridis",
+        cmap_name="pasteljet",
         col_widths=[0.15, 0.09, 0.13, 0.09, 0.11, 0.09, 0.09, 0.25],
     )
     import sys

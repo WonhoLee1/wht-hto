@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
@@ -54,10 +54,13 @@ class ManufacturingConfig(BaseModel):
     overhang_mode: Literal["lenient", "strict"] = "lenient"
 
     @model_validator(mode="after")
-    def _validate_dims_and_axis(self) -> "ManufacturingConfig":
-        if self.mindim_mm is not None and self.maxdim_mm is not None:
-            if self.maxdim_mm <= self.mindim_mm:
-                raise ValueError("maxdim_mm must be strictly greater than mindim_mm.")
+    def _validate_dims_and_axis(self) -> ManufacturingConfig:
+        if (
+            self.mindim_mm is not None
+            and self.maxdim_mm is not None
+            and self.maxdim_mm <= self.mindim_mm
+        ):
+            raise ValueError("maxdim_mm must be strictly greater than mindim_mm.")
         norm_sq = sum(c * c for c in self.process_axis)
         if norm_sq < 1e-12:
             raise ValueError("process_axis must be a non-zero 3D vector.")
@@ -102,5 +105,5 @@ def load_config(path: str | Path) -> FrameworkConfig:
     p = Path(path)
     data = yaml.safe_load(p.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError(f"Expected YAML mapping in {p}, got {type(data).__name__}")
+        raise ValueError(f"Expected YAML mapping in {p}, got {type(data).__name__}")  # noqa: TRY004
     return FrameworkConfig.model_validate(data)

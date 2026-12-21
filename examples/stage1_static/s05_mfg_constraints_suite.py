@@ -35,11 +35,11 @@ def _count_unsupported_overhang(rho_interior: np.ndarray, solid_threshold: float
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 1 [S05] Manufacturing Constraints Suite")
-    parser.add_argument("--nx", type=int, default=18)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=6)
+    parser.add_argument("--nx", type=int, default=24)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=8)
     parser.add_argument("--vol-frac", type=float, default=0.42)
-    parser.add_argument("--n-iter", type=int, default=48)
+    parser.add_argument("--n-iter", type=int, default=40)
     parser.add_argument("--no-kratos", action="store_true", help="Accepted for CLI consistency across benchmarks")
     args = parser.parse_args()
 
@@ -144,7 +144,7 @@ def main() -> None:
         table_title="공정 제약 위반율 및 컴플라이언스 트레이드오프",
         table_headers=["제약", "C", "ΔC%", "sym", "undercut", "extr", "overh"],
         table_rows=table_rows,
-        cmap_name="viridis",
+        cmap_name="pasteljet",
         col_widths=[0.22, 0.14, 0.14, 0.12, 0.14, 0.12, 0.12],
         table_fontsize=7.2,
     )

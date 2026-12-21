@@ -15,7 +15,7 @@ def is_kratos_available() -> bool:
     try:
         import KratosMultiphysics  # type: ignore  # noqa: F401
         return True
-    except Exception:
+    except (ImportError, OSError, RuntimeError):
         return False
 
 

@@ -1,3 +1,4 @@
+from wht_hto.optimization.ipopt_optimizer import HAS_IPOPT, IPOPTOptimizer
 from wht_hto.optimization.manufacturing_filters import (
     apply_am_overhang_filter_3d,
     apply_extrusion_3d,
@@ -11,10 +12,11 @@ from wht_hto.optimization.responses import (
     evaluate_eigenfreq_constraint,
     evaluate_pnorm_stress_constraint,
 )
-
 from wht_hto.optimization.warm_start_bank import WarmStartBank, extract_motion_feature_vector
 
 __all__ = [
+    "HAS_IPOPT",
+    "IPOPTOptimizer",
     "NLoptMMAOptimizer",
     "WarmStartBank",
     "apply_am_overhang_filter_3d",

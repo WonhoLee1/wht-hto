@@ -34,19 +34,19 @@ def main() -> None:
     profile_csv = repo_root / "data" / "profiles" / "shank_running_70kg.csv"
     dyn_case = DynamicMBDLoadCase.from_csv(profile_csv, name="LC3_ShankRun", max_esl_cases=3)
 
-    # 2. Build a custom 3D design problem (12x6x6) with mixed static + SPCD + dynamic MBD loadcases
+    # 2. Build a custom 3D design problem (18x8x8) with mixed static + SPCD + dynamic MBD loadcases
     problem = (
         DesignProblem.from_box(
-            nx=12,
-            ny=6,
-            nz=6,
-            Lx=200.0,
+            nx=18,
+            ny=8,
+            nz=8,
+            Lx=240.0,
             Ly=80.0,
             Lz=80.0,
             material=MaterialConfig(E_mpa=70_000.0, nu=0.33, density_kg_m3=2700.0),
         )
-        .add_void_box(x_range=(70.0, 120.0), y_range=(25.0, 55.0), z_range=(25.0, 55.0))
-        .set_manufacturing(symmetry="y", process_constraint="none", mindim_voxels=1)
+        .add_void_box(x_range=(80.0, 150.0), y_range=(-15.0, 15.0), z_range=(-15.0, 15.0))
+        .set_manufacturing(symmetry="1-pln-y", process_constraint="none", mindim_voxels=1)
         .add_loadcase(ForceLoadCase(name="LC1_Bend", force_N=(0.0, 0.0, -1000.0), moment_Nmm=(0.0, 30_000.0, 0.0)))
         .add_loadcase(EnforcedMotionLoadCase(name="LC2_SPCD", disp_mm=(0.0, 0.0, -0.4), weight=0.4))
         .add_loadcase(dyn_case)
@@ -85,8 +85,8 @@ def main() -> None:
         "version": __version__,
         "kratos_available": bool(is_kratos_available()),
         "custom_box": {
-            "mesh": "12x6x6",
-            "domain_mm": [200.0, 80.0, 80.0],
+            "mesh": "18x8x8",
+            "domain_mm": [240.0, 80.0, 80.0],
             "summary": res.summary(),
             "connected_26": bool(res.connectivity.hubs_connected_26),
         },
@@ -121,10 +121,10 @@ def main() -> None:
     BenchmarkDashboardBuilder().render_dashboard(
         dash_png,
         suptitle=f"WHT-HTO v{__version__} Quickstart — 고수준 API 통합 예제 대시보드",
-        subtitle="12×6×6 혼합 하중(Force+SPCD+70kg MBD KS Min-Max) · M05 정적 vs 동적 · Pareto 스윕",
+        subtitle="18×8×8 혼합 하중(Force+SPCD+70kg MBD KS Min-Max) · M05 정적 vs 동적 · Pareto 스윕",
         panels=[
             TopologyPanelSpec(
-                title="12×6×6 혼합 다중 하중 TO (Void 포함)",
+                title="18×8×8 혼합 다중 하중 TO (Void 포함)",
                 subtitle=f"vf={res.actual_vol_frac:.3f}, Mnd={res.metadata.get('grayness_mnd_pct')}%, f1={res.f1_hz:.1f} Hz, Conn={'OK' if res.connectivity.hubs_connected_26 else 'WARN'}",
                 mesh=problem.mesh,
                 rho_3d=res.rho_3d,
@@ -145,7 +145,7 @@ def main() -> None:
         table_title="Quickstart 핵심 지표 및 Pareto 스윕 요약",
         table_headers=["Case", "vf", "Mass (g)", "C (N·mm)", "f1 (Hz)", "Conn / DAF"],
         table_rows=[
-            ["12×6×6 Mixed KS", f"{res.actual_vol_frac:.3f}", f"{res.mass_g:.1f}", f"{res.compliance_history[-1]:.1f}", f"{res.f1_hz:.1f}", f"{'OK' if res.connectivity.hubs_connected_26 else 'WARN'} / {res.daf:.2f}×"],
+            ["18×8×8 Mixed KS", f"{res.actual_vol_frac:.3f}", f"{res.mass_g:.1f}", f"{res.compliance_history[-1]:.1f}", f"{res.f1_hz:.1f}", f"{'OK' if res.connectivity.hubs_connected_26 else 'WARN'} / {res.daf:.2f}×"],
             ["M05 Static Peak", f"{st['actual_vol_frac']:.3f}", f"{st['mass_g']:.1f}", f"{st['final_compliance_Nmm']:.1f}", f"{st['f1_hz']:.1f}", f"DAF {st['daf']:.2f}×"],
             ["M05 Dynamic ESL", f"{dy['actual_vol_frac']:.3f}", f"{dy['mass_g']:.1f}", f"{dy['final_compliance_Nmm']:.1f}", f"{dy['f1_hz']:.1f}", f"DAF {dy['daf']:.2f}×"],
             *[
@@ -154,7 +154,7 @@ def main() -> None:
             ],
         ],
         plot_callback=_plot_pareto,
-        cmap_name="viridis",
+        cmap_name="pasteljet",
         col_widths=[0.24, 0.10, 0.14, 0.17, 0.13, 0.22],
     )
 

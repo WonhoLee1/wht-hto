@@ -74,6 +74,7 @@ def test_package_metadata_cli_and_all_configs():
     """Verify package version consistency, py.typed marker, CLI info, __all__ exports, and YAML configs."""
     import tomllib
     from pathlib import Path
+
     import wht_hto
     from wht_hto.cli import print_info
 

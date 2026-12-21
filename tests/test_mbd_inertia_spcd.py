@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 from wht_hto.geometry import StructuredHexMesh3D, distribute_6dof_rbe_load, verify_nodal_resultant

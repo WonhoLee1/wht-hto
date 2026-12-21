@@ -38,22 +38,31 @@ DEFAULT_PROFILES = [
 FIGSIZE_COMPARE: tuple[float, float] = (12.0, 4.8)
 
 
-def run_single_profile_verification(mesh: StructuredHexMesh3D, profile_path: Path) -> dict[str, object]:
+def run_single_profile_verification(
+    mesh: StructuredHexMesh3D,
+    profile_path: Path,
+    *,
+    load_nodes: np.ndarray | None = None,
+    void_mask: np.ndarray | None = None,
+) -> dict[str, object]:
     """Run fast RBE equilibrium, D'Alembert inertia, ESL extraction, and connectivity check on one CSV."""
     ts = load_mbd_csv(profile_path, frame="body", input_units="mm_N_s")
     dt = float(ts.t[1] - ts.t[0])
     i_peak = int(np.argmax(np.linalg.norm(ts.force_B, axis=1)))
+    ld_nodes = mesh.axis_B_nodes if load_nodes is None else np.asarray(load_nodes, dtype=np.int64)
 
     # 1. 6-DoF RBE distribution & exact static equilibrium check at peak load
     f_rbe = distribute_6dof_rbe_load(
-        mesh.coords, mesh.axis_B_nodes, ts.force_B[i_peak], ts.moment_B[i_peak]
+        mesh.coords, ld_nodes, ts.force_B[i_peak], ts.moment_B[i_peak]
     )
-    F_chk, M_chk = verify_nodal_resultant(mesh.coords, mesh.axis_B_nodes, f_rbe)
+    F_chk, M_chk = verify_nodal_resultant(mesh.coords, ld_nodes, f_rbe)
     df_err = float(np.linalg.norm(F_chk - ts.force_B[i_peak]))
     dm_err = float(np.linalg.norm(M_chk - ts.moment_B[i_peak]))
 
     # 2. 3D D'Alembert inertia nodal force at peak acceleration
     rho = np.full((mesh.nx, mesh.ny, mesh.nz), 0.35, dtype=np.float64)
+    if void_mask is not None:
+        rho[np.asarray(void_mask, dtype=bool)] = 1e-3
     i_acc = int(np.argmax(np.linalg.norm(ts.a_G_B, axis=1)))
     f_inert = compute_dalembert_nodal_forces(
         mesh, rho, ts.a_G_B[i_acc], ts.omega_B[i_acc], ts.alpha_B[i_acc], ts.gravity_B[i_acc]
@@ -107,8 +116,8 @@ def _save_side_by_side_stress_plot(
     solid_dy = (res_dynamic.cleaned_rho_3d >= solid_threshold) & (~res_dynamic.void_mask)
 
     if kr_st_dyn is not None and kr_dy_dyn is not None:
-        field_st = kr_st_dyn.peak_elem_vm_3d
-        field_dy = kr_dy_dyn.peak_elem_vm_3d
+        field_st = np.where(res_static.void_mask, 0.0, kr_st_dyn.peak_elem_vm_3d)
+        field_dy = np.where(res_dynamic.void_mask, 0.0, kr_dy_dyn.peak_elem_vm_3d)
         cbar_label = "Kratos Peak von Mises Stress (MPa)"
         title_st = (
             f"Static Peak TO\n"
@@ -172,8 +181,25 @@ def run_full_d03_profile_proof(
     out_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run full D03 Static Peak vs Dynamic ESL proof with Kratos 10.4.4 cross-verification."""
-    mesh = StructuredHexMesh3D(nx=nx, ny=ny, nz=nz, Lx=400.0, Ly=80.0, Lz=120.0)
-    mbd_check = run_single_profile_verification(mesh, profile_path)
+    prob = (
+        DesignProblem.from_robot_hub_link(
+            nx=nx,
+            ny=ny,
+            nz=nz,
+            Lx=384.0,
+            Ly=80.0,
+            Lz=120.0,
+            r_sleeve=42.0,
+            material=MaterialConfig(E_mpa=70_000.0, nu=0.33, density_kg_m3=2700.0),
+        )
+        .set_manufacturing(symmetry="1-pln-y")
+    )
+    mbd_check = run_single_profile_verification(
+        prob.mesh,
+        profile_path,
+        load_nodes=prob.load_nodes,
+        void_mask=prob.void_mask,
+    )
 
     dyn_case = DynamicMBDLoadCase.from_csv(
         profile_path,
@@ -181,18 +207,6 @@ def run_full_d03_profile_proof(
         input_units="mm_N_s",
         max_esl_cases=4,
         include_inertia=True,
-    )
-    prob = (
-        DesignProblem.from_box(
-            nx=nx,
-            ny=ny,
-            nz=nz,
-            Lx=400.0,
-            Ly=80.0,
-            Lz=120.0,
-            material=MaterialConfig(E_mpa=70_000.0, nu=0.33, density_kg_m3=2700.0),
-        )
-        .set_manufacturing(symmetry="1-pln-y")
     )
 
     proof, details = run_static_vs_dynamic_kratos_proof(
@@ -269,8 +283,8 @@ def run_full_d03_profile_proof(
             kr_st_dyn,
             kr_dy_dyn,
         )
-        field_st = kr_st_dyn.peak_elem_vm_3d if kr_st_dyn is not None else res_static.elem_energy_3d
-        field_dy = kr_dy_dyn.peak_elem_vm_3d if kr_dy_dyn is not None else res_dynamic.elem_energy_3d
+        field_st = np.where(res_static.void_mask, 0.0, kr_st_dyn.peak_elem_vm_3d) if kr_st_dyn is not None else res_static.elem_energy_3d
+        field_dy = np.where(res_dynamic.void_mask, 0.0, kr_dy_dyn.peak_elem_vm_3d) if kr_dy_dyn is not None else res_dynamic.elem_energy_3d
         cbar_lbl = "Kratos Peak von Mises Stress (MPa)" if kr_dy_dyn is not None else "Element Strain Energy (N·mm)"
 
         def _plot_d03_trans(ax) -> None:
@@ -291,7 +305,7 @@ def run_full_d03_profile_proof(
         BenchmarkDashboardBuilder().render_dashboard(
             pdir / "d03_dashboard.png",
             suptitle=f"Stage 2 [D03] 70 kgf MBD 정적 피크 vs 동적 ESL 대시보드 — {profile_path.name}",
-            subtitle=f"{nx}×{ny}×{nz} (400×80×120 mm) · opt={optimizer} · vf={vol_frac} · n_iter={n_iter} · RBE_err={mbd_check['rbe_err']:.1e}",
+            subtitle=f"{nx}×{ny}×{nz} (384×80×120 mm · 이중 원통 허브) · opt={optimizer} · vf={vol_frac} · n_iter={n_iter} · RBE_err={mbd_check['rbe_err']:.1e}",
             panels=[
                 TopologyPanelSpec(
                     title="Static Peak TO",
@@ -336,7 +350,7 @@ def run_full_d03_profile_proof(
         subtitle=f"f1={record['proof']['dynamic_to_f1_hz']:.1f}Hz, vmP99={record['proof']['dynamic_to_peak_vm_p99_mpa']:.2f}MPa, dP99={record['proof']['vm_p99_reduction_pct']:+.1f}%",
         mesh=res_dynamic.mesh,
         rho_3d=res_dynamic.cleaned_rho_3d,
-        field_3d=(kr_dy_dyn.peak_elem_vm_3d if kr_dy_dyn is not None else res_dynamic.elem_energy_3d),
+        field_3d=(np.where(res_dynamic.void_mask, 0.0, kr_dy_dyn.peak_elem_vm_3d) if kr_dy_dyn is not None else res_dynamic.elem_energy_3d),
         void_mask=res_dynamic.void_mask,
         solid_threshold=0.45,
     )
@@ -347,7 +361,7 @@ def _build_markdown_report(records: list[dict[str, Any]], args: argparse.Namespa
     lines = [
         "# Stage 2 [D03] 70 kgf 5-Profile Static Peak TO vs Dynamic ESL TO Report",
         "",
-        f"- Mesh: `{args.nx}x{args.ny}x{args.nz}` (`400x80x120 mm`, Al `E=70,000 MPa`, `nu=0.33`, `2700 kg/m^3`)",
+        f"- Mesh: `{args.nx}x{args.ny}x{args.nz}` (`384x80x120 mm`, dual-cylinder actuator hubs, Al `E=70,000 MPa`, `nu=0.33`, `2700 kg/m^3`)",
         f"- Settings: `optimizer={args.optimizer}`, `vol_frac={args.vol_frac}`, `n_iter={args.n_iter}`, `min_freq_hz={args.min_freq_hz}`, `max_stress_mpa={args.max_stress_mpa}`, `kratos_max_steps={args.kratos_steps}`, `symmetry=1-pln-y`",
         f"- Kratos 10.4.4 Live Verification: `{not args.no_kratos and is_kratos_available()}`",
         "",
@@ -387,15 +401,15 @@ def _build_markdown_report(records: list[dict[str, Any]], args: argparse.Namespa
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2 [D03] 70 kgf MBD profile verification suite")
     parser.add_argument("--profile", type=str, default=None, help="Optional single CSV profile path")
-    parser.add_argument("--vol-frac", type=float, default=0.38, help="Target volume fraction")
-    parser.add_argument("--n-iter", type=int, default=32, help="Optimization iterations per run")
-    parser.add_argument("--kratos-steps", type=int, default=25, help="Max Kratos implicit dynamic steps")
+    parser.add_argument("--vol-frac", type=float, default=0.40, help="Target volume fraction")
+    parser.add_argument("--n-iter", type=int, default=24, help="Optimization iterations per run")
+    parser.add_argument("--kratos-steps", type=int, default=20, help="Max Kratos implicit dynamic steps")
     parser.add_argument("--optimizer", choices=("oc", "nlopt_ccsaq", "nlopt_mma"), default="nlopt_ccsaq")
     parser.add_argument("--min-freq-hz", type=float, default=None, help="Optional f1 lower bound (Hz)")
     parser.add_argument("--max-stress-mpa", type=float, default=None, help="Optional P-norm von Mises limit (MPa)")
-    parser.add_argument("--nx", type=int, default=18)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=6)
+    parser.add_argument("--nx", type=int, default=32)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=12)
     parser.add_argument("--output-dir", type=str, default="outputs/stage2", help="Output report directory")
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 cross-verification")
     args = parser.parse_args()
@@ -472,7 +486,7 @@ def main() -> None:
         BenchmarkDashboardBuilder().render_multi_topology_dashboard(
             agg_png,
             suptitle="Stage 2 [D03] 70 kgf 5종 프로파일 — Dynamic ESL 3D 위상 & Kratos 10.4.4 통합 대시보드",
-            subtitle=f"{args.nx}×{args.ny}×{args.nz} (400×80×120 mm) · opt={args.optimizer} · vf={args.vol_frac} · n_iter={args.n_iter} · Kratos Bossak {args.kratos_steps} steps",
+            subtitle=f"{args.nx}×{args.ny}×{args.nz} (384×80×120 mm · 이중 원통 허브) · opt={args.optimizer} · vf={args.vol_frac} · n_iter={args.n_iter} · Kratos Bossak {args.kratos_steps} steps · pasteljet",
             panels=agg_panels,
             cbar_label="Kratos Peak von Mises Stress (MPa)" if use_kratos else "Element Strain Energy (N·mm)",
             table_title="5종 프로파일 Kratos 델타 요약 (Dyn vs Static)",

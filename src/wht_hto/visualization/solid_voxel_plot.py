@@ -2,10 +2,37 @@
 from __future__ import annotations
 
 import matplotlib
-from matplotlib import cm
-from matplotlib.colors import Normalize
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
+from matplotlib import cm
+from matplotlib.colors import LinearSegmentedColormap, Normalize
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+DEFAULT_CMAP_NAME: str = "pasteljet"
+_PASTELJET_STOPS: tuple[str, ...] = (
+    "#5B7CFA",
+    "#67B7E8",
+    "#7ADBC4",
+    "#B2E89B",
+    "#F8E58C",
+    "#F6AD70",
+    "#E86A6A",
+)
+
+
+def register_pasteljet_colormap() -> LinearSegmentedColormap:
+    """Register the custom soft ``pasteljet`` colormap with Matplotlib if absent.
+
+    Returns:
+        The registered ``LinearSegmentedColormap`` named ``"pasteljet"``.
+    """
+    if DEFAULT_CMAP_NAME in matplotlib.colormaps:
+        return matplotlib.colormaps[DEFAULT_CMAP_NAME]  # type: ignore[return-value]
+    cmap = LinearSegmentedColormap.from_list(DEFAULT_CMAP_NAME, list(_PASTELJET_STOPS), N=256)
+    matplotlib.colormaps.register(cmap, name=DEFAULT_CMAP_NAME)
+    return cmap
+
+
+register_pasteljet_colormap()
 
 
 def render_voxel_blocks_3d(
@@ -16,10 +43,12 @@ def render_voxel_blocks_3d(
     ys: np.ndarray,
     zs: np.ndarray,
     vmax: float,
-    cmap_name: str = "inferno",
+    cmap_name: str = DEFAULT_CMAP_NAME,
 ):
     """Render exposed outer faces of solid 3D hexahedral voxels with directional Lambert-like shading."""
     nx, ny, nz = solid.shape
+    if cmap_name == DEFAULT_CMAP_NAME and DEFAULT_CMAP_NAME not in matplotlib.colormaps:
+        register_pasteljet_colormap()
     cmap = matplotlib.colormaps[cmap_name]
     norm = Normalize(vmin=0.0, vmax=max(float(vmax), 1e-12))
 
@@ -75,6 +104,10 @@ def render_voxel_blocks_3d(
     ax.set_xlim(xs[0], xs[-1])
     ax.set_ylim(ys[0], ys[-1])
     ax.set_zlim(zs[0], zs[-1])
+    span_x = max(float(xs[-1] - xs[0]), 1e-12)
+    span_y = max(float(ys[-1] - ys[0]), 1e-12)
+    span_z = max(float(zs[-1] - zs[0]), 1e-12)
+    ax.set_box_aspect((span_x, span_y, span_z))
     mappable = cm.ScalarMappable(norm=norm, cmap=cmap)
     mappable.set_array([])
     return mappable

@@ -10,7 +10,13 @@ import numpy as np
 from matplotlib.ticker import FuncFormatter
 from scipy.sparse.linalg import spsolve
 
-from wht_hto import BenchmarkDashboardBuilder, DesignProblem, ForceLoadCase, TopologyPanelSpec, is_kratos_available
+from wht_hto import (
+    BenchmarkDashboardBuilder,
+    DesignProblem,
+    ForceLoadCase,
+    TopologyPanelSpec,
+    is_kratos_available,
+)
 from wht_hto.geometry import StructuredHexMesh3D
 from wht_hto.kratos_adapter.implicit_dynamic import run_kratos_static_verification
 from wht_hto.solvers import CHiDeNNTDSolver3D
@@ -51,8 +57,8 @@ def _solve_fem_disp(mesh: StructuredHexMesh3D, rho_3d: np.ndarray, f_glob: np.nd
 def main() -> None:
     print("=== Stage 1 [S01] 1:1 Paired Matrix-Free C-HiDeNN-TD/PGD vs Full 3D FEM ===")
 
-    # 1. Exact Kronecker bilinear energy equivalence (12x6x6, linear 1D basis)
-    nx_1, ny_1, nz_1 = 12, 6, 6
+    # 1. Exact Kronecker bilinear energy equivalence (16x8x8, linear 1D basis)
+    nx_1, ny_1, nz_1 = 16, 8, 8
     mesh = StructuredHexMesh3D(nx=nx_1, ny=ny_1, nz=nz_1, Lx=600.0, Ly=120.0, Lz=120.0)
     solver_lin = CHiDeNNTDSolver3D(nx=nx_1, ny=ny_1, nz=nz_1, Lx=600.0, Ly=120.0, Lz=120.0, use_chidenn_x=False)
     rng = np.random.default_rng(17)
@@ -74,10 +80,10 @@ def main() -> None:
         f"TD={e_td:.8e} vs FEM={e_fem:.8e} | rel_err={rel_err:.3e} (< 1e-12: {rel_err < 1e-12})"
     )
 
-    # 2. Non-uniform SIMP beam (12x6x6, 1,911 DoF) — Matrix-Free PGD vs Full 3D FEM
+    # 2. Non-uniform SIMP beam (16x8x8) — Matrix-Free PGD vs Full 3D FEM
     rho_12 = np.full((nx_1, ny_1, nz_1), 0.75, dtype=np.float64)
-    rho_12[6:, :, :] = 0.45
-    rho_12[:, 2:4, 2:4] = 0.25
+    rho_12[nx_1 // 2 :, :, :] = 0.45
+    rho_12[:, ny_1 // 3 : 2 * ny_1 // 3, nz_1 // 3 : 2 * nz_1 // 3] = 0.25
     E_min = mesh.e_min_ratio * mesh.E0
     E_12 = E_min + (rho_12**3.0) * (mesh.E0 - E_min)
     f_12 = np.zeros(mesh.n_dof, dtype=np.float64)
@@ -133,8 +139,8 @@ def main() -> None:
         f"K_fem={k48_bytes/1e6:.1f} MB, PGD={t_pgd_lg:.2f} s vs FEM={t_fem_lg:.2f} s"
     )
 
-    # 4. 3D Cantilever TO (18x6x6, 2,793 DoF) — Matrix-Free PGD TO vs Full 3D FEM TO
-    nx_t, ny_t, nz_t = 18, 6, 6
+    # 4. 3D Cantilever TO (24x8x8) — Matrix-Free PGD TO vs Full 3D FEM TO
+    nx_t, ny_t, nz_t = 24, 8, 8
     mesh_to = StructuredHexMesh3D(nx=nx_t, ny=ny_t, nz=nz_t, Lx=600.0, Ly=120.0, Lz=150.0)
     f_to = np.zeros(mesh_to.n_dof, dtype=np.float64)
     for nd in mesh_to.axis_B_nodes:
@@ -145,7 +151,7 @@ def main() -> None:
         DesignProblem.from_box(nx=nx_t, ny=ny_t, nz=nz_t, Lx=600.0, Ly=120.0, Lz=150.0)
         .set_manufacturing(symmetry="1-pln-y")
         .add_loadcase(ForceLoadCase(name="TipZ", force_N=(0.0, 0.0, -1000.0)))
-        .solve(vol_frac=0.40, n_iter=24, beta_max=8.0, solver_mode="c_hidenn_td", optimizer="oc")
+        .solve(vol_frac=0.40, n_iter=20, beta_max=8.0, solver_mode="hidenn_td", optimizer="oc")
     )
     t_to_pgd = time.perf_counter() - t3
 
@@ -154,7 +160,7 @@ def main() -> None:
         DesignProblem.from_box(nx=nx_t, ny=ny_t, nz=nz_t, Lx=600.0, Ly=120.0, Lz=150.0)
         .set_manufacturing(symmetry="1-pln-y")
         .add_loadcase(ForceLoadCase(name="TipZ", force_N=(0.0, 0.0, -1000.0)))
-        .solve(vol_frac=0.40, n_iter=24, beta_max=8.0, solver_mode="fem_3d", optimizer="oc")
+        .solve(vol_frac=0.40, n_iter=20, beta_max=8.0, solver_mode="fem_3d", optimizer="oc")
     )
     t_to_fem = time.perf_counter() - t4
 
@@ -186,9 +192,9 @@ def main() -> None:
             "case4_fem_to_u_err_vs_kratos": float(f"{np.linalg.norm(u_to_fem_on_fem - kr_to_fem.u_glob) / np.linalg.norm(kr_to_fem.u_glob):.3e}"),
         }
         print(
-            f"  [Kratos 10.4.4] 12x6x6 u_err(PGD/Kr)={kratos_info['case2_u_err_pgd_vs_kratos']:.2e}, "
+            f"  [Kratos 10.4.4] {nx_1}x{ny_1}x{nz_1} u_err(PGD/Kr)={kratos_info['case2_u_err_pgd_vs_kratos']:.2e}, "
             f"u_err(FEM/Kr)={kratos_info['case2_u_err_fem_vs_kratos']:.2e} | "
-            f"18x6x6 TO C_Kr(PGD/FEM)={kratos_info['case4_pgd_to_c_kratos_Nmm']:.1f}/{kratos_info['case4_fem_to_c_kratos_Nmm']:.1f}, "
+            f"{nx_t}x{ny_t}x{nz_t} TO C_Kr(PGD/FEM)={kratos_info['case4_pgd_to_c_kratos_Nmm']:.1f}/{kratos_info['case4_fem_to_c_kratos_Nmm']:.1f}, "
             f"u_err(FEM/Kr)={kratos_info['case4_fem_to_u_err_vs_kratos']:.2e}"
         )
 
@@ -258,12 +264,12 @@ def main() -> None:
 
     def _plot_errors(ax) -> None:
         labels = [
-            "Energy\n(12×6×6)",
-            "c_err\n(12×6×6)",
-            "u_err\n(12×6×6)",
-            "c_err\n(48×12×12)",
-            "u_err\n(48×12×12)",
-            "CP_err\n(48×12×12)",
+            f"Energy\n({nx_1}×{ny_1}×{nz_1})",
+            f"c_err\n({nx_1}×{ny_1}×{nz_1})",
+            f"u_err\n({nx_1}×{ny_1}×{nz_1})",
+            f"c_err\n({nx_l}×{ny_l}×{nz_l})",
+            f"u_err\n({nx_l}×{ny_l}×{nz_l})",
+            f"CP_err\n({nx_l}×{ny_l}×{nz_l})",
         ]
         vals = [
             max(rel_err, 1e-16),
@@ -293,11 +299,11 @@ def main() -> None:
         suptitle="Stage 1 [S01] 3D Cantilever — Matrix-Free C-HiDeNN-TD/PGD vs Full 3D FEM / Kratos 10.4.4 1:1 비교",
         subtitle=(
             "Al (E=70,000 MPa, ν=0.33) · 끝단 Fz=-1000 N · 상단=비조립(0 B) vs 하단=3D FEM"
-            + (f" · Kratos 정합(12×6×6 u_err={kratos_info['case2_u_err_fem_vs_kratos']:.1e}, 18×6×6 u_err={kratos_info['case4_fem_to_u_err_vs_kratos']:.1e})" if kratos_info else "")
+            + (f" · Kratos 정합({nx_1}×{ny_1}×{nz_1} u_err={kratos_info['case2_u_err_fem_vs_kratos']:.1e}, {nx_t}×{ny_t}×{nz_t} u_err={kratos_info['case4_fem_to_u_err_vs_kratos']:.1e})" if kratos_info else "")
         ),
         panels_top=[
             TopologyPanelSpec(
-                title="[2a] 12×6×6 비균일 보 (PGD)",
+                title=f"[2a] {nx_1}×{ny_1}×{nz_1} 비균일 보 (PGD)",
                 subtitle=f"0 B, C={pgd_12.compliance_Nmm:.2f}, c_err={c_err_12:.1e}, u_err={u_err_12:.1e}",
                 mesh=mesh,
                 rho_3d=rho_12,
@@ -305,7 +311,7 @@ def main() -> None:
                 solid_threshold=0.45,
             ),
             TopologyPanelSpec(
-                title="[3a] 48×12×12 임의 중공 보 (PGD)",
+                title=f"[3a] {nx_l}×{ny_l}×{nz_l} 임의 중공 보 (PGD)",
                 subtitle=f"0 B, 외곽0.7/코어0.2, C={pgd_lg.compliance_Nmm:.2f}, c_err={c_err_lg:.1e}",
                 mesh=mesh_lg,
                 rho_3d=rho_lg,
@@ -313,7 +319,7 @@ def main() -> None:
                 solid_threshold=0.45,
             ),
             TopologyPanelSpec(
-                title="[4a] 18×6×6 외팔보 TO (PGD TO)",
+                title=f"[4a] {nx_t}×{ny_t}×{nz_t} 외팔보 TO (PGD TO)",
                 subtitle=f"0 B, vf={res_to_pgd.actual_vol_frac:.3f}, C_fem={c_to_pgd_fem:.1f}, Conn={'OK' if res_to_pgd.connectivity.hubs_connected_26 else 'WARN'}",
                 mesh=mesh_to,
                 rho_3d=res_to_pgd.rho_3d,
@@ -323,7 +329,7 @@ def main() -> None:
         ],
         panels_bottom=[
             TopologyPanelSpec(
-                title="[2b] 12×6×6 비균일 보 (3D FEM)",
+                title=f"[2b] {nx_1}×{ny_1}×{nz_1} 비균일 보 (3D FEM)",
                 subtitle=f"K={k12_bytes/1e6:.2f} MB, C={c_fem_12:.2f}, max|u|={float(np.max(umag_12_fem)):.3f}mm",
                 mesh=mesh,
                 rho_3d=rho_12,
@@ -331,7 +337,7 @@ def main() -> None:
                 solid_threshold=0.45,
             ),
             TopologyPanelSpec(
-                title="[3b] 48×12×12 임의 중공 보 (3D FEM)",
+                title=f"[3b] {nx_l}×{ny_l}×{nz_l} 임의 중공 보 (3D FEM)",
                 subtitle=f"K={k48_bytes/1e6:.1f} MB, C={c_fem_lg:.2f}, u_err={u_err_lg:.1e}",
                 mesh=mesh_lg,
                 rho_3d=rho_lg,
@@ -339,7 +345,7 @@ def main() -> None:
                 solid_threshold=0.45,
             ),
             TopologyPanelSpec(
-                title="[4b] 18×6×6 외팔보 TO (3D FEM TO)",
+                title=f"[4b] {nx_t}×{ny_t}×{nz_t} 외팔보 TO (3D FEM TO)",
                 subtitle=f"K={k_to_bytes/1e6:.2f} MB, vf={res_to_fem.actual_vol_frac:.3f}, C_fem={c_to_fem_fem:.1f}, IoU={iou_pct:.1f}%",
                 mesh=mesh_to,
                 rho_3d=res_to_fem.rho_3d,
@@ -352,16 +358,16 @@ def main() -> None:
         table_title="S01 전 케이스 정량 1:1 비교 요약 (PGD vs Full 3D FEM)",
         table_headers=["Case", "DoF", "3D K", "CP_R / modes", "C (N·mm)", "Error / IoU / Conn", "Time"],
         table_rows=[
-            ["[1] 12×6×6 Energy", f"{mesh.n_dof:,}", "Ref", "R=4 / -", "-", f"{rel_err:.2e}", "-"],
-            ["[2a] 12×6×6 PGD", f"{mesh.n_dof:,}", "0 B", f"R={pgd_12.effective_cp_rank} / {pgd_12.n_modes}", f"{pgd_12.compliance_Nmm:.2f}", f"c:{c_err_12:.1e}, u:{u_err_12:.1e}", f"{t_pgd_12*1000:.0f} ms"],
-            ["[2b] 12×6×6 FEM", f"{mesh.n_dof:,}", f"{k12_bytes/1e6:.2f} MB", "-", f"{c_fem_12:.2f}", "Ref", f"{t_fem_12*1000:.0f} ms"],
-            ["[3a] 48×12×12 PGD", f"{mesh_lg.n_dof:,}", "0 B", f"R={pgd_lg.effective_cp_rank} / {pgd_lg.n_modes}", f"{pgd_lg.compliance_Nmm:.2f}", f"c:{c_err_lg:.1e}, CP:{pgd_lg.cp_rel_err:.1e}", f"{t_pgd_lg:.2f} s"],
-            ["[3b] 48×12×12 FEM", f"{mesh_lg.n_dof:,}", f"{k48_bytes/1e6:.1f} MB", "-", f"{c_fem_lg:.2f}", "Ref", f"{t_fem_lg:.2f} s"],
-            ["[4a] 18×6×6 PGD TO", f"{mesh_to.n_dof:,}", "0 B", f"R={res_to_pgd.metadata.get('effective_cp_rank')} / {res_to_pgd.metadata.get('pgd_modes')}", f"{c_to_pgd_fem:.1f}", f"{'OK' if res_to_pgd.connectivity.hubs_connected_26 else 'WARN'} / Mnd {res_to_pgd.metadata.get('grayness_mnd_pct')}%", f"{t_to_pgd:.1f} s"],
-            ["[4b] 18×6×6 FEM TO", f"{mesh_to.n_dof:,}", f"{k_to_bytes/1e6:.2f} MB", "-", f"{c_to_fem_fem:.1f}", f"IoU {iou_pct:.1f}% / MAE {mae_rho:.3f}", f"{t_to_fem:.1f} s"],
+            [f"[1] {nx_1}×{ny_1}×{nz_1} Energy", f"{mesh.n_dof:,}", "Ref", "R=4 / -", "-", f"{rel_err:.2e}", "-"],
+            [f"[2a] {nx_1}×{ny_1}×{nz_1} PGD", f"{mesh.n_dof:,}", "0 B", f"R={pgd_12.effective_cp_rank} / {pgd_12.n_modes}", f"{pgd_12.compliance_Nmm:.2f}", f"c:{c_err_12:.1e}, u:{u_err_12:.1e}", f"{t_pgd_12*1000:.0f} ms"],
+            [f"[2b] {nx_1}×{ny_1}×{nz_1} FEM", f"{mesh.n_dof:,}", f"{k12_bytes/1e6:.2f} MB", "-", f"{c_fem_12:.2f}", "Ref", f"{t_fem_12*1000:.0f} ms"],
+            [f"[3a] {nx_l}×{ny_l}×{nz_l} PGD", f"{mesh_lg.n_dof:,}", "0 B", f"R={pgd_lg.effective_cp_rank} / {pgd_lg.n_modes}", f"{pgd_lg.compliance_Nmm:.2f}", f"c:{c_err_lg:.1e}, CP:{pgd_lg.cp_rel_err:.1e}", f"{t_pgd_lg:.2f} s"],
+            [f"[3b] {nx_l}×{ny_l}×{nz_l} FEM", f"{mesh_lg.n_dof:,}", f"{k48_bytes/1e6:.1f} MB", "-", f"{c_fem_lg:.2f}", "Ref", f"{t_fem_lg:.2f} s"],
+            [f"[4a] {nx_t}×{ny_t}×{nz_t} PGD TO", f"{mesh_to.n_dof:,}", "0 B", f"R={res_to_pgd.metadata.get('effective_cp_rank')} / {res_to_pgd.metadata.get('pgd_modes')}", f"{c_to_pgd_fem:.1f}", f"{'OK' if res_to_pgd.connectivity.hubs_connected_26 else 'WARN'} / Mnd {res_to_pgd.metadata.get('grayness_mnd_pct')}%", f"{t_to_pgd:.1f} s"],
+            [f"[4b] {nx_t}×{ny_t}×{nz_t} FEM TO", f"{mesh_to.n_dof:,}", f"{k_to_bytes/1e6:.2f} MB", "-", f"{c_to_fem_fem:.1f}", f"IoU {iou_pct:.1f}% / MAE {mae_rho:.3f}", f"{t_to_fem:.1f} s"],
         ],
         plot_callback=_plot_errors,
-        cmap_name="viridis",
+        cmap_name="pasteljet",
         col_widths=[0.19, 0.09, 0.11, 0.13, 0.11, 0.26, 0.11],
         table_fontsize=7.2,
     )

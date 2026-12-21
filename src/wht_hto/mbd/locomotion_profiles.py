@@ -15,6 +15,7 @@ Coordinate convention (Body frame, mm-N-s-MPa-tonne):
 from __future__ import annotations
 
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -241,5 +242,5 @@ def generate_default_70kg_profiles(output_dir: str | Path, body_mass_kg: float =
 
 if __name__ == "__main__":
     created = generate_default_70kg_profiles(Path("data/profiles"), body_mass_kg=70.0)
-    for k, v in created.items():
+    for v in created.values():
         print(f"Generated {v}")

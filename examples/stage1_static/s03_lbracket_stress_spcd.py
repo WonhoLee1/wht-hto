@@ -178,11 +178,11 @@ def _build_lbracket_problem(n: int = 14, ny: int = 6) -> DesignProblem:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 1 [S03] 3D L-Bracket Stress & SPCD Benchmark")
-    parser.add_argument("--n", type=int, default=14, help="X/Z voxel count (default: 14 -> 14x6x14)")
-    parser.add_argument("--ny", type=int, default=6, help="Y-thickness voxel count (default: 6)")
+    parser.add_argument("--n", type=int, default=20, help="X/Z voxel count (default: 20 -> 20x8x20)")
+    parser.add_argument("--ny", type=int, default=8, help="Y-thickness voxel count (default: 8)")
     parser.add_argument("--vol-frac", type=float, default=0.42)
-    parser.add_argument("--base-iter", type=int, default=36)
-    parser.add_argument("--stress-iter", type=int, default=60)
+    parser.add_argument("--base-iter", type=int, default=32)
+    parser.add_argument("--stress-iter", type=int, default=48)
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 cross-check")
     args = parser.parse_args()
 

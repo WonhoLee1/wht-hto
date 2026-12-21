@@ -24,7 +24,7 @@ def _probe_warp_cuda() -> tuple[bool, bool]:
 
         wp.init()
         return True, bool(wp.is_cuda_available())
-    except Exception:
+    except (ImportError, OSError, RuntimeError):
         return False, False
 
 
@@ -34,7 +34,7 @@ def _probe_jax() -> bool:
 
         jax.config.update("jax_enable_x64", True)
         return True
-    except Exception:
+    except (ImportError, OSError, RuntimeError):
         return False
 
 

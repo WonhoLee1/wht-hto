@@ -440,6 +440,7 @@ def voxelize_sdf_fn(
     )
 
 
+
 def voxelize_unstructured_mesh(
     umesh: UnstructuredMesh3D,
     nx: int,
@@ -530,6 +531,7 @@ def voxelize_unstructured_mesh(
         fill_ratio=fill,
         route_to_unstructured=route,
     )
+
 
 
 def voxelize_surface_triangles(
@@ -638,4 +640,165 @@ def voxelize_surface_triangles(
         sdf_3d=sdf_3d,
         fill_ratio=fill,
         route_to_unstructured=route,
+    )
+
+
+@dataclass
+class RobotHubLinkGeometry:
+    """Realistic dual-cylinder actuator hub robot link voxelized onto a structured H8 grid.
+
+    Attributes:
+        mesh: Underlying ``StructuredHexMesh3D`` (`mm-N-s-MPa-tonne`).
+        void_mask: Boolean exterior + actuator bore mask of shape ``(nx, ny, nz)``.
+        non_design_mask: Boolean thin cylindrical bearing sleeve mask around both bores.
+        fixed_nodes: 0-based node indices on Hub A inner bore wall.
+        load_nodes: 0-based node indices on Hub B inner bore wall.
+        arrow_origin: Force/moment arrow anchor ``[x_b, 0.0, 0.0]`` in mm.
+        hub_a_center_xz: ``(x_a, z_c)`` center of Hub A cylinder axis (along Y) in mm.
+        hub_b_center_xz: ``(x_b, z_c)`` center of Hub B cylinder axis (along Y) in mm.
+        r_outer: Outer cylindrical hub radius in mm.
+        r_bore: Inner actuator through-bore radius in mm.
+        r_sleeve: Outer radius of non-design bearing sleeve around each bore in mm.
+    """
+
+    mesh: StructuredHexMesh3D
+    void_mask: np.ndarray
+    non_design_mask: np.ndarray
+    fixed_nodes: np.ndarray
+    load_nodes: np.ndarray
+    arrow_origin: list[float]
+    hub_a_center_xz: tuple[float, float]
+    hub_b_center_xz: tuple[float, float]
+    r_outer: float
+    r_bore: float
+    r_sleeve: float
+
+
+def _select_bore_wall_nodes(
+    mesh: StructuredHexMesh3D,
+    sleeve_mask: np.ndarray,
+    x_c: float,
+    z_c: float,
+    r_bore: float,
+) -> np.ndarray:
+    """Select inner-bore boundary nodes strictly from active sleeve elements (zero orphan nodes)."""
+    pool = np.unique(mesh.conn[sleeve_mask.ravel()])
+    if pool.size == 0:
+        raise ValueError(f"Empty cylindrical bearing sleeve around hub center ({x_c}, {z_c}).")
+    pts = mesh.coords[pool]
+    radii = np.hypot(pts[:, 0] - x_c, pts[:, 2] - z_c)
+    tol = r_bore + 0.65 * max(mesh.dx, mesh.dz)
+    selected = pool[radii <= tol]
+    if selected.size == 0:
+        order = np.argsort(radii)
+        n_pick = max(4, int(np.ceil(0.25 * pool.size)))
+        selected = np.sort(pool[order[:n_pick]])
+    return np.unique(selected.astype(np.int64))
+
+
+def build_robot_hub_link_geometry(
+    nx: int = 40,
+    ny: int = 8,
+    nz: int = 12,
+    Lx: float = 400.0,
+    Ly: float = 80.0,
+    Lz: float = 120.0,
+    *,
+    r_outer: float | None = None,
+    r_bore: float | None = None,
+    r_sleeve: float | None = None,
+    beam_height: float | None = None,
+    beam_width: float | None = None,
+    E0: float = 70_000.0,
+    nu: float = 0.33,
+    rho_mat: float = 2.7e-9,
+) -> RobotHubLinkGeometry:
+    """Construct a dual-cylinder actuator hub robot link connected by a central beam.
+
+    Both cylindrical hubs have axes aligned with Y and circular through-bores along Y.
+    Exterior space and bores are marked in ``void_mask``; bearing sleeves surrounding
+    each bore are marked in ``non_design_mask``; ``fixed_nodes`` and ``load_nodes`` lie
+    exclusively on the inner bore walls of active sleeve elements.
+
+    Args:
+        nx: Number of hexahedral elements along X.
+        ny: Number of hexahedral elements along Y.
+        nz: Number of hexahedral elements along Z.
+        Lx: Bounding-box length along X (mm).
+        Ly: Bounding-box width along Y (mm).
+        Lz: Bounding-box height along Z (mm).
+        r_outer: Outer hub cylinder radius (mm); defaults to ``0.5 * Lz``.
+        r_bore: Inner bore radius (mm); defaults to ``0.22 * Lz``.
+        r_sleeve: Non-design bearing sleeve outer radius (mm); defaults to ``0.32 * Lz``.
+        beam_height: Connecting beam height along Z (mm); defaults to ``0.68 * Lz``.
+        beam_width: Connecting beam width along Y (mm); defaults to ``0.76 * Ly``.
+        E0: Base Young's modulus (MPa).
+        nu: Poisson's ratio.
+        rho_mat: Base mass density (tonne/mm³).
+
+    Returns:
+        ``RobotHubLinkGeometry`` ready for ``DesignProblem`` construction.
+    """
+    ro = float(0.5 * Lz if r_outer is None else r_outer)
+    rb = float(0.22 * Lz if r_bore is None else r_bore)
+    rs = float(0.32 * Lz if r_sleeve is None else r_sleeve)
+    bh = float(0.68 * Lz if beam_height is None else beam_height)
+    bw = float(0.76 * Ly if beam_width is None else beam_width)
+
+    x_a = ro
+    x_b = float(Lx) - ro
+    z_c = 0.0
+    if not (0.0 < rb < rs <= ro):
+        raise ValueError(f"Expected 0 < r_bore < r_sleeve <= r_outer, got rb={rb}, rs={rs}, ro={ro}.")
+    if x_b <= x_a + 0.5 * ro:
+        raise ValueError(f"Lx={Lx} is too short for two hubs of radius r_outer={ro} (x_a={x_a}, x_b={x_b}).")
+    if bh <= 0.0 or bw <= 0.0:
+        raise ValueError(f"beam_height and beam_width must be positive, got bh={bh}, bw={bw}.")
+
+    mesh = StructuredHexMesh3D(
+        nx=int(nx),
+        ny=int(ny),
+        nz=int(nz),
+        Lx=float(Lx),
+        Ly=float(Ly),
+        Lz=float(Lz),
+        E0=float(E0),
+        nu=float(nu),
+        rho_mat=float(rho_mat),
+    )
+    centers = mesh.elem_centers.reshape(mesh.nx, mesh.ny, mesh.nz, 3)
+    X = centers[..., 0]
+    Y = centers[..., 1]
+    Z = centers[..., 2]
+
+    r_a = np.hypot(X - x_a, Z - z_c)
+    r_b = np.hypot(X - x_b, Z - z_c)
+
+    hub_a_outer = r_a <= ro
+    hub_b_outer = r_b <= ro
+    beam_body = (X >= x_a) & (X <= x_b) & (np.abs(Z - z_c) <= 0.5 * bh) & (np.abs(Y) <= 0.5 * bw)
+    bore_a = r_a <= rb
+    bore_b = r_b <= rb
+
+    design_domain = (hub_a_outer | hub_b_outer | beam_body) & (~bore_a) & (~bore_b)
+    void_mask = ~design_domain
+    sleeve_a = design_domain & (r_a <= rs)
+    sleeve_b = design_domain & (r_b <= rs)
+    non_design_mask = sleeve_a | sleeve_b
+
+    fixed_nodes = _select_bore_wall_nodes(mesh, sleeve_a, x_a, z_c, rb)
+    load_nodes = _select_bore_wall_nodes(mesh, sleeve_b, x_b, z_c, rb)
+
+    return RobotHubLinkGeometry(
+        mesh=mesh,
+        void_mask=void_mask,
+        non_design_mask=non_design_mask,
+        fixed_nodes=fixed_nodes,
+        load_nodes=load_nodes,
+        arrow_origin=[float(x_b), 0.0, float(z_c)],
+        hub_a_center_xz=(float(x_a), float(z_c)),
+        hub_b_center_xz=(float(x_b), float(z_c)),
+        r_outer=ro,
+        r_bore=rb,
+        r_sleeve=rs,
     )

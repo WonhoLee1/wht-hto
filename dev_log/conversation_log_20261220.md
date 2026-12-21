@@ -701,3 +701,63 @@
 
 ### 수행 내용
 - 13개 변경·신규 파일(`F-16` Phase 5C `Space-Time PGD`, 수밀 CAD STL 내보내기, Kratos 1-Step 자동 Polish 폐루프, 테스트 2모듈, 마스터플랜 `v3.3.0`·문서 5종) 스테이징 후 `main` 브랜치 커밋 및 `origin/main` 푸시 실행.
+
+
+## Turn 36 (2026-12-22) — Track A(`S07/S08` 정확도 보강) · Track B(선택 스캐폴드 5종) · Track C(`docs/ADR/` + 전 저장소 Ruff `0`) 일괄 완료 (`v3.4.0`)
+
+### 사용자 요청
+- "모두 진행" (Track A · B · C 전량 착수)
+
+### 수행 내용
+- **Track A (`S07/S08` 솔버 정확도 보강)**:
+  - `src/wht_hto/solvers/chidenn_td_solver.py`: `block_diag_stiffness()`(`3×3` Nodal Block-Jacobi PCG 전처리기), `solve_pure_pgd_als(..., inn_enhanced=True)` 결정론적 직교 시드(`m=1..3`) + 2-pass Top-6 Back-Fitting(변분 단조 가드 유지).
+  - `src/wht_hto/api.py`: `chidenn_p1_finish: bool = False` (`p=2→1` 전환), `use_chidenn=True` PCG 예산 상향(`300/500`, `tol=1e-5`).
+  - `18×3×6` 브릿지 실측: `PP` `pcg_c1` `2192.28%→86.00%`(`IoU 75.4%→83.9%`), `td_inn_on` `10.26% / IoU=94.9%`; `PR` `td_inn_on` `17.62% / IoU=78.7%`, `pcg_c1` `965.41%→863.01%`(얇은 롤러 지점에서는 `pcg C=OFF` `0.00%/100.0%` 권장).
+- **Track B (선택 확장 스캐폴드 5/5 실구현)**:
+  - `hidenn_fem_solver.py`: 비정형 Tet4/Hex8 `HiDeNNFEMSolver3D` + JAX FP64 r-adaptivity `dC/dX` (Hex8 FD `1.24e-9~6.14e-8`).
+  - `ipopt_optimizer.py`: `IPOPTOptimizer` (`cyipopt` + SciPy `SLSQP` 폴백, 2제약 정확해 `< 1e-4`).
+  - `modal_cms.py`: 진성 Craig-Bampton CMS (`build_craig_bampton_cms`, `ratio=4.15×, max_freq_err=1.28e-4`).
+  - `modal_1d_td.py`: 3D 분리형 PGD-LOBPCG 고유치 해석 (`solve_3d_separated_td_eigenmodes`, `f1=547.33 vs 547.05 Hz, err=5.23e-4, 0.510s`).
+  - `rom_inn_surrogate.py`: `PODReducedOrderModel` + `INNTDParametricSurrogate` (2D 매듭 Kronecker-delta `< 1e-12`, 민감도 `< 1e-5`).
+- **Track C (`docs/ADR/` + 전 저장소 Ruff `73 → 0`)**:
+  - `docs/ADR/ADR-001~003.md` 신설.
+  - `uv run ruff check --fix` 및 `api.py` `B023`/`PLC0206`/`RUF046`, 4개 백엔드 `BLE001`, `config.py` `SIM102`/`TRY004`, `locomotion_profiles.py` `PERF102`, `pgd_accuracy_limit_demo.py` `RUF046`, `test_code_review_hardening.py` `RUF059` 수정 → **`All checks passed!`** (`0` errors).
+- **검증 및 문서**:
+  - `tests/test_phase3_extensions.py` 6건 신설 → 단일 실행 `uv run pytest -v`: **`145 passed, 1 skipped in 117.83s`** (23개 테스트 모듈).
+  - `docs/MASTER_PLAN_PRD_TDD.md` **`v3.4.0`**, `AGENTS.md`, `README.md` 갱신.
+
+
+## Turn 37 (2026-12-22) — `pasteljet` · 3D 실제 축 길이비 · 이중 원통 허브 로봇 링크 · 신규 `S09`/`D06`/`D07` 및 Option 2 고해상도 업그레이드 완료 (`v3.5.0`)
+
+### 사용자 요청
+- 예제 포털 3D 형상을 단순 빔 대신 양끝 원통 실린더 허브 연결 구조(로봇 프레임 형상)로 구성, 요소 밀도 상향, `pasteljet` 컬러맵 및 3D 실제 물리 축 길이비 적용, 신규 예제 추가, Option 2("2번") 선택으로 기존 예제 고해상도 재실행 및 `D03~D05` 이중 원통 허브 전환.
+
+### 수행 내용
+- **시각화·형상 공통 업그레이드**:
+  - `solid_voxel_plot.py` · `benchmark_dashboard.py`: 7스톱 `pasteljet` 기본 컬러맵 등록 및 `ax.set_box_aspect((Lx, Ly, Lz))` 전역 강제.
+  - `voxel_sdf.py` · `api.py`: `RobotHubLinkGeometry` 및 `DesignProblem.from_robot_hub_link()`(Y축 원통 액추에이터 허브·관통 보어·비설계 베어링 슬리브) 추가.
+- **신규 실증 3종**:
+  - `S09` (`40×8×12` 허브, `14,391 DoF`): `hidenn_pcg IoU=100.0%`, `Kratos Polish C 355.7→303.6`, 수밀 STL `3,600 tris / ΔV 0.56%`, Track B `dC/dX FD=2.27e-10`.
+  - `D06` (`16×6×6` + `20×6×6`): Smooth ST-PGD `6.13e-04`, 4-Slab 충격 `jump=4.17e-15`, `10,001` 스텝 `64.2×` 압축, CB CMS `14.79×`, 1D-TD `f1 err=0.126%`.
+  - `D07` (`36×8×12` 허브, 70 kgf 점프 착지 3-Way): `DAF=1.0005`, ESL `u=0.1979 mm / f1=436.5 Hz`, `3/3 Conn=OK`, Beyond-ESL `min_freq_hz` 가드레일 필요성 재확인.
+- **Option 2 고해상도 재실행 + `D03~D05` `32×8×12` 이중 원통 허브 전환**:
+  - 배치 1(`QS 18×8×8`, `S01 16×8×8·48×12×12·24×8×8 TO`, `S02 28×8×10`, `S03 20×8×20`, `S04/S05/D01/D02 24×8×8`): 종료 코드 `0` (11m 02s). `S02` `oc=45.80/ccsaq=45.16/mma=44.96, 3/3 OK`, `S03` `SPCD eq=2.61e-13` (48회 예산 `PN 1.57→2.24 MPa`), `S05` `5/5 26-conn OK`·위반 `0`, `D01` `f1 +22.85%`, `D02` `f1 Gap 0.09%`.
+  - `D04` (`32×8×12` 허브): `4/4 Conn=OK`, `Warm NLopt-8 2.88×`, `Warm PCG-6 1.71×`, Kratos `f1 Gap 0.44~1.10%` (표기 라벨 cosmetic 수정 반영).
+  - `D05` (`32×8×12` 허브): Case 1 Hub B 단절 원인 수정(`f_exc=1.50×f1_init`, `dt=0.5 ms`, Hub B 모멘트 `120 N·m`, `f1>=1.15×f_exc`, 양 브랜치 `nlopt_ccsaq`, `kratos_steps=24`) 후 재실행(10m 29s) → **`4/4 Conn=OK`**, C1 `U_mean +0.10%, P99 +0.60%, f1 444.29→454.07 Hz`, C2 `U_mean +0.28%, P99 +0.59%, u +0.29%`.
+  - `D03` (`32×8×12` 허브, 5종 CSV, `kratos_steps=20`, 16m 37s): **`10/10 Conn=OK`**, Kratos `f1 Gap 0.04~0.68%` (`walking dP99 -1.8%/du +1.9%/df1 +1.9%`, `running +0.1%/+0.2%/+0.0%`, `thigh -3.8%/-1.5%/-3.2%`, `ankle +0.4%/+0.1%/+2.2%`, `jump +0.1%/-0.3%/-0.9%`).
+  - `S06` `pasteljet` 갱신 완료 (`S07/S08` 검증된 `v3.0.0` PNG 유지).
+- **포털 · 테스트 · 정합성 검증**:
+  - `examples/benchmark_guides.py` 동적 JSON 연동 및 18개 HTML 포털 재생성(미사용 변수/불필요 `int()` `ruff` 3건 정리).
+  - `uv run ruff check src tests examples`: **`All checks passed!`** (`0` errors).
+  - `uv run pytest -v`: **`148 passed, 1 skipped in 97.24s`** (18 HTML 자산/BOM 테스트 포함).
+  - 전 저장소 `.py`/`.md`/`.json`/`.html` **`BOM_FILES: 0 []`**.
+  - 문서 동기화: `docs/MASTER_PLAN_PRD_TDD.md` **`v3.5.0`**, `AGENTS.md`, `README.md` (`symmetry="1-pln-y"` 수정 포함).
+
+
+## Turn 38 (2026-12-22) — `v3.4.0` + `v3.5.0` 변경사항 `git commit` 및 `git push` 완료
+
+### 사용자 요청
+- "네" (`v3.4.0` + `v3.5.0` 커밋·푸시 승인)
+
+### 수행 내용
+- 46개 수정 파일 및 7개 신규 파일(`docs/ADR/ADR-001~003.md`, `s09`, `d06`, `d07`, `tests/test_phase3_extensions.py`) 스테이징 후 `main` 브랜치 커밋 및 `origin/main` 푸시 실행.

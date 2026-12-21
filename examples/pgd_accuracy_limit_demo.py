@@ -20,14 +20,14 @@ from typing import Any
 import matplotlib
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib.ticker import FuncFormatter  # noqa: E402
-from scipy.sparse.linalg import splu  # noqa: E402
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.ticker import FuncFormatter
+from scipy.sparse.linalg import splu
 
-from wht_hto import configure_matplotlib_korean  # noqa: E402
-from wht_hto.geometry.mesh_model import StructuredHexMesh3D  # noqa: E402
-from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D  # noqa: E402
+from wht_hto import configure_matplotlib_korean
+from wht_hto.geometry.mesh_model import StructuredHexMesh3D
+from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
 
 
 @dataclass
@@ -83,7 +83,7 @@ class PgdAccuracyDemo:
         rho[:, :, -1] = 1.0
         mid = (self.nx - 1) / 2.0
         for ix in range(self.nx):
-            iz = min(self.nz - 1, int(round((self.nz - 1) * (1.0 - abs(ix - mid) / mid))))
+            iz = min(self.nz - 1, round((self.nz - 1) * (1.0 - abs(ix - mid) / mid)))
             rho[ix, :, iz] = 1.0
             if iz > 0:
                 rho[ix, :, iz - 1] = 1.0

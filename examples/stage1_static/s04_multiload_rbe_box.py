@@ -39,11 +39,11 @@ def _build_multiload_problem(nx: int, ny: int, nz: int) -> DesignProblem:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 1 [S04] 3D Multi-Load RBE Box Benchmark")
-    parser.add_argument("--nx", type=int, default=18)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=6)
+    parser.add_argument("--nx", type=int, default=24)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=8)
     parser.add_argument("--vol-frac", type=float, default=0.40)
-    parser.add_argument("--n-iter", type=int, default=36)
+    parser.add_argument("--n-iter", type=int, default=32)
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 modal check")
     args = parser.parse_args()
 

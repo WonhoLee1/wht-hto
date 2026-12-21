@@ -1,7 +1,7 @@
 # WHT-HTO (`v3.0.0`)
 
 다물체 동역학(MBD: MuJoCo 등) 기반 로봇 프레임의 **초고속 3D 정적·동적 위상최적화(Static & Dynamic Topology Optimization)** 프레임워크 및 경량 3D CAE 웹 워크벤치입니다.
-통일된 솔버 인터페이스(`auto`, `fem_3d`, `hidenn_td`, `hidenn_pcg` + 구 별칭 `c_hidenn_td`/`hybrid_pgd_pcg`), **3축 C-HiDeNN 합성곱 패치 민감도(`use_chidenn=True`, 에너지 항등식 `< 1e-12`)**, **실시간 Kratos Multiphysics `10.4.4` 단독 최적화(`run_kratos_only_case`) 및 과도 감사(`run_full_transient_audit`)**, **Free-Free Inertia Relief**, **확장 제조 공정 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/`MAXDIM`)**, **비정형 Tet4/Hex8 메시 로더 & SDF/표면 복셀화**, 그리고 **14개 오프라인 HTML 해설 포털**을 통합합니다.
+통일된 솔버 인터페이스(`auto`, `fem_3d`, `hidenn_td`, `hidenn_pcg` + 구 별칭 `c_hidenn_td`/`hybrid_pgd_pcg`), **3축 C-HiDeNN 합성곱 패치 민감도(`use_chidenn=True`, 에너지 항등식 `< 1e-12`)**, **실시간 Kratos Multiphysics `10.4.4` 단독 최적화(`run_kratos_only_case`) 및 과도 감사(`run_full_transient_audit`)**, **Free-Free Inertia Relief**, **확장 제조 공정 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/`MAXDIM`)**, **비정형 Tet4/Hex8 메시 로더 & SDF/표면 복셀화**, **이중 원통 허브 로봇 링크 빌더(`DesignProblem.from_robot_hub_link`)**, **전역 `pasteljet` 컬러맵 & 3D 실제 물리 축 길이비(`set_box_aspect`)**, 그리고 **17종 예제 오프라인 HTML 해설 포털(총 18개 HTML)**을 통합합니다.
 
 > **내부 단위계 고정**: 모든 내부 솔버는 **`mm - N - s - MPa - tonne`** 단위를 사용합니다. 사용자 입력 밀도(`density_kg_m3`)는 자동 환산(`×1e-12 tonne/mm³`)되며, MuJoCo SI CSV는 `input_units="mujoco_si"` 경계 변환을 지원합니다.
 
@@ -25,13 +25,13 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 139 passed, 1 CUDA skipped)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 148 passed, 1 CUDA skipped)
 uv run pytest
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행
 uv run python examples/quickstart_high_level_api.py
 
-# 5. 전 14종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 15개 HTML)
+# 5. 전 17종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 18개 HTML)
 uv run python examples/benchmark_guides.py
 
 # 6. 3D CAE 웹 워크벤치 실행 (브라우저에서 http://127.0.0.1:8000 열기)
@@ -66,7 +66,7 @@ problem = (
         material=MaterialConfig(E_mpa=70_000.0, nu=0.33, density_kg_m3=2700.0),
     )
     .add_void_box(x_range=(80.0, 140.0), y_range=(20.0, 60.0), z_range=(20.0, 60.0))
-    .set_manufacturing(symmetry="y", process_constraint="extrusion_y", mindim_voxels=1)
+    .set_manufacturing(symmetry="1-pln-y", process_constraint="extrusion_y", mindim_voxels=1)
     .add_loadcase(ForceLoadCase(name="LC1_Bend", force_N=(0.0, 0.0, -1200.0), moment_Nmm=(0.0, 45_000.0, 0.0)))
     .add_loadcase(EnforcedMotionLoadCase(name="LC2_SPCD", disp_mm=(0.0, 0.0, -0.5), weight=0.4))
     .add_loadcase(dyn_case)
@@ -127,27 +127,25 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 
 ---
 
-## 4. 2-Stage 검증 벤치마크 & 오프라인 HTML 포털 (`v3.0.0`)
+## 4. 2-Stage 검증 벤치마크 & 오프라인 HTML 포털 (`v3.5.0`)
 
-`outputs/index.html`에서 **`QS` + Stage 1(`S01~S08`) + Stage 2(`D01~D05`)** 전 14종 예제의 3D 솔리드 대시보드 PNG와 한국어 해설 HTML(총 **15개 HTML**)을 오프라인으로 열람할 수 있습니다.
+`outputs/index.html`에서 **`QS` + Stage 1(`S01~S09`) + Stage 2(`D01~D07`)** 전 **17종 예제**의 3D 솔리드 대시보드 PNG(`pasteljet`, 3D 실제 축 길이비)와 한국어 해설 HTML(총 **18개 HTML**)을 오프라인으로 열람할 수 있습니다.
 
 - **Stage 1 정적 벤치마크 (`examples/stage1_static/`)**:
-  - `S01` 3D 외팔보 (`12×6×6` · `48×12×12` · `18×6×6` TO), `S02` MBB 대칭/최적화기 비교, `S03` L-브래킷 응력 제약·`SPCD`, `S04` 다중 하중 RBE, `S05` 제조 공정 제약 통합
+  - `S01` 3D 외팔보 (`16×8×8` · `48×12×12` · `24×8×8` TO), `S02` MBB(`28×8×10` OC/CCSAQ/MMA `45.0~45.8, 3/3 OK`), `S03` L-브래킷(`20×8×20` 응력 제약·`SPCD eq=2.61e-13`), `S04` 다중 하중 RBE(`24×8×8`), `S05` 제조 공정 제약 통합(`24×8×8`, 위반 `0건`, `5/5 26-conn OK`), **`S09` 이중 원통 허브 로봇 링크(`40×8×12`, `hidenn_pcg IoU=100.0%`, `Kratos Polish C 355.7→303.6`, 수밀 STL `3,600 tris / ΔV 0.56%`)**
   - **6종 솔버 비교 (`fem_3d`, `hidenn_td` OFF/ON, `hidenn_pcg` `C=OFF/ON`, `kratos_only`) vs Kratos `10.4.4`**:
-    - `S06` True Half-MBB (`30×6×10`): **6/6 통과** (`pcg C0`: `8.6s, err=0.00%, IoU=100.0%` / `kratos_only`: `28.4s, err=0.00%, IoU=100.0%` / `td ON`: `err=2.33%, IoU=90.7%`)
-    - `S07` 3D 아치교 (`30×6×10`, 케이스별 분리 MPa 컬러바): `pcg C0`·`kratos_only` `err=0.00%, IoU=100.0%`, `PP td ON` `1.30%/87.6%` (`OFF 23.83%/73.9%` 개선), `PR td ON` `91.61%/56.6%` (`OFF 340.31%/51.3%` 개선)
-    - `S08` 순수 비틀림(`20×8×8`) & Michell(`24×6×12`, 독립 MPa 컬러바): 비틀림 **6/6 통과** (`pcg C0`: `2.6s, 0.00%, 100.0%` / `pcg C1`: `0.02%, 98.6%`), Michell `pcg C0` `7.3s, 0.00%, 100.0%` / `pcg C1` `0.12%, 85.3%` / `td ON` `7.81%, 79.7%`
-    - 고대비(`10⁹:1`) 이진 대각 트러스에서 순수 1D `hidenn_td` 및 `p=2` C-HiDeNN과 H8 FEM 사이의 얇은 지점 괴리는 Kratos `10.4.4` 독립 검증 게이트로 투명하게 포착합니다.
+    - `S06` True Half-MBB (`30×6×10`, `pasteljet` 갱신), `S07` 3D 아치교 (`30×6×10`, 케이스별 분리 MPa 컬러바, `v3.0.0` PNG), `S08` 순수 비틀림(`20×8×8`) & Michell(`24×6×12`, 독립 MPa 컬러바, `v3.0.0` PNG)
 - **Stage 2 동적 벤치마크 (`examples/stage2_dynamic/`)**:
-  - `D01` 고유진동수 제약(Pedersen 2000) & FRF, `D02` 20 ms 반사인 충격파 Outer ESL, `D03` 70 kgf 5종 MBD+관성력 실증(`10/10 Conn=OK`, `f1 Gap 0.08~0.46%`), `D04` 다중 동작 통합 & OOD Warm-Start(`3.32×` vs Cold), **`D05` Beyond-ESL `Modal Transient Adjoint` 공정 Ablation**(Kratos `10.4.4` Bossak 검증: 공진 근접 Case 1 `U_mean +1.51%, U_peak +2.03%, f1 +2.54 Hz, Kr P99 +0.47%`, 4/4 `Conn=OK`).
+  - `D01` 고유진동수 제약(`24×8×8`, `f1 320.9→394.3 Hz, +22.85%`) & FRF, `D02` 20 ms 반사인 충격파 Outer ESL(`24×8×8`, `f1 Gap 0.09%`), **`D03` 이중 원통 허브(`32×8×12`) 70 kgf 5종 MBD+관성력 실증(`10/10 Conn=OK`, `f1 Gap 0.04~0.68%`)**, **`D04` 이중 원통 허브(`32×8×12`) 다중 동작 통합 & OOD Warm-Start(`Warm NLopt 2.88×`, `Warm PCG 1.71×`, `4/4 OK`)**, **`D05` 이중 원통 허브(`32×8×12`) Beyond-ESL `Modal Transient Adjoint` 공정 Ablation(`nlopt_ccsaq`, `4/4 OK`)**, **`D06` Phase 5C Space-Time PGD / 4-Slab 충격 · 10,001 스텝 `64.2×` 압축 · Craig-Bampton CMS(`14.79×`) · 1D-TD 고유모드(`0.126%`)**, **`D07` 이중 원통 허브(`36×8×12`) 70 kgf 점프 착지 3-Way + Kratos Bossak + 수밀 STL**.
 
 ---
 
 ## 5. 핵심 문서
-- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.2.0`)
+- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.5.0`)
 - `docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` — Beyond-ESL 차세대 동적 수반 최적화 이론적 배경 및 Phase 5A~5C 코드 개발 상세 계획
+- `docs/ADR/` — 핵심 아키텍처 결정 기록 (`ADR-001` 이중 백엔드/FP64/단위계, `ADR-002` 하이브리드/솔버 표준명, `ADR-003` 2-Stage Beyond-ESL)
 - `docs/master_plan_infographic.png` — WHT-HTO 4-Layer 전체 아키텍처 인포그래픽
-- `outputs/index.html` — 전 14종 벤치마크 오프라인 HTML 해설 포털 (총 15개 HTML)
+- `outputs/index.html` — 전 17종 벤치마크 오프라인 HTML 해설 포털 (총 18개 HTML)
 - `AGENTS.md` — 로컬 AI 코딩 에이전트(Antigravity) 전용 개발 규칙 (CPU 테스트 / GPU 이중 백엔드 유지 원칙 포함)
 - `docs/LITERATURE_AUDIT.md` — 이론별 참고 문헌 및 핵심 수식 정리
 - `dev_log/` — 일자별 대화·구현·검증 이력 백업 로그

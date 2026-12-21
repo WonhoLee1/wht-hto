@@ -911,6 +911,18 @@ def solve_pure_pgd_als(
             Y[1] = np.linspace(-1.0, 1.0, nny)
             Z = np.ones((3, nnz), dtype=np.float64)
             Z[0] = np.linspace(-1.0, 1.0, nnz)
+        elif inn_enhanced and m in (1, 2, 3):
+            ys_n = np.linspace(-1.0, 1.0, nny)
+            zs_n = np.linspace(-1.0, 1.0, nnz)
+            if m == 1:
+                Y = np.vstack([ys_n, np.cos(0.5 * np.pi * ys_n), np.ones(nny)])
+                Z = np.vstack([np.ones(nnz), zs_n, np.cos(0.5 * np.pi * zs_n)])
+            elif m == 2:
+                Y = np.vstack([np.cos(0.5 * np.pi * ys_n), ys_n, np.sin(np.pi * ys_n)])
+                Z = np.vstack([np.sin(np.pi * zs_n), np.ones(nnz), zs_n])
+            else:
+                Y = np.vstack([np.sin(np.pi * ys_n), np.cos(np.pi * ys_n), ys_n])
+                Z = np.vstack([np.cos(np.pi * zs_n), np.sin(np.pi * zs_n), np.ones(nnz)])
         else:
             Y = rng.standard_normal((3, nny))
             Z = rng.standard_normal((3, nnz))
@@ -1007,74 +1019,79 @@ def solve_pure_pgd_als(
         prev_c = c_pgd
 
     m_tot = len(Xs)
-    # INN/VSNA top-4 Back-Fitting re-sweep guarded by strict variational monotonicity
+    # INN/VSNA 2-pass top-6 Back-Fitting re-sweep guarded by strict variational monotonicity
     if inn_enhanced and m_tot >= 2:
-        mode_energy = np.array(
-            [abs(float(alpha_cur[k] @ rhs_blocks[k])) for k in range(m_tot)],
-            dtype=np.float64,
-        )
-        top_ids = [int(k) for k in np.argsort(-mode_energy)[: min(4, m_tot)]]
         old_e = float(energy_history[-1])
-        for k in top_ids:
-            X_old, Y_old, Z_old = Xs[k], Ys[k], Zs[k]
-            rhs_old = rhs_blocks[k].copy()
-            s_k = slice(3 * k, 3 * k + 3)
-            g_row_old = g_cache[s_k, : 3 * m_tot].copy()
-            g_col_old = g_cache[: 3 * m_tot, s_k].copy()
+        for _pass in range(2):
+            mode_energy = np.array(
+                [abs(float(alpha_cur[k] @ rhs_blocks[k])) for k in range(m_tot)],
+                dtype=np.float64,
+            )
+            top_ids = [int(k) for k in np.argsort(-mode_energy)[: min(6, m_tot)]]
+            pass_accepted = 0
+            for k in top_ids:
+                X_old, Y_old, Z_old = Xs[k], Ys[k], Zs[k]
+                rhs_old = rhs_blocks[k].copy()
+                s_k = slice(3 * k, 3 * k + 3)
+                g_row_old = g_cache[s_k, : 3 * m_tot].copy()
+                g_col_old = g_cache[: 3 * m_tot, s_k].copy()
 
-            # 1 full 1D ALS sweep against residual excluding mode k
-            Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_old, Z_old, Y_old, Z_old)
-            if penalty_bcs:
-                _add_penalty_X(Ax, nnx, penalty_bcs, Y_old, Z_old, Y_old, Z_old)
-            bx = _rhs_x(Y_old, Z_old, exclude_k=k)
-            _apply_1d_dirichlet_comp(Ax, bx, nnx, fx_c)
-            X_try = _unit_rows_comp(_solve_reg(Ax, bx).reshape(3, nnx), fx_c)
+                # 1 full 1D ALS sweep against residual excluding mode k
+                Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_old, Z_old, Y_old, Z_old)
+                if penalty_bcs:
+                    _add_penalty_X(Ax, nnx, penalty_bcs, Y_old, Z_old, Y_old, Z_old)
+                bx = _rhs_x(Y_old, Z_old, exclude_k=k)
+                _apply_1d_dirichlet_comp(Ax, bx, nnx, fx_c)
+                X_try = _unit_rows_comp(_solve_reg(Ax, bx).reshape(3, nnx), fx_c)
 
-            Ay = _assemble_block_Y(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Z_old, X_try, Z_old)
-            if penalty_bcs:
-                _add_penalty_Y(Ay, nny, penalty_bcs, X_try, Z_old, X_try, Z_old)
-            by = _rhs_y(X_try, Z_old, exclude_k=k)
-            _apply_1d_dirichlet_comp(Ay, by, nny, fy_c)
-            Y_try = _unit_rows_comp(_solve_reg(Ay, by).reshape(3, nny), fy_c)
+                Ay = _assemble_block_Y(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Z_old, X_try, Z_old)
+                if penalty_bcs:
+                    _add_penalty_Y(Ay, nny, penalty_bcs, X_try, Z_old, X_try, Z_old)
+                by = _rhs_y(X_try, Z_old, exclude_k=k)
+                _apply_1d_dirichlet_comp(Ay, by, nny, fy_c)
+                Y_try = _unit_rows_comp(_solve_reg(Ay, by).reshape(3, nny), fy_c)
 
-            Az = _assemble_block_Z(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Y_try, X_try, Y_try)
-            if penalty_bcs:
-                _add_penalty_Z(Az, nnz, penalty_bcs, X_try, Y_try, X_try, Y_try)
-            bz = _rhs_z(X_try, Y_try, exclude_k=k)
-            _apply_1d_dirichlet_comp(Az, bz, nnz, fz_c)
-            Z_try = _unit_rows_comp(_solve_reg(Az, bz).reshape(3, nnz), fz_c)
+                Az = _assemble_block_Z(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Y_try, X_try, Y_try)
+                if penalty_bcs:
+                    _add_penalty_Z(Az, nnz, penalty_bcs, X_try, Y_try, X_try, Y_try)
+                bz = _rhs_z(X_try, Y_try, exclude_k=k)
+                _apply_1d_dirichlet_comp(Az, bz, nnz, fz_c)
+                Z_try = _unit_rows_comp(_solve_reg(Az, bz).reshape(3, nnz), fz_c)
 
-            Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_try, Z_try, Y_try, Z_try)
-            if penalty_bcs:
-                _add_penalty_X(Ax, nnx, penalty_bcs, Y_try, Z_try, Y_try, Z_try)
-            bx = _rhs_x(Y_try, Z_try, exclude_k=k)
-            _apply_1d_dirichlet_comp(Ax, bx, nnx, fx_c)
-            X_try = _unit_rows_comp(_solve_reg(Ax, bx).reshape(3, nnx), fx_c)
+                Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_try, Z_try, Y_try, Z_try)
+                if penalty_bcs:
+                    _add_penalty_X(Ax, nnx, penalty_bcs, Y_try, Z_try, Y_try, Z_try)
+                bx = _rhs_x(Y_try, Z_try, exclude_k=k)
+                _apply_1d_dirichlet_comp(Ax, bx, nnx, fx_c)
+                X_try = _unit_rows_comp(_solve_reg(Ax, bx).reshape(3, nnx), fx_c)
 
-            Xs[k], Ys[k], Zs[k] = X_try, Y_try, Z_try
-            rhs_blocks[k] = _mode_rhs_vec(X_try, Y_try, Z_try)
-            for j in range(m_tot):
-                s_j = slice(3 * j, 3 * j + 3)
-                blk = elastic_bilinear_3x3(
-                    c11_v, lam_v, mu_v,
-                    Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s,
-                    Xs[k], Ys[k], Zs[k],
-                    Xs[j], Ys[j], Zs[j],
-                    penalty_bcs=penalty_bcs,
-                )
-                g_cache[s_k, s_j] = blk
-                g_cache[s_j, s_k] = blk.T
-            alpha_try, e_try = _solve_galerkin_3x3(m_tot)
-            if np.isfinite(e_try) and e_try >= old_e:
-                old_e = e_try
-                alpha_cur = alpha_try
-                Xs_w = [Xs[i] * alpha_try[i, :, None] for i in range(m_tot)]
-                backfit_accepted += 1
-            else:
-                Xs[k], Ys[k], Zs[k] = X_old, Y_old, Z_old
-                rhs_blocks[k] = rhs_old
-                g_cache[s_k, : 3 * m_tot] = g_row_old
-                g_cache[: 3 * m_tot, s_k] = g_col_old
+                Xs[k], Ys[k], Zs[k] = X_try, Y_try, Z_try
+                rhs_blocks[k] = _mode_rhs_vec(X_try, Y_try, Z_try)
+                for j in range(m_tot):
+                    s_j = slice(3 * j, 3 * j + 3)
+                    blk = elastic_bilinear_3x3(
+                        c11_v, lam_v, mu_v,
+                        Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s,
+                        Xs[k], Ys[k], Zs[k],
+                        Xs[j], Ys[j], Zs[j],
+                        penalty_bcs=penalty_bcs,
+                    )
+                    g_cache[s_k, s_j] = blk
+                    g_cache[s_j, s_k] = blk.T
+                alpha_try, e_try = _solve_galerkin_3x3(m_tot)
+                if np.isfinite(e_try) and e_try >= old_e:
+                    old_e = e_try
+                    alpha_cur = alpha_try
+                    Xs_w = [Xs[i] * alpha_try[i, :, None] for i in range(m_tot)]
+                    backfit_accepted += 1
+                    pass_accepted += 1
+                else:
+                    Xs[k], Ys[k], Zs[k] = X_old, Y_old, Z_old
+                    rhs_blocks[k] = rhs_old
+                    g_cache[s_k, : 3 * m_tot] = g_row_old
+                    g_cache[: 3 * m_tot, s_k] = g_col_old
+            if pass_accepted == 0:
+                break
         if backfit_accepted > 0:
             energy_history[-1] = old_e
 
@@ -1509,6 +1526,53 @@ class CHiDeNNTDSolver3D:
         out[..., 2] = np.bincount(self._node_ids_flat, weights=d2.ravel(), minlength=self.n_nodes).reshape(self.nnx, self.nny, self.nnz)
         return out
 
+    def block_diag_stiffness(self, E_3d: np.ndarray) -> np.ndarray:
+        """Exact matrix-free nodal `3x3` diagonal stiffness blocks of shape `(n_nodes, 3, 3)` in FP64."""
+        E_arr = np.asarray(E_3d, dtype=np.float64).reshape(self.nx, self.ny, self.nz)
+        diag_k = self.diag_stiffness(E_arr).reshape(self.n_nodes, 3)
+
+        mx_d = np.diagonal(self.bx["Me"], axis1=1, axis2=2)
+        dx_d = np.diagonal(self.bx["De"], axis1=1, axis2=2)
+        my_d = np.diagonal(self.by["Me"], axis1=1, axis2=2)
+        dy_d = np.diagonal(self.by["De"], axis1=1, axis2=2)
+        mz_d = np.diagonal(self.bz["Me"], axis1=1, axis2=2)
+        dz_d = np.diagonal(self.bz["De"], axis1=1, axis2=2)
+
+        lam, mu = self.lam_unit, self.mu_unit
+        e_exp = E_arr[:, :, :, None, None, None]
+        # Off-diagonal (a, b) entry of exact nodal 3x3 block:
+        # Since diagonal of D^T equals diagonal of D, (lam + mu) multiplies d_a * d_b * m_c!
+        w_01 = (lam + mu) * e_exp * (
+            dx_d[:, None, None, :, None, None]
+            * dy_d[None, :, None, None, :, None]
+            * mz_d[None, None, :, None, None, :]
+        )
+        w_02 = (lam + mu) * e_exp * (
+            dx_d[:, None, None, :, None, None]
+            * my_d[None, :, None, None, :, None]
+            * dz_d[None, None, :, None, None, :]
+        )
+        w_12 = (lam + mu) * e_exp * (
+            mx_d[:, None, None, :, None, None]
+            * dy_d[None, :, None, None, :, None]
+            * dz_d[None, None, :, None, None, :]
+        )
+        b01 = np.bincount(self._node_ids_flat, weights=w_01.ravel(), minlength=self.n_nodes)
+        b02 = np.bincount(self._node_ids_flat, weights=w_02.ravel(), minlength=self.n_nodes)
+        b12 = np.bincount(self._node_ids_flat, weights=w_12.ravel(), minlength=self.n_nodes)
+
+        blocks = np.zeros((self.n_nodes, 3, 3), dtype=np.float64)
+        blocks[:, 0, 0] = diag_k[:, 0]
+        blocks[:, 1, 1] = diag_k[:, 1]
+        blocks[:, 2, 2] = diag_k[:, 2]
+        blocks[:, 0, 1] = b01
+        blocks[:, 1, 0] = b01
+        blocks[:, 0, 2] = b02
+        blocks[:, 2, 0] = b02
+        blocks[:, 1, 2] = b12
+        blocks[:, 2, 1] = b12
+        return blocks
+
     def _decompose_bcs(
         self,
         fixed_x_nodes: tuple[int, ...],
@@ -1675,12 +1739,31 @@ class CHiDeNNTDSolver3D:
             n_pgd_modes = pgd_sol.n_modes
             backfit_acc = pgd_sol.backfit_accepted
 
-        # Jacobi-preconditioned Matrix-Free PCG on free DOFs
-        d_vec = self.diag_stiffness(E_arr).ravel()
-        inv_d = np.where(free_mask & (d_vec > 1e-30), 1.0 / np.maximum(d_vec, 1e-30), 0.0)
+        # 3x3 Nodal Block-Jacobi preconditioned Matrix-Free PCG on free DOFs
+        blocks = self.block_diag_stiffness(E_arr)
+        fix_n = fixed_mask.reshape(self.n_nodes, 3)
+        for c in range(3):
+            fc = fix_n[:, c]
+            if np.any(fc):
+                blocks[fc, c, :] = 0.0
+                blocks[fc, :, c] = 0.0
+                blocks[fc, c, c] = 1.0
+        for c in range(3):
+            bad = np.abs(blocks[:, c, c]) <= 1e-30
+            if np.any(bad):
+                blocks[bad, c, :] = 0.0
+                blocks[bad, :, c] = 0.0
+                blocks[bad, c, c] = 1.0
+        b_inv = np.linalg.inv(blocks)
+
+        def _apply_precond(vec: np.ndarray) -> np.ndarray:
+            out_p = np.einsum("nij,nj->ni", b_inv, vec.reshape(self.n_nodes, 3)).ravel()
+            out_p[fixed_mask] = 0.0
+            return out_p
+
         r = f_vec - self.matvec(E_arr, u).ravel()
         r[fixed_mask] = 0.0
-        z = inv_d * r
+        z = _apply_precond(r)
         p = z.copy()
         rz = float(r @ z)
         rel_res = float(np.linalg.norm(r)) / f_free_norm
@@ -1706,7 +1789,7 @@ class CHiDeNNTDSolver3D:
             if it % 80 == 0:
                 r = f_vec - self.matvec(E_arr, u).ravel()
                 r[fixed_mask] = 0.0
-            z = inv_d * r
+            z = _apply_precond(r)
             rz_new = float(r @ z)
             beta = rz_new / max(rz, 1e-300)
             p = z + beta * p

@@ -7,7 +7,7 @@ try:
     import warp as wp  # type: ignore
 
     HAS_WARP = True
-except Exception:  # pragma: no cover
+except (ImportError, OSError, RuntimeError):  # pragma: no cover
     wp = None
     HAS_WARP = False
 

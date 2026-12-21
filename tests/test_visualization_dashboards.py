@@ -215,6 +215,7 @@ def test_render_paired_comparison_dashboard_2_columns(tmp_path: Path) -> None:
     assert res_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+
 def test_render_paired_comparison_dashboard_per_column_colorbar(tmp_path: Path) -> None:
     """Verify per_column_colorbar=True renders independent column colorbars cleanly."""
     mesh = StructuredHexMesh3D(nx=6, ny=3, nz=3, Lx=120.0, Ly=60.0, Lz=60.0)
@@ -250,3 +251,123 @@ def test_render_paired_comparison_dashboard_per_column_colorbar(tmp_path: Path) 
     assert res_path.exists()
     assert res_path.stat().st_size > 10_000
     assert res_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_pasteljet_colormap_and_true_box_aspect() -> None:
+    """Verify pasteljet is registered and render_voxel_blocks_3d enforces true physical axis ratios."""
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    from wht_hto import DEFAULT_CMAP_NAME, register_pasteljet_colormap
+    from wht_hto.visualization.solid_voxel_plot import render_voxel_blocks_3d
+
+    assert DEFAULT_CMAP_NAME == "pasteljet"
+    cmap = register_pasteljet_colormap()
+    assert "pasteljet" in matplotlib.colormaps
+    rgba = cmap(np.linspace(0.0, 1.0, 5))
+    assert rgba.shape == (5, 4) and np.all((rgba >= 0.0) & (rgba <= 1.0))
+
+    mesh = StructuredHexMesh3D(nx=8, ny=2, nz=4, Lx=400.0, Ly=80.0, Lz=160.0)
+    solid = np.ones((8, 2, 4), dtype=bool)
+    vals = np.linspace(0.1, 1.0, mesh.n_elems, dtype=np.float64).reshape(8, 2, 4)
+
+    fig = plt.figure(figsize=(6, 4))
+    ax = fig.add_subplot(111, projection="3d")
+    mappable = render_voxel_blocks_3d(ax, solid, vals, mesh.xs, mesh.ys, mesh.zs, vmax=1.0)
+    assert mappable.get_cmap().name == "pasteljet"
+    aspect = np.asarray(ax.get_box_aspect(), dtype=np.float64)
+    expected = np.array([mesh.Lx, mesh.Ly, mesh.Lz], dtype=np.float64)
+    assert np.allclose(aspect / np.max(aspect), expected / np.max(expected), rtol=1e-6)
+    plt.close(fig)
+
+
+def test_robot_hub_link_geometry_and_solve() -> None:
+    """Verify dual-cylinder actuator hub robot link bores, sleeves, nodes, and connected TO solve."""
+    from scipy.ndimage import label
+
+    from wht_hto import DesignProblem, ForceLoadCase, build_robot_hub_link_geometry
+
+    # Confirm high-res default (40x8x12) gives 1-piece 6-connected sleeves with zero orphan nodes
+    geom_hi = build_robot_hub_link_geometry(nx=40, ny=8, nz=12, Lx=400.0, Ly=80.0, Lz=120.0)
+    c_hi = geom_hi.mesh.elem_centers.reshape(40, 8, 12, 3)
+    ra_hi = np.hypot(c_hi[..., 0] - geom_hi.hub_a_center_xz[0], c_hi[..., 2] - geom_hi.hub_a_center_xz[1])
+    rb_hi = np.hypot(c_hi[..., 0] - geom_hi.hub_b_center_xz[0], c_hi[..., 2] - geom_hi.hub_b_center_xz[1])
+    _, n_hi_a = label((~geom_hi.void_mask) & (ra_hi <= geom_hi.r_sleeve))
+    _, n_hi_b = label((~geom_hi.void_mask) & (rb_hi <= geom_hi.r_sleeve))
+    assert n_hi_a == 1 and n_hi_b == 1
+
+    # Confirm fast 24x4x8 test geometry with sleeve thickness >= dx forms single 6-connected rings
+    geom = build_robot_hub_link_geometry(nx=24, ny=4, nz=8, Lx=240.0, Ly=40.0, Lz=80.0, r_sleeve=0.38 * 80.0)
+    active = ~geom.void_mask
+    assert np.any(geom.void_mask) and np.any(active)
+
+    # Confirm both hub centerlines are void (through-bores along Y)
+    centers = geom.mesh.elem_centers.reshape(24, 4, 8, 3)
+    ra = np.hypot(centers[..., 0] - geom.hub_a_center_xz[0], centers[..., 2] - geom.hub_a_center_xz[1])
+    rb = np.hypot(centers[..., 0] - geom.hub_b_center_xz[0], centers[..., 2] - geom.hub_b_center_xz[1])
+    assert bool(np.all(geom.void_mask[ra <= geom.r_bore]))
+    assert bool(np.all(geom.void_mask[rb <= geom.r_bore]))
+
+    # Confirm each bearing sleeve forms a single 6-connected ring and boundary nodes are not void orphans
+    sleeve_a = active & (ra <= geom.r_sleeve)
+    sleeve_b = active & (rb <= geom.r_sleeve)
+    _, n_comp_a = label(sleeve_a)
+    _, n_comp_b = label(sleeve_b)
+    assert n_comp_a == 1 and n_comp_b == 1
+    active_nodes = np.unique(geom.mesh.conn[active.ravel()])
+    assert bool(np.all(np.isin(geom.fixed_nodes, active_nodes)))
+    assert bool(np.all(np.isin(geom.load_nodes, active_nodes)))
+
+    # Confirm end-to-end DesignProblem.from_robot_hub_link solves cleanly with connected hubs
+    prob = (
+        DesignProblem.from_robot_hub_link(nx=24, ny=4, nz=8, Lx=240.0, Ly=40.0, Lz=80.0, r_sleeve=0.38 * 80.0)
+        .set_manufacturing(symmetry="1-pln-y")
+        .add_loadcase(ForceLoadCase(name="TipBend", force_N=(0.0, 0.0, -1000.0)))
+    )
+    res = prob.solve(vol_frac=0.45, n_iter=8, optimizer="oc")
+    assert res.connectivity.hubs_connected_26 is True
+    assert np.all(res.cleaned_rho_3d[geom.void_mask] <= 1e-2)
+
+
+def test_benchmark_portal_html_assets() -> None:
+    """Verify generated outputs/index.html and all 17 guide pages exist without BOM or broken local assets."""
+    import re
+
+    import pytest
+
+    repo_root = Path(__file__).resolve().parents[1]
+    index_html = repo_root / "outputs" / "index.html"
+    if not index_html.exists():
+        pytest.skip("outputs/index.html not generated yet.")
+
+    expected_pages = [
+        index_html,
+        repo_root / "outputs" / "quickstart" / "quickstart_guide.html",
+        repo_root / "outputs" / "stage1" / "s01_cantilever_guide.html",
+        repo_root / "outputs" / "stage1" / "s02_mbb_guide.html",
+        repo_root / "outputs" / "stage1" / "s03_lbracket_guide.html",
+        repo_root / "outputs" / "stage1" / "s04_multiload_guide.html",
+        repo_root / "outputs" / "stage1" / "s05_mfg_guide.html",
+        repo_root / "outputs" / "stage1" / "s06_true_mbb_guide.html",
+        repo_root / "outputs" / "stage1" / "s07_arch_bridge_guide.html",
+        repo_root / "outputs" / "stage1" / "s08_torsion_michell_guide.html",
+        repo_root / "outputs" / "stage1" / "s09_robot_hub_guide.html",
+        repo_root / "outputs" / "stage2" / "d01_eigenfreq_frf_guide.html",
+        repo_root / "outputs" / "stage2" / "d02_transient_pulse_guide.html",
+        repo_root / "outputs" / "stage2" / "d03_robot_frame_guide.html",
+        repo_root / "outputs" / "stage2" / "d04_multi_motion_guide.html",
+        repo_root / "outputs" / "stage2" / "d05_beyond_esl_guide.html",
+        repo_root / "outputs" / "stage2" / "d06_spacetime_cms_guide.html",
+        repo_root / "outputs" / "stage2" / "d07_robot_hub_dynamic_guide.html",
+    ]
+    attr_re = re.compile(r'(?:src|href)="([^"]+)"')
+    for page in expected_pages:
+        assert page.exists(), f"Missing HTML portal page: {page}"
+        raw = page.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf"), f"Unexpected UTF-8 BOM in {page}"
+        text = raw.decode("utf-8")
+        for ref in attr_re.findall(text):
+            if ref.startswith(("http://", "https://", "#", "mailto:")):
+                continue
+            resolved = (page.parent / ref).resolve()
+            assert resolved.exists(), f"Broken local asset {ref!r} referenced from {page}"

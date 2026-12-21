@@ -52,12 +52,12 @@ def _build_half_sine_pulse_case(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2 [D02] Half-Sine Transient Pulse ESL Benchmark")
-    parser.add_argument("--nx", type=int, default=18)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=6)
+    parser.add_argument("--nx", type=int, default=24)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=8)
     parser.add_argument("--vol-frac", type=float, default=0.42)
-    parser.add_argument("--n-iter", type=int, default=36)
-    parser.add_argument("--kratos-steps", type=int, default=25)
+    parser.add_argument("--n-iter", type=int, default=30)
+    parser.add_argument("--kratos-steps", type=int, default=30)
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 Bossak verification")
     args = parser.parse_args()
 

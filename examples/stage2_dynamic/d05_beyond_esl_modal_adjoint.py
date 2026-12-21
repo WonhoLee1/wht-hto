@@ -46,15 +46,16 @@ from wht_hto.visualization.solid_voxel_plot import render_voxel_blocks_3d
 
 
 def _make_problem(nx: int, ny: int, nz: int) -> DesignProblem:
-    """Create a symmetric 3D cantilever beam design problem (`mm-N-s-MPa-tonne`)."""
+    """Create a symmetric dual-cylinder-hub robot frame design problem (`mm-N-s-MPa-tonne`)."""
     return (
-        DesignProblem.from_box(
+        DesignProblem.from_robot_hub_link(
             nx=nx,
             ny=ny,
             nz=nz,
-            Lx=360.0,
-            Ly=120.0,
+            Lx=384.0,
+            Ly=80.0,
             Lz=120.0,
+            r_sleeve=42.0,
             material=MaterialConfig(E_mpa=70_000.0, nu=0.33, density_kg_m3=2700.0),
         )
         .set_manufacturing(symmetry="1-pln-y")
@@ -68,9 +69,9 @@ def _make_near_resonance_timeseries(
     vol_frac: float,
     *,
     n_t: int = 121,
-    dt: float = 1.0e-3,
+    dt: float = 0.5e-3,
 ) -> tuple[MBDTimeSeries, float, float]:
-    """Build a near-resonance sinusoidal tip excitation (`f_exc = 0.85 * f1_init`)."""
+    """Build a near-resonance sinusoidal tip excitation (`f_exc = 1.50 * f1_init`)."""
     prob0 = _make_problem(nx, ny, nz)
     mesh = prob0.mesh
     fixed_dofs = np.unique(np.concatenate([3 * prob0.fixed_nodes + d for d in range(3)]))
@@ -78,9 +79,11 @@ def _make_near_resonance_timeseries(
     free_mask[fixed_dofs] = False
     free_dofs = np.flatnonzero(free_mask)
     rho0 = np.full((nx, ny, nz), float(vol_frac), dtype=np.float64)
+    rho0[prob0.void_mask] = 1e-3
+    rho0[prob0.non_design_mask] = 1.0
     omegas, _, _ = compute_structural_eigenmodes(mesh, rho0, free_dofs, n_modes=2, penal=3.0)
     f1_init_hz = float(omegas[0] / (2.0 * np.pi))
-    f_exc_hz = 0.85 * f1_init_hz
+    f_exc_hz = 1.50 * f1_init_hz
 
     t = np.arange(n_t, dtype=np.float64) * dt
     T = float(t[-1])
@@ -89,8 +92,8 @@ def _make_near_resonance_timeseries(
     sig = envelope * carrier
 
     zeros = np.zeros((n_t, 3), dtype=np.float64)
-    force_B = np.column_stack([250.0 * envelope, zeros[:, 1], -2200.0 * sig])
-    moment_B = np.column_stack([zeros[:, 0], 1.2e4 * sig, zeros[:, 2]])
+    force_B = np.column_stack([400.0 * envelope, zeros[:, 1], -1800.0 * sig])
+    moment_B = np.column_stack([zeros[:, 0], 1.2e5 * sig, zeros[:, 2]])
     a_G_B = np.column_stack([zeros[:, 0], zeros[:, 1], -4.5e4 * sig])
     gravity_B = np.tile(np.array([0.0, 0.0, -9806.65], dtype=np.float64), (n_t, 1))
     ts = MBDTimeSeries(
@@ -214,7 +217,7 @@ def _run_case(
         n_iter=branch_iters,
         outer_esl_iters=2,
         regularization=reg_fixed,
-        optimizer="nlopt_mma",
+        optimizer="nlopt_ccsaq",
         dynamic_method="esl",
         esl_n_modes=min(12, n_modes),
         warm_start_rho=res_s1.rho_3d,
@@ -237,7 +240,7 @@ def _run_case(
         n_iter=branch_iters,
         outer_esl_iters=1,
         regularization=reg_fixed,
-        optimizer="nlopt_mma",
+        optimizer="nlopt_ccsaq",
         dynamic_method="modal_adjoint",
         modal_adjoint_config=m_cfg,
         warm_start_rho=res_s1.rho_3d,
@@ -250,8 +253,8 @@ def _run_case(
         t_ms, u_eng = _fallback_energy_profile(res, dyn_case, n_modes=n_modes)
         u_mean = float(np.mean(u_eng))
         u_peak = float(np.max(u_eng))
-        vm_field = _element_stress_field(res)
-        solid = res.cleaned_rho_3d >= 0.45
+        vm_field = np.where(res.void_mask, 0.0, _element_stress_field(res))
+        solid = (res.cleaned_rho_3d >= 0.45) & (~res.void_mask)
         vm_p99_local = float(np.percentile(vm_field[solid], 99)) if np.any(solid) else 0.0
 
         rec: dict[str, Any] = {
@@ -294,7 +297,7 @@ def _run_case(
                 rec["kratos_vm_max_mpa"] = round(float(tr.peak_vm_max_mpa), 3)
                 rec["kratos_daf"] = round(float(tr.kratos_daf), 4)
                 if tr.peak_elem_vm_3d.size == res.mesh.n_elems:
-                    vm_field = tr.peak_elem_vm_3d.reshape(res.mesh.nx, res.mesh.ny, res.mesh.nz)
+                    vm_field = np.where(res.void_mask, 0.0, tr.peak_elem_vm_3d.reshape(res.mesh.nx, res.mesh.ny, res.mesh.nz))
             print(
                 f"  [{tag:14s}] t={elapsed_s:5.2f}s | vf={rec['vol_frac']:.3f} | "
                 f"U_mean={u_mean:8.2f} | U_peak={u_peak:8.2f} | "
@@ -351,8 +354,8 @@ def _render_dashboard(cases: list[dict[str, Any]], out_png: Path) -> None:
     gs = fig.add_gridspec(3, 2, height_ratios=[1.25, 1.25, 0.95], hspace=0.40, wspace=0.46)
     fig.subplots_adjust(left=0.045, right=0.855, top=0.90, bottom=0.07)
     fig.suptitle(
-        "D05 Beyond-ESL 비교 대시보드: Outer ESL vs 2-Stage Modal Transient Adjoint (Kratos 10.4.4 검증)",
-        fontsize=12.5,
+        "D05 Beyond-ESL 이중 원통 허브 로봇 프레임: Outer ESL vs Modal Transient Adjoint (Kratos 10.4.4 검증 · pasteljet)",
+        fontsize=11.5,
         fontweight="bold",
         y=0.965,
     )
@@ -419,12 +422,12 @@ def _render_dashboard(cases: list[dict[str, Any]], out_png: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2 [D05] Beyond-ESL Modal Transient Adjoint vs Outer ESL")
-    parser.add_argument("--nx", type=int, default=18)
-    parser.add_argument("--ny", type=int, default=6)
-    parser.add_argument("--nz", type=int, default=6)
-    parser.add_argument("--vol-frac", type=float, default=0.38)
+    parser.add_argument("--nx", type=int, default=32)
+    parser.add_argument("--ny", type=int, default=8)
+    parser.add_argument("--nz", type=int, default=12)
+    parser.add_argument("--vol-frac", type=float, default=0.40)
     parser.add_argument("--n-modes", type=int, default=18)
-    parser.add_argument("--kratos-steps", type=int, default=45)
+    parser.add_argument("--kratos-steps", type=int, default=24)
     parser.add_argument("--no-kratos", action="store_true", help="Skip live Kratos 10.4.4 verification")
     args = parser.parse_args()
 
@@ -439,12 +442,12 @@ def main() -> None:
         f"(mesh={args.nx}x{args.ny}x{args.nz}, vf={args.vol_frac}, n_modes={args.n_modes}, kratos={use_kratos}) ==="
     )
 
-    # Case 1: Near-resonance sinusoidal excitation with resonance-avoidance guard (f1 >= 1.2 * f_exc)
+    # Case 1: Near-resonance sinusoidal excitation with resonance-avoidance guard (f1 >= 1.15 * f_exc)
     ts_res, f1_init_hz, f_exc_hz = _make_near_resonance_timeseries(args.nx, args.ny, args.nz, args.vol_frac)
-    f_min_c1 = 1.2 * f_exc_hz
+    f_min_c1 = 1.15 * f_exc_hz
     print(
-        f"Case 1 excitation: f1_init={f1_init_hz:.2f} Hz, f_exc={f_exc_hz:.2f} Hz (0.85x), "
-        f"min_f1_guard={f_min_c1:.2f} Hz (1.2x), n_t={ts_res.t.size}"
+        f"Case 1 excitation: f1_init={f1_init_hz:.2f} Hz, f_exc={f_exc_hz:.2f} Hz (1.50x), "
+        f"min_f1_guard={f_min_c1:.2f} Hz (1.15x), n_t={ts_res.t.size}"
     )
     lc_res = DynamicMBDLoadCase(
         name="NearResonance",
@@ -461,8 +464,8 @@ def main() -> None:
         ny=args.ny,
         nz=args.nz,
         vol_frac=args.vol_frac,
-        stage1_iters=20,
-        branch_iters=18,
+        stage1_iters=16,
+        branch_iters=12,
         n_modes=args.n_modes,
         kratos_steps=args.kratos_steps,
         use_kratos=use_kratos,
@@ -479,8 +482,8 @@ def main() -> None:
         ny=args.ny,
         nz=args.nz,
         vol_frac=args.vol_frac,
-        stage1_iters=20,
-        branch_iters=18,
+        stage1_iters=16,
+        branch_iters=12,
         n_modes=args.n_modes,
         kratos_steps=args.kratos_steps,
         use_kratos=use_kratos,
@@ -497,9 +500,9 @@ def main() -> None:
         "mesh": [args.nx, args.ny, args.nz],
         "vol_frac": args.vol_frac,
         "n_modes": args.n_modes,
-        "ablation_protocol": "Shared Stage 1 ESL(20, nlopt_ccsaq) -> Branch A ESL(+18, nlopt_mma, beta=8.0) vs Branch B Modal Adjoint(+18, nlopt_mma, beta=8.0)",
-        "case1_budget": {"stage1_esl": 20, "branch_iters": 18, "min_freq_hz": round(f_min_c1, 2)},
-        "case2_budget": {"stage1_esl": 20, "branch_iters": 18, "min_freq_hz": None},
+        "ablation_protocol": "Dual-Cylinder-Hub 32x8x12 | Shared Stage 1 ESL(16, nlopt_ccsaq) -> Branch A ESL(+12, nlopt_ccsaq, beta=8.0) vs Branch B Modal Adjoint(+12, nlopt_ccsaq, beta=8.0)",
+        "case1_budget": {"stage1_esl": 16, "branch_iters": 12, "min_freq_hz": round(f_min_c1, 2)},
+        "case2_budget": {"stage1_esl": 16, "branch_iters": 12, "min_freq_hz": None},
         "kratos_verified": use_kratos,
         "near_resonance_f1_init_hz": round(f1_init_hz, 2),
         "near_resonance_f_exc_hz": round(f_exc_hz, 2),

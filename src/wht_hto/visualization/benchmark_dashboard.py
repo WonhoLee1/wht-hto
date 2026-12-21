@@ -15,7 +15,11 @@ from matplotlib.axes import Axes
 from matplotlib.gridspec import GridSpec
 
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
-from wht_hto.visualization.solid_voxel_plot import render_voxel_blocks_3d
+from wht_hto.visualization.solid_voxel_plot import (
+    DEFAULT_CMAP_NAME,
+    register_pasteljet_colormap,
+    render_voxel_blocks_3d,
+)
 
 DEFAULT_FONT_SIZE: int = 9
 DEFAULT_FIGSIZE_DASHBOARD: tuple[float, float] = (14.4, 7.6)
@@ -62,6 +66,7 @@ def configure_matplotlib_korean(font_size: int = DEFAULT_FONT_SIZE) -> str:
     plt.rcParams["font.size"] = font_size
     plt.rcParams["mathtext.fontset"] = "stix"
     plt.rcParams["axes.unicode_minus"] = False
+    register_pasteljet_colormap()
     return active_font
 
 
@@ -128,7 +133,7 @@ class BenchmarkDashboardBuilder:
         ax: Axes,
         panel: TopologyPanelSpec,
         vmax: float,
-        cmap_name: str = "inferno",
+        cmap_name: str = DEFAULT_CMAP_NAME,
     ):
         """Render an exposed-face solid 3D voxel block panel with true physical aspect ratio.
 
@@ -233,7 +238,7 @@ class BenchmarkDashboardBuilder:
         table_rows: list[list[str]],
         plot_callback: Callable[[Axes], None] | None = None,
         figsize: tuple[float, float] | None = None,
-        cmap_name: str = "inferno",
+        cmap_name: str = DEFAULT_CMAP_NAME,
         col_widths: list[float] | None = None,
         table_fontsize: float = 7.8,
     ) -> Path:
@@ -327,7 +332,7 @@ class BenchmarkDashboardBuilder:
         table_rows: list[list[str]],
         plot_callback: Callable[[Axes], None] | None = None,
         figsize: tuple[float, float] | None = None,
-        cmap_name: str = "inferno",
+        cmap_name: str = DEFAULT_CMAP_NAME,
         col_widths: list[float] | None = None,
         table_fontsize: float = 7.4,
     ) -> Path:
@@ -424,7 +429,7 @@ class BenchmarkDashboardBuilder:
         table_rows: list[list[str]],
         plot_callback: Callable[[Axes], None] | None = None,
         figsize: tuple[float, float] | None = None,
-        cmap_name: str = "viridis",
+        cmap_name: str = DEFAULT_CMAP_NAME,
         col_widths: list[float] | None = None,
         table_fontsize: float = 7.4,
         per_column_colorbar: bool = False,

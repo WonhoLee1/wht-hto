@@ -1,9 +1,10 @@
 """First-class Multi-LoadCase domain objects (6-DoF Force/Moment, SPCD Enforced Motion, Dynamic MBD/ESL)."""
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator, Literal, Sequence
+from typing import Literal
 
 import numpy as np
 
@@ -92,7 +93,7 @@ class DynamicMBDLoadCase:
         max_esl_cases: int = 5,
         damping_zeta: float = 0.03,
         include_inertia: bool = True,
-    ) -> "DynamicMBDLoadCase":
+    ) -> DynamicMBDLoadCase:
         p = Path(path)
         ts = load_mbd_csv(p, frame=frame, R_wb=R_wb, input_units=input_units)
         return cls(
@@ -113,7 +114,7 @@ class DynamicMBDLoadCase:
         weight: float = 1.0,
         load_scale: float = 1.0,
         max_esl_cases: int = 5,
-    ) -> "DynamicMBDLoadCase":
+    ) -> DynamicMBDLoadCase:
         if len(rows) < 2:
             raise ValueError("Dynamic table must contain at least 2 timesteps.")
         t = np.array([float(r.get("t", i * 0.01)) for i, r in enumerate(rows)], dtype=np.float64)
@@ -136,7 +137,7 @@ class LoadCaseSet:
 
     cases: list[AnyLoadCase] = field(default_factory=list)
 
-    def add(self, case: AnyLoadCase) -> "LoadCaseSet":
+    def add(self, case: AnyLoadCase) -> LoadCaseSet:
         self.cases.append(case)
         return self
 

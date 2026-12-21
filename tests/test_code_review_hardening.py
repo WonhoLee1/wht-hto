@@ -34,7 +34,7 @@ def test_pnorm_overflow_safe_in_pascal_units_and_exact_grad():
     assert np.isfinite(val_hi) and val_hi > 0.0
 
     # Exact analytical gradient verification vs central finite differences
-    val, g_vm, g_rho = pnorm_stress_qp_with_grad(s_vm, rho, p_norm=8.0, q_relax=0.5)
+    val, _g_vm, g_rho = pnorm_stress_qp_with_grad(s_vm, rho, p_norm=8.0, q_relax=0.5)
     assert np.isfinite(val) and val > 0.0
     eps = 1e-6
     scale = float(np.max(np.abs(g_rho)))
@@ -104,6 +104,7 @@ def test_spcd_all_fixed_and_so3_validation():
 
 def test_material_density_kg_m3_to_tonne_mm3_and_locked_units():
     from pydantic import ValidationError
+
     from wht_hto.config import FrameworkConfig, MaterialConfig
 
     mat = MaterialConfig(E_mpa=70000.0, nu=0.33, density_kg_m3=2700.0)

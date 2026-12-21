@@ -17,6 +17,16 @@ from wht_hto.dynamics.direct_transient_adjoint import (
     revolve_schedule,
 )
 from wht_hto.dynamics.esl_extractor import ModalESLExtraction
+from wht_hto.dynamics.modal_1d_td import (
+    SeparatedModalResult,
+    solve_1d_beam_modal_upper_bound,
+    solve_3d_separated_td_eigenmodes,
+)
+from wht_hto.dynamics.modal_cms import (
+    CraigBamptonReductionResult,
+    build_craig_bampton_cms,
+    solve_full_fem_eigenmodes,
+)
 from wht_hto.dynamics.modal_transient_adjoint import (
     ModalTransientAdjointConfig,
     ModalTransientAdjointResult,
@@ -37,8 +47,10 @@ from wht_hto.dynamics.spacetime_pgd_solver import (
 from wht_hto.dynamics.transient_newmark import compute_modal_frf
 from wht_hto.examples_catalog import MODEL_CATALOG, build_problem_from_preset, list_models
 from wht_hto.geometry import (
+    RobotHubLinkGeometry,
     UnstructuredMesh3D,
     VoxelizationResult,
+    build_robot_hub_link_geometry,
     export_unstructured_to_mdpa,
     load_unstructured_mesh,
     voxelize_sdf_fn,
@@ -68,6 +80,7 @@ from wht_hto.mbd.inertia_loads import (
 )
 from wht_hto.mbd.locomotion_profiles import generate_default_70kg_profiles
 from wht_hto.optimization.esl_to_pipeline import OuterESLCycleRecord
+from wht_hto.optimization.ipopt_optimizer import HAS_IPOPT, IPOPTOptimizer
 from wht_hto.optimization.manufacturing_filters import (
     apply_radial_draw_3d,
     apply_split_draw_3d,
@@ -97,6 +110,7 @@ from wht_hto.solvers.chidenn_td_solver import (
     solve_pgd_separated_3d,
     solve_pure_pgd_als,
 )
+from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D
 from wht_hto.solvers.node_morphing_td import (
     MorphedGrid1D,
     build_morphed_operator_from_field,
@@ -105,6 +119,11 @@ from wht_hto.solvers.node_morphing_td import (
     solve_morphed_pgd_displacement,
 )
 from wht_hto.solvers.nonneg_cp_hals import adaptive_nonneg_cp_hals_3d
+from wht_hto.solvers.rom_inn_surrogate import (
+    INNTDParametricSurrogate,
+    LinearSuperpositionEvaluator,
+    PODReducedOrderModel,
+)
 from wht_hto.verification.full_transient_audit import (
     FullTransientAuditResult,
     PerformanceComparison,
@@ -122,6 +141,10 @@ from wht_hto.visualization.benchmark_report_html import (
     FigureCard,
     QaItem,
 )
+from wht_hto.visualization.solid_voxel_plot import (
+    DEFAULT_CMAP_NAME,
+    register_pasteljet_colormap,
+)
 from wht_hto.visualization.vtk_stl_exporter import (
     export_structured_stl,
     extract_voxel_surface_mesh,
@@ -130,12 +153,15 @@ from wht_hto.visualization.vtk_stl_exporter import (
 __version__ = "3.0.0"
 
 __all__ = [
+    "DEFAULT_CMAP_NAME",
+    "HAS_IPOPT",
     "MODEL_CATALOG",
     "BenchmarkDashboardBuilder",
     "BenchmarkHtmlReportBuilder",
     "BenchmarkReportSpec",
     "CHiDeNNTDSolver3D",
     "ComputeConfig",
+    "CraigBamptonReductionResult",
     "DesignProblem",
     "DirectTransientAdjointConfig",
     "DirectTransientAdjointResult",
@@ -146,12 +172,16 @@ __all__ = [
     "FrameworkConfig",
     "FullTransientAuditResult",
     "HelmholtzFilter3D",
+    "HiDeNNFEMSolver3D",
+    "INNTDParametricSurrogate",
+    "IPOPTOptimizer",
     "InertiaReliefResult",
     "KratosModalResult",
     "KratosOnlyOptimizationResult",
     "KratosStaticResult",
     "KratosTransientResult",
     "KratosVerificationReport",
+    "LinearSuperpositionEvaluator",
     "LoadCaseSet",
     "ManufacturingConfig",
     "MaterialConfig",
@@ -164,10 +194,13 @@ __all__ = [
     "OptimizationResult",
     "OuterESLCycleRecord",
     "PGDSolution3D",
+    "PODReducedOrderModel",
     "PerformanceComparison",
     "QaItem",
     "RegularizationConfig",
+    "RobotHubLinkGeometry",
     "SeparatedMassOperator3D",
+    "SeparatedModalResult",
     "SeparatedOperator3D",
     "SolverConfig",
     "SpaceTimePGDConfig",
@@ -182,10 +215,12 @@ __all__ = [
     "adaptive_nonneg_cp_hals_3d",
     "apply_radial_draw_3d",
     "apply_split_draw_3d",
+    "build_craig_bampton_cms",
     "build_morphed_operator_from_field",
     "build_morphed_separated_operator",
     "build_problem_from_preset",
     "build_rigid_body_modes_3d",
+    "build_robot_hub_link_geometry",
     "build_separated_mass_operator",
     "compute_dalembert_sensitivity_u_dot_df",
     "compute_element_von_mises_3d",
@@ -215,12 +250,16 @@ __all__ = [
     "load_config",
     "load_unstructured_mesh",
     "newmark_modal_adjoint_backward",
+    "register_pasteljet_colormap",
     "revolve_schedule",
     "robust_three_field_projections",
     "run_full_transient_audit",
     "run_kratos_only_case",
     "run_kratos_polish_step",
     "run_static_vs_dynamic_kratos_proof",
+    "solve_1d_beam_modal_upper_bound",
+    "solve_3d_separated_td_eigenmodes",
+    "solve_full_fem_eigenmodes",
     "solve_hybrid_pgd_pcg",
     "solve_inertia_relief_static",
     "solve_morphed_pgd_displacement",
