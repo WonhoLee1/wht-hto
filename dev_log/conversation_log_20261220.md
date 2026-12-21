@@ -653,3 +653,19 @@
 - 코어 물리·수반 솔버(`hidenn_pcg`, `C-HiDeNN-TD`, `Modal Transient Adjoint` Warp/JAX AD)는 **Data-Free**로 지배방정식·강한 경계조건·정확한 수반 민감도(`< 1e-5`)·연결성/안전율을 직접 만족.
 - Transformer는 대량 학습 데이터가 필요하고 OOD 하중/경계조건에서 평형 위반·단절·응력 과소추정 위험이 커서 단독 엔진으로 부적합(마스터플랜 §3 Level 3 금지 원칙과 동일).
 - 선택적 보조 용도로만 **대규모 모션 뱅크(수백~수천 건) 기반 Warm-Start 초기해($\rho_0$) 인코더** 또는 **비선형/접촉 파라메트릭 사전 스크리닝(FNO/Transolver)**에 한정해 활용 가능(단, 물리 최적화 + Kratos 검증 필수).
+
+
+## Turn 33 (2026-12-21) — Beyond-ESL Phase 5A(`Modal`) & 5B(`Direct`) 병렬 구현·전수 검수·`D05` Kratos 검증·`v3.2.0` 자동 커밋/푸시
+
+### 수행 내용
+- **선행 커밋/푸시**: `7ac22b7` (`v3.1.1` 문서 7종 + `docs/master_plan_infographic.png` → `origin/main`).
+- **병렬 서브에이전트 구현 + 전수 인스펙션 (`read_file` 라인 단위 검증, 난수/더미 0건)**:
+  - `src/wht_hto/dynamics/modal_transient_adjoint.py` + `tests/test_modal_transient_adjoint.py` (`F-14`, `12 passed, 1 CUDA skipped`): 3종 FP64 백엔드(`analytic`/`jax.lax.scan`/`warp wp.Tape()`) 패리티 `< 2.2e-14`, 18기저 RBE+D'Alembert 분리 오차 `2.84e-16`, Mode-Acceleration 준정적 오차 `5.96e-13`, 중복 고유치 Daleckii-Krein 극한 수반항(`6.68e-8`), 4종 목적·COM 이동 관성 FD `< 2.2e-6`, `DesignProblem.check_gradients(dynamic_method="modal_adjoint")` `< 1e-5`.
+  - `src/wht_hto/dynamics/direct_transient_adjoint.py` + `tests/test_direct_transient_adjoint.py` (`F-15`, `12 passed`): Griewank-Walther `revolve_schedule` DP 최적, 단일 `splu(K_eff)` 공용, 체크포인팅(`4/30`) 상대오차 `0.000e+00`, `memory_saved_ratio=86.7%`, 6종 전수 FD `<= 4.79e-6`, `Modal(106/108)` vs `Direct` 교차검증 `9.51e-9 ~ 4.69e-7`.
+- **공개 API & `DesignProblem` 통합**:
+  - `src/wht_hto/dynamics/__init__.py`, `src/wht_hto/__init__.py`, `src/wht_hto/api.py` (`dynamic_method="esl"|"modal_adjoint"|"direct_adjoint"`, `two_stage_esl_warmstart`, Stage 1 비율 `0.55` 및 Stage 2 `beta_stage=8.0` 유지, `optimizer="oc"` 자동 `nlopt_ccsaq` 승격, `check_gradients` 확장).
+- **`D05` 공정 Ablation & Kratos `10.4.4` Bossak 검증 (`d05_beyond_esl_modal_adjoint.py`)**:
+  - Case 1 (공진 근접 235 Hz · `f1>=283 Hz`, 공통 S1 ESL-20 → `+18회 nlopt_mma, beta=8.0`): `Outer ESL` (`t=4.19s, U_mean=24.70, U_peak=123.29, Kr f1=327.75 Hz, Kr u=0.0852 mm, Kr P99=4.300 MPa, DAF=1.0603, Conn=OK`) vs `Modal Adjoint` (`t=8.22s, U_mean=24.33 [+1.51%], U_peak=120.79 [+2.03%], Kr f1=330.29 Hz, Kr u=0.0858 mm [-0.70%], Kr P99=4.280 MPa [+0.47%], DAF=1.0549, Conn=OK`).
+  - Case 2 (`leg_jump_landing_70kg.csv`, 15 ms·11g 급충격): `Outer ESL` (`t=2.09s, U_mean=2.52, U_peak=31.21, Kr f1=266.77 Hz, Kr u=0.0773 mm, Kr P99=2.838 MPa, DAF=1.0292, Conn=OK`) vs `Modal Adjoint` (`t=7.67s, U_mean=2.52 [+0.04%], U_peak=31.21 [0.00%], Kr f1=267.59 Hz, Kr u=0.0772 mm [+0.13%], Kr P99=2.835 MPa [+0.11%], DAF=1.0290, Conn=OK`).
+  - 1차 무제약 실행에서 발견된 `Dynamic Isolation`(공진 회피 제약 없이 강성을 끊어 `f1→64 Hz`로 떨어뜨리는 현상)은 `D05` HTML 주의사항으로 정직하게 기록.
+- **HTML 포털·문서**: `examples/benchmark_guides.py` `D05` 추가(총 **15 HTML**, `imgs=35, hrefs=127, broken=0, bom=0`), `docs/MASTER_PLAN_PRD_TDD.md` `v3.2.0` (`15/16 Done`, `F-16 Planned`), `AGENTS.md`, `README.md` 갱신.

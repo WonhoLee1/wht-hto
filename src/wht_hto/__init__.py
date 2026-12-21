@@ -10,7 +10,19 @@ from wht_hto.config import (
     VerificationConfig,
     load_config,
 )
+from wht_hto.dynamics.direct_transient_adjoint import (
+    DirectTransientAdjointConfig,
+    DirectTransientAdjointResult,
+    evaluate_direct_transient_objective_and_grad,
+    revolve_schedule,
+)
 from wht_hto.dynamics.esl_extractor import ModalESLExtraction
+from wht_hto.dynamics.modal_transient_adjoint import (
+    ModalTransientAdjointConfig,
+    ModalTransientAdjointResult,
+    evaluate_modal_transient_objective_and_grad,
+    newmark_modal_adjoint_backward,
+)
 from wht_hto.dynamics.transient_newmark import compute_modal_frf
 from wht_hto.examples_catalog import MODEL_CATALOG, build_problem_from_preset, list_models
 from wht_hto.geometry import (
@@ -109,6 +121,8 @@ __all__ = [
     "CHiDeNNTDSolver3D",
     "ComputeConfig",
     "DesignProblem",
+    "DirectTransientAdjointConfig",
+    "DirectTransientAdjointResult",
     "DynamicMBDLoadCase",
     "EnforcedMotionLoadCase",
     "FigureCard",
@@ -126,6 +140,8 @@ __all__ = [
     "ManufacturingConfig",
     "MaterialConfig",
     "ModalESLExtraction",
+    "ModalTransientAdjointConfig",
+    "ModalTransientAdjointResult",
     "MorphedGrid1D",
     "NLoptMMAOptimizer",
     "OptimizationConfig",
@@ -160,7 +176,9 @@ __all__ = [
     "configure_matplotlib_korean",
     "decompose_load_vector_3d",
     "elastic_bilinear_3x3",
+    "evaluate_direct_transient_objective_and_grad",
     "evaluate_eigenfreq_constraint",
+    "evaluate_modal_transient_objective_and_grad",
     "evaluate_pnorm_stress_constraint",
     "evaluate_separated_strain_energy",
     "export_unstructured_to_mdpa",
@@ -171,6 +189,8 @@ __all__ = [
     "list_models",
     "load_config",
     "load_unstructured_mesh",
+    "newmark_modal_adjoint_backward",
+    "revolve_schedule",
     "robust_three_field_projections",
     "run_full_transient_audit",
     "run_kratos_only_case",

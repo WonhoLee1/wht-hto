@@ -25,13 +25,13 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 108 passed: CPU 99 + Kratos 9)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 132 passed, 1 CUDA skipped)
 uv run pytest
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행
 uv run python examples/quickstart_high_level_api.py
 
-# 5. 전 13종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 14개 HTML)
+# 5. 전 14종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 15개 HTML)
 uv run python examples/benchmark_guides.py
 
 # 6. 3D CAE 웹 워크벤치 실행 (브라우저에서 http://127.0.0.1:8000 열기)
@@ -129,7 +129,7 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 
 ## 4. 2-Stage 검증 벤치마크 & 오프라인 HTML 포털 (`v3.0.0`)
 
-`outputs/index.html`에서 **`QS` + Stage 1(`S01~S08`) + Stage 2(`D01~D04`)** 전 13종 예제의 3D 솔리드 대시보드 PNG와 한국어 해설 HTML(총 **14개 HTML**)을 오프라인으로 열람할 수 있습니다.
+`outputs/index.html`에서 **`QS` + Stage 1(`S01~S08`) + Stage 2(`D01~D05`)** 전 14종 예제의 3D 솔리드 대시보드 PNG와 한국어 해설 HTML(총 **15개 HTML**)을 오프라인으로 열람할 수 있습니다.
 
 - **Stage 1 정적 벤치마크 (`examples/stage1_static/`)**:
   - `S01` 3D 외팔보 (`12×6×6` · `48×12×12` · `18×6×6` TO), `S02` MBB 대칭/최적화기 비교, `S03` L-브래킷 응력 제약·`SPCD`, `S04` 다중 하중 RBE, `S05` 제조 공정 제약 통합
@@ -139,15 +139,15 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
     - `S08` 순수 비틀림(`20×8×8`) & Michell(`24×6×12`, 독립 MPa 컬러바): 비틀림 **6/6 통과** (`pcg C0`: `2.6s, 0.00%, 100.0%` / `pcg C1`: `0.02%, 98.6%`), Michell `pcg C0` `7.3s, 0.00%, 100.0%` / `pcg C1` `0.12%, 85.3%` / `td ON` `7.81%, 79.7%`
     - 고대비(`10⁹:1`) 이진 대각 트러스에서 순수 1D `hidenn_td` 및 `p=2` C-HiDeNN과 H8 FEM 사이의 얇은 지점 괴리는 Kratos `10.4.4` 독립 검증 게이트로 투명하게 포착합니다.
 - **Stage 2 동적 벤치마크 (`examples/stage2_dynamic/`)**:
-  - `D01` 고유진동수 제약(Pedersen 2000) & FRF, `D02` 20 ms 반사인 충격파 Outer ESL, `D03` 70 kgf 5종 MBD+관성력 실증(`10/10 Conn=OK`, `f1 Gap 0.08~0.46%`), `D04` 다중 동작 통합 & OOD Warm-Start(`3.32×` vs Cold).
+  - `D01` 고유진동수 제약(Pedersen 2000) & FRF, `D02` 20 ms 반사인 충격파 Outer ESL, `D03` 70 kgf 5종 MBD+관성력 실증(`10/10 Conn=OK`, `f1 Gap 0.08~0.46%`), `D04` 다중 동작 통합 & OOD Warm-Start(`3.32×` vs Cold), **`D05` Beyond-ESL `Modal Transient Adjoint` 공정 Ablation**(Kratos `10.4.4` Bossak 검증: 공진 근접 Case 1 `U_mean +1.51%, U_peak +2.03%, f1 +2.54 Hz, Kr P99 +0.47%`, 4/4 `Conn=OK`).
 
 ---
 
 ## 5. 핵심 문서
-- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.1.1`)
+- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.2.0`)
 - `docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` — Beyond-ESL 차세대 동적 수반 최적화 이론적 배경 및 Phase 5A~5C 코드 개발 상세 계획
 - `docs/master_plan_infographic.png` — WHT-HTO 4-Layer 전체 아키텍처 인포그래픽
-- `outputs/index.html` — 전 13종 벤치마크 오프라인 HTML 해설 포털 (총 14개 HTML)
+- `outputs/index.html` — 전 14종 벤치마크 오프라인 HTML 해설 포털 (총 15개 HTML)
 - `AGENTS.md` — 로컬 AI 코딩 에이전트(Antigravity) 전용 개발 규칙 (CPU 테스트 / GPU 이중 백엔드 유지 원칙 포함)
 - `docs/LITERATURE_AUDIT.md` — 이론별 참고 문헌 및 핵심 수식 정리
 - `dev_log/` — 일자별 대화·구현·검증 이력 백업 로그

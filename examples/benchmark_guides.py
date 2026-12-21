@@ -21,6 +21,7 @@ _ORDER: list[tuple[str, str]] = [
     ("D02", "stage2/d02_transient_pulse_guide.html"),
     ("D03", "stage2/d03_robot_frame_guide.html"),
     ("D04", "stage2/d04_multi_motion_guide.html"),
+    ("D05", "stage2/d05_beyond_esl_guide.html"),
 ]
 
 
@@ -994,8 +995,90 @@ def build_d04_guide(repo_root: Path) -> Path:
     )
 
 
+def build_d05_guide(repo_root: Path) -> Path:
+    """Build the friendly HTML guide for ``examples/stage2_dynamic/d05_beyond_esl_modal_adjoint.py``."""
+    data = _load_json(repo_root / "outputs" / "stage2" / "d05_beyond_esl_summary.json")
+    rows: list[list[str]] = []
+    for c in data["cases"]:
+        esl = c["esl"]
+        adj = c["modal_adjoint"]
+        imp = c["improvements_pct"]
+        rows.append([
+            f"{c['case_name']} · Outer ESL (+18)",
+            f"{esl['elapsed_s']:.2f}s",
+            f"{esl['mean_dyn_energy_Nmm']:.2f}",
+            f"{esl['peak_dyn_energy_Nmm']:.2f}",
+            f"{esl['kratos_f1_hz']} Hz",
+            f"{esl['kratos_vm_p99_mpa']} MPa",
+            f"{esl['kratos_daf']:.4f} / {'OK' if esl['connected_26'] else 'WARN'}",
+        ])
+        rows.append([
+            f"{c['case_name']} · Modal Adjoint (+18)",
+            f"{adj['elapsed_s']:.2f}s",
+            f"{adj['mean_dyn_energy_Nmm']:.2f} ({imp['mean_dyn_energy_pct']:+.2f}%)",
+            f"{adj['peak_dyn_energy_Nmm']:.2f} ({imp['peak_dyn_energy_pct']:+.2f}%)",
+            f"{adj['kratos_f1_hz']} Hz",
+            f"{adj['kratos_vm_p99_mpa']} MPa ({imp['kratos_vm_p99_pct']:+.2f}%)",
+            f"{adj['kratos_daf']:.4f} / {'OK' if adj['connected_26'] else 'WARN'}",
+        ])
+
+    c1 = data["cases"][0]
+    c2 = data["cases"][1]
+    spec = BenchmarkReportSpec(
+        benchmark_id="D05",
+        stage_label="Stage 2 · Beyond-ESL",
+        title="Outer ESL vs Modal Transient Adjoint 공정 Ablation (Kratos 10.4.4 검증)",
+        subtitle="동일 Stage 1 ESL 출발점·동일 beta=8.0·동일 +18회 nlopt_mma 예산에서 고정 ESL 민감도와 정확한 모달 과도 수반 민감도를 1:1 비교합니다.",
+        script_rel_path="examples/stage2_dynamic/d05_beyond_esl_modal_adjoint.py",
+        run_command='$env:MPLBACKEND="Agg"; uv run python examples/stage2_dynamic/d05_beyond_esl_modal_adjoint.py',
+        purpose_paragraphs=[
+            "고전적 등가정하중법(ESL)은 내곽 루프에서 f_ESL을 고정한 채 정적 민감도만 계산하므로 설계 변경에 따른 관성·감쇠·공진 주파수 이동(∂ü/∂ρ, ∂C/∂ρ, ∂ω/∂ρ)을 정확히 반영하지 못합니다(Stolpe 2014/2018).",
+            "이 벤치마크는 공통 Stage 1(Outer ESL 20회, nlopt_ccsaq) 결과에서 분기해 동일한 추가 예산(+18회, nlopt_mma, beta=8.0)으로 Outer ESL과 18기저 Mode-Acceleration + Daleckii-Krein 중복 고유치 수반을 갖춘 Modal Transient Adjoint를 비교하고, Kratos 10.4.4 Bossak 암시적 시간적분으로 독립 검증합니다.",
+        ],
+        key_concepts=[
+            ("공정 Ablation 설계", "초기점·옵티마이저·필터·반복 수를 완전히 동일하게 묶고 오직 민감도 계산법(ESL vs Modal Adjoint)만 바꿔 효과를 순수하게 측정합니다."),
+            ("18기저 Mode-Acceleration", "외부 6-DoF RBE(6개)와 D'Alembert 관성력(12개)을 분리해 전 시간스텝의 정적 잔차 오차를 0으로 보정합니다."),
+            ("3종 시간 역전파 백엔드", "analytic(NumPy FP64), jax.lax.scan(FP64), NVIDIA Warp wp.Tape()(FP64)가 상대오차 2e-14 이내로 일치합니다."),
+            ("Dynamic Isolation 주의", "공진 근접 문제에서 f1 하한 제약 없이 변형에너지만 최소화하면 강성을 끊어 공진 아래로 절연하려는 해가 나타나므로, 공진 회피 제약(min_freq_hz) 병행이 필수입니다."),
+        ],
+        kpi_cards=[
+            ("Case 1 평균 에너지", f"{c1['improvements_pct']['mean_dyn_energy_pct']:+.2f}%", f"피크 {c1['improvements_pct']['peak_dyn_energy_pct']:+.2f}% · f1 {c1['esl']['kratos_f1_hz']}→{c1['modal_adjoint']['kratos_f1_hz']} Hz"),
+            ("Case 1 Kratos P99", f"{c1['improvements_pct']['kratos_vm_p99_pct']:+.2f}%", f"DAF {c1['esl']['kratos_daf']:.4f}→{c1['modal_adjoint']['kratos_daf']:.4f}"),
+            ("Case 2 급충격", f"{c2['improvements_pct']['mean_dyn_energy_pct']:+.2f}%", f"Kr P99 {c2['improvements_pct']['kratos_vm_p99_pct']:+.2f}% · f1 {c2['esl']['kratos_f1_hz']}→{c2['modal_adjoint']['kratos_f1_hz']} Hz"),
+            ("연결성 / 검증", "4/4 Conn=OK", "Kratos 10.4.4 Bossak 실검증"),
+        ],
+        figures=[
+            FigureCard(
+                title="D05 Beyond-ESL 비교 대시보드 (Outer ESL vs Modal Transient Adjoint)",
+                rel_src="d05_beyond_esl_dashboard.png",
+                caption="왼쪽은 공진 근접 사인파(235 Hz, f1>=283 Hz), 오른쪽은 70 kgf 점프 착지 급충격(15 ms, 11g)입니다. 케이스별 독립 MPa 컬러바와 하단 동적 변형에너지 U(t) 이력 곡선을 통해 공진 근접일수록 Modal Adjoint의 동적 개선 폭이 커짐을 확인할 수 있습니다.",
+            ),
+        ],
+        table_title="Kratos 10.4.4 Bossak 독립 검증 비교표 (동일 Stage 1 ESL-20 출발 · +18회 nlopt_mma)",
+        table_headers=["Case / Method", "Time", "U_mean (N·mm)", "U_peak (N·mm)", "Kratos f1", "Kratos vmP99", "DAF / Conn"],
+        table_rows=rows,
+        how_to_read=[
+            "Stage 1에서 이미 Outer ESL이 잘 수렴한 3D I-빔/박스 위상을 출발점으로 삼아, Stage 2 Modal Adjoint가 ESL의 정체점을 실제로 돌파하는지 확인하세요.",
+            "공진 근접 Case 1(DAF≈1.06)에서 개선 폭(+1.51% U_mean, +2.03% U_peak, +2.54 Hz f1)이 저DAF 급충격 Case 2(DAF≈1.03, +0.04%)보다 크게 나타납니다.",
+        ],
+        qa_items=[
+            QaItem("왜 1단계부터 Modal Adjoint를 바로 돌리지 않고 2-Stage를 권장하나요?", "1단계 Outer ESL이 2.0~3.7배 빠르며(4.19s vs 8.22s, 2.09s vs 7.67s), 큰 설계 공간에서 안정적으로 연결된 형상을 만든 뒤 2단계 Modal Adjoint가 공진·관성 민감도로 정밀 보정하는 것이 속도·신뢰성 모두 최적입니다."),
+            QaItem("Case 1에서 f1>=283 Hz 가드레일이 없으면 어떻게 되나요?", "무제약 time_integrated_energy 최소화는 강성을 끊어 고유진동수를 235 Hz 아래(약 64 Hz)로 절연시키는 Dynamic Isolation 해로 가므로, 실제 로봇 프레임 설계에서는 반드시 min_freq_hz 공진 회피 제약을 함께 걸어야 합니다."),
+            QaItem("Direct Transient Adjoint(Phase 5B)도 검증되었나요?", "네. Griewank & Walther (2000) Revolve 체크포인팅 기반 direct_transient_adjoint.py도 구현되어 체크포인팅 상대오차 0.000e+00, Modal(106/108) 대비 상대오차 9.5e-9~4.7e-7 검증을 통과했습니다."),
+        ],
+        caveats=[
+            "Case 1 Kratos 최대 변위(Kr u)는 0.0852 mm vs 0.0858 mm(-0.70%)로 소폭 트레이드오프가 있으며, U_mean·U_peak·f1·vmP99·DAF는 모두 개선되었습니다.",
+            "계산 시간은 18×6×6 CPU 기준 Modal Adjoint가 Outer ESL 대비 약 2.0~3.7배 소요됩니다(동적 수반 고유치/여공간 PCG 비용).",
+        ],
+        nav_links=_nav_for("D05", "stage2"),
+    )
+    return BenchmarkHtmlReportBuilder().render_report(
+        repo_root / "outputs" / "stage2" / "d05_beyond_esl_guide.html", spec
+    )
+
+
 def build_all_guides(repo_root: Path | None = None) -> list[Path]:
-    """Generate all 10 individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
+    """Generate all 14 individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
     root = repo_root or Path(__file__).resolve().parents[1]
     generated = [
         build_quickstart_guide(root),
@@ -1011,6 +1094,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
         build_d02_guide(root),
         build_d03_guide(root),
         build_d04_guide(root),
+        build_d05_guide(root),
     ]
 
     qs = _load_json(root / "outputs" / "quickstart" / "quickstart_summary.json")
@@ -1026,6 +1110,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
     d2 = _load_json(root / "outputs" / "stage2" / "d02_transient_pulse_summary.json")
     d3 = _load_json(root / "outputs" / "stage2" / "d03_all_profiles_summary.json")
     d4 = _load_json(root / "outputs" / "stage2" / "d04_multi_motion_summary.json")
+    d5 = _load_json(root / "outputs" / "stage2" / "d05_beyond_esl_summary.json")
 
     entries = [
         {
@@ -1144,6 +1229,15 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
             "kpi": f"Warm NLopt {d4['ood_comparison']['warm_nlopt_10']['speedup_vs_cold']:.2f}× · 4/4 Conn=OK",
             "guide_href": "stage2/d04_multi_motion_guide.html",
             "png_src": "stage2/d04_multi_motion_dashboard.png",
+        },
+        {
+            "id": "D05",
+            "stage": "Stage 2 · Beyond-ESL",
+            "title": "Outer ESL vs Modal Transient Adjoint",
+            "summary": "동일 Stage 1 ESL 출발 · +18회 nlopt_mma 공정 Ablation & Kratos 10.4.4 Bossak 검증",
+            "kpi": f"C1 U_mean {d5['cases'][0]['improvements_pct']['mean_dyn_energy_pct']:+.2f}% / U_peak {d5['cases'][0]['improvements_pct']['peak_dyn_energy_pct']:+.2f}% · 4/4 Conn=OK",
+            "guide_href": "stage2/d05_beyond_esl_guide.html",
+            "png_src": "stage2/d05_beyond_esl_dashboard.png",
         },
     ]
     index_path = BenchmarkHtmlReportBuilder().render_index(root / "outputs" / "index.html", entries)

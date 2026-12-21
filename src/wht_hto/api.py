@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
@@ -11,7 +11,15 @@ from scipy.sparse.linalg import splu
 
 from wht_hto.backends.device_manager import ComputeContext, resolve_compute_context
 from wht_hto.config import ComputeConfig, FrameworkConfig, MaterialConfig, load_config
+from wht_hto.dynamics.direct_transient_adjoint import (
+    DirectTransientAdjointConfig,
+    evaluate_direct_transient_objective_and_grad,
+)
 from wht_hto.dynamics.esl_extractor import extract_design_dependent_esl
+from wht_hto.dynamics.modal_transient_adjoint import (
+    ModalTransientAdjointConfig,
+    evaluate_modal_transient_objective_and_grad,
+)
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
 from wht_hto.geometry.mpc_coupling import distribute_6dof_rbe_load, verify_nodal_resultant
 from wht_hto.kratos_adapter.implicit_dynamic import (
@@ -784,16 +792,25 @@ class DesignProblem:
         pgd_tol: float = 1e-4,
         inn_enhanced: bool = True,
         use_chidenn: bool = False,
+        dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
+        modal_adjoint_config: ModalTransientAdjointConfig | None = None,
+        direct_adjoint_config: DirectTransientAdjointConfig | None = None,
+        two_stage_esl_warmstart: bool = False,
     ) -> OptimizationResult:
         """Solve the multi-loadcase 3D topology optimization problem in FP64.
 
-        Supports both Optimality Criteria (`optimizer="oc"`) and direct `NLopt`
-        (`"nlopt_ccsaq"` / `"nlopt_mma"`) with simultaneous volume fraction,
-        Pedersen (2000) lower-bound eigenfrequency (`min_freq_hz`), and qp-relaxed
-        P-norm von Mises stress upper-bound (`max_stress_mpa`) constraints.
+        Supports Optimality Criteria (`optimizer="oc"`), direct `NLopt`
+        (`"nlopt_ccsaq"` / `"nlopt_mma"`), Outer ESL (`dynamic_method="esl"`), and
+        Beyond-ESL exact discrete transient adjoint optimization
+        (`dynamic_method="modal_adjoint"` or `"direct_adjoint"`).
         """
+        if dynamic_method not in ("esl", "modal_adjoint", "direct_adjoint"):
+            raise ValueError(f"Unsupported dynamic_method={dynamic_method!r}")
+        has_dynamic = any(isinstance(lc, DynamicMBDLoadCase) for lc in self.loadcases)
+        use_beyond_esl = has_dynamic and dynamic_method in ("modal_adjoint", "direct_adjoint")
+
         optimizer_eff: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = optimizer
-        if optimizer_eff == "oc" and (min_freq_hz is not None or max_stress_mpa is not None):
+        if optimizer_eff == "oc" and (min_freq_hz is not None or max_stress_mpa is not None or use_beyond_esl):
             optimizer_eff = "nlopt_ccsaq"
         use_nlopt = optimizer_eff in ("nlopt_ccsaq", "nlopt_mma")
 
@@ -801,7 +818,54 @@ class DesignProblem:
         sym = self.symmetry if symmetry is None else symmetry
         proc = self.process_constraint if process_constraint is None else process_constraint
         total_iters = max(1, int(n_iter))
-        has_dynamic = any(isinstance(lc, DynamicMBDLoadCase) for lc in self.loadcases)
+
+        # Optional 2-Stage Beyond-ESL: run fast Outer ESL first to warm-start Stage 2 adjoint optimization.
+        stage1_outer_history: list[dict[str, Any]] = []
+        stage1_iters_used = 0
+        if use_beyond_esl and two_stage_esl_warmstart and warm_start_rho is None and total_iters >= 4:
+            if total_iters >= 10:
+                stage1_iters_used = max(8, int(round(0.55 * total_iters)))
+            else:
+                stage1_iters_used = max(2, total_iters // 2)
+            stage1_res = self.solve(
+                vol_frac=vol_frac,
+                n_iter=stage1_iters_used,
+                penal=penal,
+                symmetry=sym,
+                process_constraint=proc,
+                aggregation=aggregation,
+                ks_kappa=ks_kappa,
+                solver_mode=solver_mode,
+                filter_mode=filter_mode,
+                filter_radius_mm=filter_radius_mm,
+                beta_max=beta_max,
+                robust_projection=robust_projection,
+                regularization=regularization,
+                outer_esl_iters=min(2, stage1_iters_used),
+                esl_n_modes=esl_n_modes,
+                esl_damping=esl_damping,
+                esl_tol=esl_tol,
+                include_inertia_sensitivity=include_inertia_sensitivity,
+                optimizer=optimizer_eff,
+                min_freq_hz=min_freq_hz,
+                max_stress_mpa=max_stress_mpa,
+                stress_p_norm=stress_p_norm,
+                stress_q_relax=stress_q_relax,
+                freq_ks_kappa=freq_ks_kappa,
+                freq_n_modes=freq_n_modes,
+                nlopt_xtol_rel=nlopt_xtol_rel,
+                nlopt_ftol_rel=nlopt_ftol_rel,
+                pgd_n_modes=pgd_n_modes,
+                pgd_n_als=pgd_n_als,
+                pgd_tol=pgd_tol,
+                inn_enhanced=inn_enhanced,
+                use_chidenn=use_chidenn,
+                dynamic_method="esl",
+                two_stage_esl_warmstart=False,
+            )
+            warm_start_rho = stage1_res.rho_3d.copy()
+            stage1_outer_history = list(stage1_res.metadata.get("outer_esl_history", []))
+            total_iters = max(2, total_iters - stage1_iters_used)
 
         reg_base = (regularization or self.regularization).to_dict()
         if filter_mode is not None:
@@ -814,7 +878,14 @@ class DesignProblem:
             reg_base["enable_robust_projection"] = bool(robust_projection)
         reg = RegularizationConfig(**reg_base)
 
-        if not has_dynamic:
+        if use_beyond_esl:
+            if outer_esl_iters is not None:
+                n_outer = max(1, min(int(outer_esl_iters), total_iters))
+            elif two_stage_esl_warmstart and stage1_iters_used > 0:
+                n_outer = 1
+            else:
+                n_outer = 2 if total_iters >= 8 else 1
+        elif not has_dynamic:
             if use_nlopt and reg.enable_beta_continuation and outer_esl_iters is None and total_iters >= 8:
                 n_outer = 2
             else:
@@ -945,7 +1016,156 @@ class DesignProblem:
         last_pgd_modes: int | None = None
         last_pcg_iters: int = 0
         last_backfit_accepted: int = 0
+        last_mode_accel_ratio: float | None = None
+        last_deg_pairs: list[tuple[int, int]] = []
+        last_time_backend_used: str | None = None
+        last_revolve_recomp: int = 0
+        last_revolve_mem_saved: float = 0.0
+        fixed_ks_scales: dict[str, float] = {}
         prev_u_cache: dict[str, np.ndarray] = {}
+
+        def _eval_beyond_esl(
+            rho_field_3d: np.ndarray,
+            solver_cases_cur: list[dict[str, Any]],
+            total_w_cur: float,
+        ) -> tuple[float, np.ndarray, np.ndarray, float, dict[str, float], Any, Any, list[np.ndarray], list[dict[str, np.ndarray] | None]]:
+            """Evaluate exact Beyond-ESL transient adjoint objective & gradient (plus optional static cases)."""
+            nonlocal last_mode_accel_ratio, last_deg_pairs, last_time_backend_used
+            nonlocal last_revolve_recomp, last_revolve_mem_saved, daf_val
+
+            K_loc = mesh.assemble_K(rho_field_3d, penal=penal)
+            K_ff_loc = K_loc[free_dofs][:, free_dofs].tocsc()
+            lu_loc = splu(K_ff_loc)
+
+            rf = rho_field_3d.ravel()
+            E_el = E_min + (rf**penal) * (mesh.E0 - E_min)
+            dE_dr = penal * (rf ** (penal - 1.0)) * (mesh.E0 - E_min)
+
+            dyn_cases = [lc for lc in self.loadcases if isinstance(lc, DynamicMBDLoadCase)]
+            static_cases = [c for c in solver_cases_cur if c["kind"] != "spcd" and c.get("inertia_kinematics") is None]
+            all_weights = [float(lc.weight) for lc in dyn_cases] + [float(c["weight"]) for c in static_cases]
+            w_sum = max(sum(all_weights), 1e-18)
+
+            obj_total = 0.0
+            grad_total = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=np.float64)
+            cc_map: dict[str, float] = {}
+            max_daf_cur = 1.0
+
+            for lc in dyn_cases:
+                w_lc = float(lc.weight) / w_sum
+                if dynamic_method == "modal_adjoint":
+                    m_cfg = modal_adjoint_config or ModalTransientAdjointConfig(
+                        n_modes=max(esl_n_modes, 18),
+                        damping_zeta=lc.damping_zeta,
+                        include_inertia=lc.include_inertia,
+                        warn_mode_accel_ratio=1.0,
+                    )
+                    if m_cfg.objective in ("ks_peak_energy", "ks_peak_disp") and m_cfg.ks_scale_ref is None:
+                        if lc.name not in fixed_ks_scales:
+                            probe = evaluate_modal_transient_objective_and_grad(
+                                mesh,
+                                rho_field_3d,
+                                self.load_nodes,
+                                self.fixed_nodes,
+                                lc.timeseries,
+                                replace(m_cfg, ks_scale_ref=1.0),
+                                fixed_dofs=fixed_dofs,
+                                load_scale=lc.load_scale,
+                                penal=penal,
+                                K_ff=K_ff_loc,
+                                lu_ff=lu_loc,
+                            )
+                            fixed_ks_scales[lc.name] = max(probe.U_dyn_max if m_cfg.objective == "ks_peak_energy" else abs(probe.objective_value), 1e-6)
+                        m_cfg = replace(m_cfg, ks_scale_ref=fixed_ks_scales[lc.name])
+                    m_res = evaluate_modal_transient_objective_and_grad(
+                        mesh,
+                        rho_field_3d,
+                        self.load_nodes,
+                        self.fixed_nodes,
+                        lc.timeseries,
+                        m_cfg,
+                        fixed_dofs=fixed_dofs,
+                        load_scale=lc.load_scale,
+                        penal=penal,
+                        K_ff=K_ff_loc,
+                        lu_ff=lu_loc,
+                    )
+                    obj_total += w_lc * m_res.objective_value
+                    grad_total += w_lc * m_res.grad_rho_3d
+                    cc_map[lc.name] = float(m_res.objective_value)
+                    max_daf_cur = max(max_daf_cur, float(m_res.daf))
+                    last_mode_accel_ratio = float(m_res.mode_accel_corr_ratio)
+                    last_deg_pairs = list(m_res.deg_mode_pairs)
+                    last_time_backend_used = m_res.time_backend_used
+                else:
+                    d_cfg = direct_adjoint_config or DirectTransientAdjointConfig(
+                        damping_zeta=lc.damping_zeta,
+                        include_inertia=lc.include_inertia,
+                    )
+                    if d_cfg.objective == "ks_peak_energy" and d_cfg.ks_scale_ref is None:
+                        if lc.name not in fixed_ks_scales:
+                            probe_d = evaluate_direct_transient_objective_and_grad(
+                                mesh,
+                                rho_field_3d,
+                                self.load_nodes,
+                                self.fixed_nodes,
+                                lc.timeseries,
+                                replace(d_cfg, ks_scale_ref=1.0),
+                                fixed_dofs=fixed_dofs,
+                                load_scale=lc.load_scale,
+                                penal=penal,
+                            )
+                            fixed_ks_scales[lc.name] = max(probe_d.U_dyn_max, 1e-6)
+                        d_cfg = replace(d_cfg, ks_scale_ref=fixed_ks_scales[lc.name])
+                    d_res = evaluate_direct_transient_objective_and_grad(
+                        mesh,
+                        rho_field_3d,
+                        self.load_nodes,
+                        self.fixed_nodes,
+                        lc.timeseries,
+                        d_cfg,
+                        fixed_dofs=fixed_dofs,
+                        load_scale=lc.load_scale,
+                        penal=penal,
+                    )
+                    obj_total += w_lc * d_res.objective_value
+                    grad_total += w_lc * d_res.grad_rho_3d
+                    cc_map[lc.name] = float(d_res.objective_value)
+                    last_revolve_recomp = int(d_res.n_recomputations)
+                    last_revolve_mem_saved = float(d_res.memory_saved_ratio)
+                    last_time_backend_used = "direct_newmark"
+
+            # Representative ESL static snapshot for stress-constraint/visualization energy & max_disp.
+            u_list: list[np.ndarray] = []
+            kin_list: list[dict[str, np.ndarray] | None] = []
+            e_rep = np.zeros(mesh.n_elems, dtype=np.float64)
+            md_rep = 0.0
+            for cspec in solver_cases_cur:
+                if cspec["kind"] == "spcd":
+                    continue
+                kin = cspec.get("inertia_kinematics")
+                f_tot = (
+                    cspec["f_base"] + compute_dalembert_nodal_forces(mesh, rho_field_3d, **kin)
+                    if kin is not None
+                    else cspec["f_base"]
+                )
+                u_v = np.zeros(mesh.n_dof, dtype=np.float64)
+                u_v[free_dofs] = lu_loc.solve(f_tot[free_dofs])
+                ue = u_v[edofs]
+                ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
+                e_rep += (cspec["weight"] / max(total_w_cur, 1e-18)) * (E_el * ce)
+                md_rep = max(md_rep, float(np.max(np.abs(u_v))))
+                u_list.append(u_v)
+                kin_list.append(kin)
+                if kin is None:
+                    w_sc = float(cspec["weight"]) / w_sum
+                    c_sc = float(np.sum(E_el * ce))
+                    obj_total += w_sc * c_sc
+                    grad_total += w_sc * (-dE_dr * ce).reshape(mesh.nx, mesh.ny, mesh.nz)
+                    cc_map[cspec["name"]] = c_sc
+
+            daf_val = max_daf_cur
+            return float(obj_total), grad_total, e_rep, md_rep, cc_map, K_ff_loc, lu_loc, u_list, kin_list
 
         def _eval_field(
             rho_field_3d: np.ndarray,
@@ -1092,16 +1312,18 @@ class DesignProblem:
             if n_inner <= 0:
                 continue
             rho_cur_phys = _project_rho_preview(rho, global_it)
-            solver_cases, extracted_records, rbe_err, daf_val, ts_preview, esl_diag = self._compile_solver_cases(
-                vol_frac,
-                rho_current=rho_cur_phys,
-                penal=penal,
-                esl_n_modes=esl_n_modes,
-                prev_modal_corr=prev_modal_corr,
-                esl_damping=esl_damping if outer_m >= 1 else 1.0,
-            )
-            prev_modal_corr = esl_diag["modal_corr_map"]
+            if (not use_beyond_esl) or outer_m == 0:
+                solver_cases, extracted_records, rbe_err, daf_val, ts_preview, esl_diag = self._compile_solver_cases(
+                    vol_frac,
+                    rho_current=rho_cur_phys,
+                    penal=penal,
+                    esl_n_modes=esl_n_modes,
+                    prev_modal_corr=prev_modal_corr,
+                    esl_damping=esl_damping if outer_m >= 1 else 1.0,
+                )
+                prev_modal_corr = esl_diag["modal_corr_map"]
             total_w = sum(c["weight"] for c in solver_cases)
+            eval_fn = _eval_beyond_esl if use_beyond_esl else _eval_field
 
             cur_f_stack = esl_diag["f_esl_stack"]
             if prev_f_stack is None or cur_f_stack is None:
@@ -1127,7 +1349,10 @@ class DesignProblem:
                 if not reg.enable_beta_continuation:
                     beta_stage = reg.beta_init
                 elif n_outer == 1:
-                    beta_stage = float(min(reg.beta_max, 4.0))
+                    if use_beyond_esl and warm_start_rho is not None:
+                        beta_stage = float(min(reg.beta_max, 8.0))
+                    else:
+                        beta_stage = float(min(reg.beta_max, 4.0))
                 else:
                     beta_hi = float(min(reg.beta_max, 8.0))
                     beta_stage = float(reg.beta_init * ((beta_hi / reg.beta_init) ** (outer_m / max(n_outer - 1, 1))))
@@ -1252,7 +1477,7 @@ class DesignProblem:
                             rf_3d[self.non_design_mask] = 1.0
                             rf_3d[self.void_mask] = 1e-3
                             drf_3d[self.non_design_mask | self.void_mask] = 0.0
-                            oc_f, dc_f, eel_f, md_f, cc_f, kff_f, lu_f, ul_f, kl_f = _eval_field(
+                            oc_f, dc_f, eel_f, md_f, cc_f, kff_f, lu_f, ul_f, kl_f = eval_fn(
                                 rf_3d, solver_cases, total_w
                             )
                             r_objs.append(oc_f)
@@ -1284,7 +1509,7 @@ class DesignProblem:
                         rp_3d[self.non_design_mask] = 1.0
                         rp_3d[self.void_mask] = 1e-3
                         drp_3d[self.non_design_mask | self.void_mask] = 0.0
-                        oc_val, dc_p, eel_v, md_v, cc_v, kff_v, lu_v, ul_v, kl_v = _eval_field(
+                        oc_val, dc_p, eel_v, md_v, cc_v, kff_v, lu_v, ul_v, kl_v = eval_fn(
                             rp_3d, solver_cases, total_w
                         )
                         st = {
@@ -1300,7 +1525,7 @@ class DesignProblem:
                         rp_3d[self.non_design_mask] = 1.0
                         rp_3d[self.void_mask] = 1e-3
                         drp_3d[self.non_design_mask | self.void_mask] = 0.0
-                        oc_val, dc_p, eel_v, md_v, cc_v, kff_v, lu_v, ul_v, kl_v = _eval_field(
+                        oc_val, dc_p, eel_v, md_v, cc_v, kff_v, lu_v, ul_v, kl_v = eval_fn(
                             rp_3d, solver_cases, total_w
                         )
                         st = {
@@ -1590,6 +1815,7 @@ class DesignProblem:
             )
             if (
                 has_dynamic
+                and (not use_beyond_esl)
                 and outer_m >= 1
                 and esl_rel_change is not None
                 and rho_rel_change is not None
@@ -1680,6 +1906,15 @@ class DesignProblem:
                 "active_backend": self.compute_context.active_backend,
                 "kratos_available": is_kratos_available(),
                 "include_inertia_sensitivity": bool(include_inertia_sensitivity),
+                "dynamic_method": dynamic_method if has_dynamic else "static",
+                "two_stage_esl_warmstart": bool(two_stage_esl_warmstart and stage1_iters_used > 0),
+                "stage1_esl_iters": int(stage1_iters_used),
+                "stage1_outer_esl_history": stage1_outer_history,
+                "mode_accel_corr_ratio": last_mode_accel_ratio,
+                "deg_mode_pairs": last_deg_pairs,
+                "time_backend_used": last_time_backend_used,
+                "revolve_recomputations": int(last_revolve_recomp),
+                "revolve_memory_saved_ratio": round(float(last_revolve_mem_saved), 5),
                 "outer_esl_history": [rec.to_dict() for rec in outer_esl_history],
                 "constraints": {
                     "optimizer": optimizer_eff,
@@ -1712,17 +1947,24 @@ class DesignProblem:
         max_stress_mpa: float | None = None,
         stress_p_norm: float = 8.0,
         stress_q_relax: float = 0.5,
+        dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
+        modal_adjoint_config: ModalTransientAdjointConfig | None = None,
+        direct_adjoint_config: DirectTransientAdjointConfig | None = None,
     ) -> dict[str, Any]:
-        """Verify analytical sensitivities (compliance, optional vol/f1/stress) against Central FD."""
+        """Verify analytical sensitivities (compliance or Beyond-ESL dynamic, plus optional constraints) against Central FD."""
+        if dynamic_method not in ("esl", "modal_adjoint", "direct_adjoint"):
+            raise ValueError(f"Unsupported dynamic_method={dynamic_method!r}")
         mesh = self.mesh
         rng = np.random.default_rng(42)
         rho0 = np.clip(vol_frac + 0.15 * rng.standard_normal((mesh.nx, mesh.ny, mesh.nz)), 0.15, 0.85)
         rho0[self.non_design_mask] = 1.0
         rho0[self.void_mask] = 1e-3
 
+        dyn_cases_chk = [lc for lc in self.loadcases if isinstance(lc, DynamicMBDLoadCase)]
+        use_beyond_chk = bool(dyn_cases_chk) and dynamic_method in ("modal_adjoint", "direct_adjoint")
         solver_cases, _, _, _, _, _ = self._compile_solver_cases(vol_frac, rho_current=rho0, penal=penal)
         force_cases = [c for c in solver_cases if c["kind"] != "spcd"]
-        if not force_cases:
+        if not force_cases and not use_beyond_chk:
             raise ValueError("check_gradients currently requires at least one force/dynamic loadcase.")
 
         fixed_dofs = self._resolve_fixed_dofs()
@@ -1768,33 +2010,73 @@ class DesignProblem:
             dE_dr = penal * (rf ** (penal - 1.0)) * (mesh.E0 - E_min)
 
             obj = 0.0
-            dc_phys = np.zeros(mesh.n_elems, dtype=np.float64)
+            dc_phys_3d = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=np.float64)
             u_list: list[np.ndarray] = []
             kin_list: list[dict[str, np.ndarray] | None] = []
-            for cspec in force_cases:
-                w = cspec["weight"] / total_w
-                kin = cspec.get("inertia_kinematics")
-                if kin is not None:
-                    f_tot = cspec["f_base"] + compute_dalembert_nodal_forces(mesh, rp, **kin)
-                else:
-                    f_tot = cspec["f_base"]
-                u = np.zeros(mesh.n_dof, dtype=np.float64)
-                u[free_dofs] = lu.solve(f_tot[free_dofs])
-                ue = u[edofs]
-                ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
-                obj += w * float(np.sum(E_el * ce))
-                dc_case = -dE_dr * ce
-                if include_inertia_sensitivity and kin is not None:
-                    dc_case = dc_case + 2.0 * compute_dalembert_sensitivity_u_dot_df(mesh, rp, u, **kin)
-                dc_phys += w * dc_case
-                u_list.append(u)
-                kin_list.append(kin)
+            if use_beyond_chk:
+                static_only = [c for c in force_cases if c.get("inertia_kinematics") is None]
+                w_all_chk = max(sum(float(lc.weight) for lc in dyn_cases_chk) + sum(float(c["weight"]) for c in static_only), 1e-18)
+                for lc in dyn_cases_chk:
+                    w_lc = float(lc.weight) / w_all_chk
+                    if dynamic_method == "modal_adjoint":
+                        mc = modal_adjoint_config or ModalTransientAdjointConfig(
+                            n_modes=min(12, max(2, free_dofs.size - 2)),
+                            damping_zeta=lc.damping_zeta,
+                            include_inertia=lc.include_inertia,
+                            warn_mode_accel_ratio=1.0,
+                        )
+                        mr = evaluate_modal_transient_objective_and_grad(
+                            mesh, rp, self.load_nodes, self.fixed_nodes, lc.timeseries, mc,
+                            fixed_dofs=fixed_dofs, load_scale=lc.load_scale, penal=penal, K_ff=K_ff, lu_ff=lu,
+                        )
+                        obj += w_lc * mr.objective_value
+                        dc_phys_3d += w_lc * mr.grad_rho_3d
+                    else:
+                        dc_cfg = direct_adjoint_config or DirectTransientAdjointConfig(
+                            damping_zeta=lc.damping_zeta,
+                            include_inertia=lc.include_inertia,
+                        )
+                        dr = evaluate_direct_transient_objective_and_grad(
+                            mesh, rp, self.load_nodes, self.fixed_nodes, lc.timeseries, dc_cfg,
+                            fixed_dofs=fixed_dofs, load_scale=lc.load_scale, penal=penal,
+                        )
+                        obj += w_lc * dr.objective_value
+                        dc_phys_3d += w_lc * dr.grad_rho_3d
+                for cspec in static_only:
+                    w = float(cspec["weight"]) / w_all_chk
+                    u = np.zeros(mesh.n_dof, dtype=np.float64)
+                    u[free_dofs] = lu.solve(cspec["f_base"][free_dofs])
+                    ue = u[edofs]
+                    ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
+                    obj += w * float(np.sum(E_el * ce))
+                    dc_phys_3d += w * (-dE_dr * ce).reshape(mesh.nx, mesh.ny, mesh.nz)
+                    u_list.append(u)
+                    kin_list.append(None)
+            else:
+                for cspec in force_cases:
+                    w = cspec["weight"] / total_w
+                    kin = cspec.get("inertia_kinematics")
+                    if kin is not None:
+                        f_tot = cspec["f_base"] + compute_dalembert_nodal_forces(mesh, rp, **kin)
+                    else:
+                        f_tot = cspec["f_base"]
+                    u = np.zeros(mesh.n_dof, dtype=np.float64)
+                    u[free_dofs] = lu.solve(f_tot[free_dofs])
+                    ue = u[edofs]
+                    ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
+                    obj += w * float(np.sum(E_el * ce))
+                    dc_case = -dE_dr * ce
+                    if include_inertia_sensitivity and kin is not None:
+                        dc_case = dc_case + 2.0 * compute_dalembert_sensitivity_u_dot_df(mesh, rp, u, **kin)
+                    dc_phys_3d += (w * dc_case).reshape(mesh.nx, mesh.ny, mesh.nz)
+                    u_list.append(u)
+                    kin_list.append(kin)
 
             def _pb(g_p: np.ndarray) -> np.ndarray:
                 gt = g_p * drp
                 return helm.adjoint(gt) if reg.enable_helmholtz_filter else gt
 
-            out: dict[str, tuple[float, np.ndarray]] = {"compliance": (obj, _pb(dc_phys.reshape(mesh.nx, mesh.ny, mesh.nz)))}
+            out: dict[str, tuple[float, np.ndarray]] = {"compliance": (obj, _pb(dc_phys_3d))}
             if check_constraints:
                 out["volume"] = (float(np.mean(rp[nonvoid_mask]) - vol_frac), _pb(dg_vol_phys))
                 if min_freq_hz is not None:

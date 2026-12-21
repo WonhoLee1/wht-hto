@@ -2,7 +2,7 @@
 
 > **문서 성격**: 본 문서는 다물체 동역학(MBD) 기반 로봇 프레임의 초고속 동적 위상최적화(Dynamic Topology Optimization) 프레임워크 `WHT-HTO`의 마스터플랜(Master Plan), 제품 요구사항 정의서(PRD), 기술 설계서(TDD), 문헌 자기검증표, 그리고 기능 구현·변경·개선 이력 관리 대장(Living Document)을 통합한 단일 기준 문서(Single Source of Truth)입니다.
 >
-> **문서 버전**: `v3.1.1 (Current Implemented State + Phase 5 Beyond-ESL Detailed Theory & Dev Plan; 설계 기준선 v1.5.0)` | **기준일**: `2026-12-21` | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI) 프레임워크 구현 및 검증 통합 기준 문서
+> **문서 버전**: `v3.2.0 (Phase 5A/5B Beyond-ESL Modal & Direct Transient Adjoint Implemented + D05 Kratos Verified; 설계 기준선 v1.5.0)` | **기준일**: `2026-12-21` | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI) 프레임워크 구현 및 검증 통합 기준 문서
 
 ## 1. 배경, 개발 필요성 및 개발 원칙
 
@@ -333,7 +333,7 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **`D02`** | **과도 충격·사인파 하중 ESL TO** | 반사인(Half-sine) 충격파 및 공진 근접 사인파 시변 하중 + Outer ESL 재추출 루프 | **Kratos Implicit Dynamic(Bossak/Newmark-**$\beta$**)** 전 구간 최대 동적 변위·응력 교차검증 | 
 | **`D03`** | **로봇 프레임 MBD 6-DoF + 관성력 실증** | `data/profiles/*.csv` 5종(70 kgf 보행·주행·착지) 개별 로드 + D'Alembert 관성력 + $f_1 \ge f_{\min}$ | **5종 프로파일별** 단일 정적 피크 TO vs 동적 ESL TO의 Kratos Implicit Dynamic 실 응력·변위·DAF 교차검증 | 
 | **`D04`** | **다중 동작 통합 & 모션 변경 초고속 재최적화** | `data/profiles/` 5종 중 복수 동작 통합 TO(보행+주행+착지) + 미학습(OOD) 신규 프로파일 입력 시 Warm-Start 재최적화 | 프로파일 전환 시 Cold Kratos 단독 TO 대비 가속 배수(`>= 10×`) 및 전 프로파일 Kratos 검증 게이트 통과율 | 
-| **`D05`** | **ESL 초월 모달 과도 수반법 실증 (Phase 5A 계획)** | 공진 근접 사인파 및 `leg_jump_landing_70kg.csv`(15 ms 급충격·11g) 조건에서 Outer ESL vs `Modal Transient Adjoint`(+정적 보정 모드) 1:1 비교 | 동적 수반 민감도 FD `< 1e-5`, Kratos `10.4.4` Implicit Dynamic 피크 동적 변형에너지·von Mises P99·변위 우월성 및 소요 시간 비교 |
+| **`D05`** | **ESL 초월 모달 과도 수반법 공정 Ablation (`Done`)** | `18×6×6`, `1-pln-y` 대칭, 공통 S1 ESL(20회) → `+18회 nlopt_mma, beta=8.0` 비교: Case 1 공진 근접 235 Hz(`f1>=283 Hz`) & Case 2 `leg_jump_landing_70kg.csv`(15 ms·11g) | **4/4 `Conn=OK`** · Kratos `10.4.4` Bossak 검증: Case 1 **`U_mean +1.51%`, `U_peak +2.03%`, `f1 327.8→330.3 Hz`, `Kr P99 +0.47%`, `DAF 1.060→1.055`**(`Kr u -0.70%`), `4.19s vs 8.22s`; Case 2 **`U_mean +0.04%`, `f1 266.8→267.6 Hz`, `Kr u +0.13%`, `Kr P99 +0.11%`, `DAF 1.0292→1.0290`**, `2.09s vs 7.67s` |
 
 #### Stage 2 기본 제공 70 kgf 휴머노이드 하체 링크 MBD 프로파일 (`data/profiles/`)
 
@@ -466,8 +466,8 @@ wht-hto/
 │       │   ├── modal_cms.py             # Craig-Bampton CMS 축소 동적 모델
 │       │   ├── transient_newmark.py     # 모드 중첩 / 직접 Newmark-β 시간 적분기
 │       │   ├── esl_extractor.py         # 동적 변형에너지 피크·엔벨로프·멀티모션 시점 추출 및 ESL 조립
-│       │   ├── modal_transient_adjoint.py  # [Phase 5A 계획] Warp/JAX AD 모달 과도 수반법 + 정적 보정 모드
-│       │   ├── direct_transient_adjoint.py # [Phase 5B 계획] Binomial Checkpointing 직접 3D 과도 수반법
+│       │   ├── modal_transient_adjoint.py  # [Phase 5A Done] Warp/JAX/Analytic FP64 모달 과도 수반법 + 18기저 Mode-Accel + Daleckii-Krein
+│       │   ├── direct_transient_adjoint.py # [Phase 5B Done] Revolve Binomial Checkpointing 직접 3D 과도 수반법
 │       │   └── spacetime_pgd_solver.py     # [Phase 5C 계획] 시공간(x,y,z,t) 1D 분리 PGD / INN-TD 솔버
 │       ├── solvers/
 │       │   ├── base_solver.py           # BasePhysicsSolver 공통 인터페이스
@@ -519,8 +519,8 @@ wht-hto/
 │       ├── d02_transient_pulse_esl.py   # 과도 충격·사인파 ESL TO vs Kratos Implicit Dynamic
 │       ├── d03_robot_frame_mbd_proof.py # MuJoCo 6-DoF+관성력 TO 및 정적 피크 vs 동적 ESL 실증
 │       ├── d04_multi_motion_reopt.py    # 다중 동작 통합 구조 & 모션 변경 초고속 재최적화 벤치마크
-│       └── d05_beyond_esl_modal_adjoint.py # [Phase 5A 계획] Outer ESL vs 모달 과도 수반법 1:1 실증
-└── tests/                               # 전체 18개 테스트 모듈 (108 passed: CPU + Kratos 10.4.4)
+│       └── d05_beyond_esl_modal_adjoint.py # [Phase 5A Done] Outer ESL vs Modal Adjoint 공정 Ablation (Kratos 10.4.4)
+└── tests/                               # 전체 20개 테스트 모듈 (132 passed, 1 CUDA skipped: CPU + Kratos 10.4.4)
     ├── conftest.py
     ├── test_advanced_theory.py
     ├── test_app_and_7models.py
@@ -533,8 +533,9 @@ wht-hto/
     ├── test_kratos_10_4_4_adapter.py    # Kratos 10.4.4 모달·Implicit Dynamic 연동 테스트
     ├── test_library_api.py              # 패키지 메타데이터(3.0.0)·API·설정 검증
     ├── test_manufacturing_filters.py    # 기본 공정 필터·민감도(FD) 검증
+    ├── test_direct_transient_adjoint.py # [Phase 5B Done] Revolve DP·체크포인팅·FD·Modal 교차검증 (12건)
     ├── test_mbd_inertia_spcd.py         # 로컬↔글로벌 변환, D'Alembert 관성력, SPCD 반력 검증
-    ├── test_modal_transient_adjoint.py  # [Phase 5A 계획] 모달 과도 수반 민감도 FD & 정적 보정 검증
+    ├── test_modal_transient_adjoint.py  # [Phase 5A Done] 3백엔드 패리티·Daleckii-Krein·API 통합 (12+1 CUDA)
     ├── test_nlopt_multiconstraint.py    # NLopt LD_CCSAQ/LD_MMA 다중 제약 4종 FD 검증
     ├── test_outer_esl_and_inertia_sens.py # Outer ESL 재추출 및 관성 민감도 FD 검증
     ├── test_pgd_and_verification.py     # 솔버 네이밍/별칭, 3축 C-HiDeNN, INN ON/OFF, kratos_only, 과도감사
@@ -617,11 +618,11 @@ wht-hto/
 | **F-11** | 정적 단일 하중 vs 동적 ESL 실증 & 솔리드 블럭 리포트 | Phase 4 | `Done` | `verification/static_vs_dynamic.py`, `visualization/` | `18×6×6` 축당 최소 6복셀 상향 + `26-conn` H8 연결성 정리로 `D03` 70 kgf 5종(정적+동적) **10/10 전원 `Conn=OK`**, Kratos `f1` 괴리 **`0.08~0.46%`**, `shank_walking` `vmP99 +9.57%`·`u +32.75%`·`f1 +19.19%` 달성 |
 | **F-12** | 2-Stage 기술 검증 벤치마크 스위트 (Stage 1 정적 S01\~S08 · Stage 2 동적 D01\~D04) | Phase 2\~4 | `Done` | `examples/stage1_static/`, `examples/stage2_dynamic/` | 전 13종 예제 완료; `S06~S08` 6종 솔버(`fem_3d`, `hidenn_td` OFF/ON, `hidenn_pcg` C0/C1, `kratos_only`) 실측·S07/S08 케이스별 독립 MPa 컬러바·14개 HTML 포털(`broken=0, bom=0`) 완료 |
 | **F-13** | 실전 가드레일 (FP64/FP32 정밀도 계약 · MBD 전처리 · 3D 연결성 게이트) | MVP-1 | `Done` | `backends/`, `mbd/signal_conditioning.py`, `verification/connectivity_gate.py` | `FP64` 기본 계약·MBD 저역통과 필터/리샘플링/합력 검증·26-연결 H8 연결성 게이트 및 부유 섬 정리 완료 |
-| **F-14** | Beyond-ESL 모달 과도 수반법 (`Modal Transient Adjoint` + Mode-Acceleration 정적 보정) | Phase 5A | `Planned` | `dynamics/modal_transient_adjoint.py`, `api.py` | 상세 이론·개발 명세 수립 완료([`BEYOND_ESL_THEORY_AND_DEV_PLAN.md`](BEYOND_ESL_THEORY_AND_DEV_PLAN.md), `M5A-1~M5A-4`: 3종 백엔드 + 절단 고유공간 수반 + 15기저 Mode-Acceleration + `D05`) |
-| **F-15** | 직접 3D 과도 수반법 (`Direct Transient Adjoint` + Binomial Checkpointing) | Phase 5B | `Planned` | `dynamics/direct_transient_adjoint.py` | 상세 이론·개발 명세 수립 완료(`M5B-1`: Revolve 체크포인팅, 소·중규모 비선형/급충격 고정밀 기준선) |
-| **F-16** | 시공간 분리 `Space-Time PGD / INN-TD` 동적 솔버 | Phase 5C | `Planned` | `dynamics/spacetime_pgd_solver.py`, `solvers/rom_inn_surrogate.py` | 상세 이론·개발 명세 수립 완료(`M5C-1`: `Time-Slab PGD` 기반 시간 루프 없는 초저메모리 과도 최적화) |
+| **F-14** | Beyond-ESL 모달 과도 수반법 (`Modal Transient Adjoint` + Mode-Acceleration 정적 보정) | Phase 5A | `Done` | `dynamics/modal_transient_adjoint.py`, `api.py`, `d05_beyond_esl_modal_adjoint.py` | 3백엔드(`analytic`/`jax`/`warp_cpu`) `< 2.2e-14`, 18기저 RBE+관성 `2.84e-16`, Mode-Accel `5.96e-13`, 중복 고유치 Daleckii-Krein(`6.68e-8`)·FD `< 2.2e-6`, `D05` Kratos 검증(C1 `U_mean +1.51%, U_peak +2.03%, P99 +0.47%, f1 +2.54 Hz, DAF 1.060→1.055`; C2 `U_mean +0.04%, P99 +0.11%, f1 +0.82 Hz`), `12 passed, 1 CUDA skipped` |
+| **F-15** | 직접 3D 과도 수반법 (`Direct Transient Adjoint` + Binomial Checkpointing) | Phase 5B | `Done` | `dynamics/direct_transient_adjoint.py` | `revolve_schedule` DP 최적, 체크포인팅(`4/30`) 상대오차 `0.000e+00`, `mem_saved=86.7%`, 6종 전수 FD `<= 4.79e-6`, `Modal(106/108)` 교차검증 `9.5e-9~4.7e-7`, `12 passed` |
+| **F-16** | 시공간 분리 `Space-Time PGD / INN-TD` 동적 솔버 | Phase 5C | `Planned` | `dynamics/spacetime_pgd_solver.py`, `solvers/rom_inn_surrogate.py` | 상세 이론·개발 명세 수립 완료(`M5C-1`: `Time-Slab PGD` 기반 시간 루프 없는 초저메모리 과도 최적화) — **최우선 잔여 핵심 과제** |
 
-> **상태 요약 (`v3.1.1`)**: Phase 0\~4 핵심 기능 **13/13 `Done`** + **Phase 5 Beyond-ESL 동적 수반 확장 3건(`F-14~F-16`) `Planned` (상세 이론·코드 개발 계획서 수립 완료)**. 후속 선택 확장(Optional Phase 3\~4)으로는 ① 비정형 3D 미분가능 `HiDeNNFEMSolver3D` (`hidenn_fem_solver.py` scaffold), ② `CyIPOPT (IPOPT)` 선택 백엔드(`ipopt_optimizer.py`), ③ 진성 Craig-Bampton CMS 축소(`modal_cms.py`)·1D 분리 고유치(`modal_1d_td.py`)·INN-TD 대리모델(`rom_inn_surrogate.py`) 고도화, ④ NVIDIA CUDA GPU 장비 확보 후 `@pytest.mark.cuda` 및 CPU↔CUDA 해 오차 `< 1e-5` 실측이 남아 있습니다.
+> **상태 요약 (`v3.2.0`)**: 핵심 기능 **15/16 `Done`** (`Phase 0~4` `13/13` + `Phase 5A/5B` `F-14·F-15` 완료, **`F-16` Phase 5C `Planned`**). 후속 선택 확장으로는 ① CAD STL 표면 메시 추출(`vtk_stl_exporter.py`) & Kratos 1-step 자동 Polish(`kratos_opt_runner.py`/`api.py`), ② 스캐폴드 5종(`HiDeNNFEMSolver3D`, `CyIPOPT`, 진성 Craig-Bampton CMS, 1D 분리 고유치, POD/INN-TD 대리모델), ③ `S07/S08` 일부 솔버(`hidenn_td`/`pcg C=ON`) 정확도 보강 및 NVIDIA CUDA GPU `@pytest.mark.cuda` 실측, ④ `docs/ADR/` 생성·기존 Ruff 스타일 경고 79건 정리가 남아 있습니다.
 
 ### 8.2 변경 및 개선 이력 로그 (Change & Improvement Log)
 
@@ -660,3 +661,4 @@ wht-hto/
 | `v3.0.1` | 2026-12-21 | 마스터플랜 및 전 문서 전면 동기화 & `108`건 단일 회귀 확인 | ① `MASTER_PLAN_PRD_TDD.md`: 헤더(`v3.0.1`), §2.2 `FR-07` 표준 솔버명(`hidenn_td`/`hidenn_pcg` + 별칭/`kratos_only`), §4.5 Stage 1(`S06~S08` 6종 솔버 실측·분리 컬러바), §5 저장소 구조(18개 테스트 모듈·신규 코어 모듈), §8.1 핵심 `13/13 Done` 및 후속 선택 확장 명시. ② `README.md`: 테스트 수(`108 passed: CPU 99 + Kratos 9`)·`v3.0.0` 확장 API 스니펫·문서 버전 동기화. ③ `AGENTS.md`: 기준 문서 버전(`v3.0.1`)·솔버 표준명 규칙·회귀 기준선(`108`) 반영. ④ `dev_log/handoff_20261221.md` 신설(기존 `handoff_20261220.md` 보존) 및 `conversation_log_20261220.md` Turn 26 기록. | 단일 실행 `uv run pytest`: **`108 passed in 60.03s`** (CPU **99** + Kratos **9**), GitHub `origin/main` (`5f039e0` + 문서 동기화 커밋) 푸시 완료. |
 | `v3.1.0` | 2026-12-21 | Beyond-ESL 차세대 동적 위상최적화 로드맵(`Phase 5A~5C`) 반영 | ① §1.2·§2.2(`FR-14`)·§4.1(`Layer 2` 확장)·§4.2(`5.` 신설): ESL의 이론적 한계($\partial\ddot{\mathbf{u}}/\partial\rho$·감쇠·공진 이동 민감도 누락)를 돌파하는 3대 대안 기법 비교표 및 2-Stage 실무 전략(**1단계 Outer ESL 고속 탐색 → 2단계 Warp/JAX AD 기반 `Modal Transient Adjoint` + Mode-Acceleration 정적 보정 모드**) 반영. ② §4.5(`D05` 신설)·§5(계획 파일 표기)·§6(`Phase 5A/5B/5C` 로드맵)·§7(동적 수반법·체크포인팅·PGD 문헌 추가)·§8.1(`F-14~F-16` `Planned`) 동기화. ③ `AGENTS.md`·`README.md` 마스터플랜 버전 참조(`v3.1.0`) 동기화. ④ 다운로드 수정본(`hidenn_dynto_masterplan_prd_tdd.md`) 대조 정합 및 `docs/master_plan_infographic.png` 아키텍처 인포그래픽 임베딩·Layer 3 표준 솔버명 정합. | 코드 수정 없는 마스터플랜 설계 업데이트(기존 `Phase 0~4` `13/13 Done` 및 `108 passed` 회귀 기준선 무변경 보존). |
 | `v3.1.1` | 2026-12-21 | Beyond-ESL 상세 이론·코드 개발 계획서 신설 및 마스터플랜 반영 | ① [`docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md`](BEYOND_ESL_THEORY_AND_DEV_PLAN.md) (`v1.0.0`) 신규 작성: Stolpe(2014/2018) KKT 비일치 증명, 3대 기법 복잡도 비교, Phase 5A(`Modal Transient Adjoint`) 완전 수학 정식화(Pedersen 2000 + 15기저 Mode-Acceleration + `analytic`/`jax`/`warp` 3종 시간 역전파 + 절단 고유공간 라그랑주 수반 + COM 이동 관성 민감도 합산), Phase 5B(`Revolve` 체크포인팅), Phase 5C(`Time-Slab PGD`), 공개 API 데이터클래스·마일스톤(`M5A-1~M5C-1`)·정량 Exit Gate 및 리스크 방어 체크리스트 명세. ② `MASTER_PLAN_PRD_TDD.md` §4.2·§5·§6·§8.1 상호 참조 반영 및 `AGENTS.md`·`README.md` 버전 동기화(`v3.1.1`). | 코드 수정 없는 문서·설계 명세 수립(기존 `13/13 Done` 및 `108 passed` 회귀 기준선 무변경 보존). |
+| `v3.2.0` | 2026-12-21 | Beyond-ESL Phase 5A(`Modal`) & 5B(`Direct`) 구현·검수·`D05` Kratos 검증·`15 HTML` 포털 완성 | ① 병렬 서브에이전트 구현 + 전수 인스펙션: `modal_transient_adjoint.py`(3종 FP64 백엔드 `analytic`/`jax.lax.scan`/`warp wp.Tape()`, 18기저 RBE+D'Alembert Mode-Acceleration, COM 이동 관성 민감도, 투영 PCG/GMRES 절단 고유공간 수반 + 중복 고유치 Daleckii-Krein 쌍별 극한 수반항), `direct_transient_adjoint.py`(Griewank-Walther `revolve_schedule` 최적 이항 체크포인팅, 단일 `splu(K_eff)` 공용, 일관 이산 역방향 수반). ② `api.py`·`dynamics/__init__.py`·`__init__.py` 통합(`dynamic_method="esl"\|"modal_adjoint"\|"direct_adjoint"`, `two_stage_esl_warmstart`, Stage 1 비율 `0.55` 및 Stage 2 `beta_stage=8.0` 유지, `optimizer="oc"` 자동 `nlopt_ccsaq` 승격, `check_gradients` 확장). ③ `d05_beyond_esl_modal_adjoint.py` 공정 Ablation(공통 S1 ESL-20 → `+18회 nlopt_mma, beta=8.0`) 및 Kratos `10.4.4` Bossak 검증·대시보드 PNG 육안 검수·`benchmark_guides.py` `D05` 추가(총 **15 HTML**, `imgs=35, hrefs=127, broken=0, bom=0`). ④ `F-14`·`F-15` `Done` 전환(**15/16 Done**). | 3백엔드 패리티 `< 2.2e-14`(`warp_cpu` `2.4 ms`), 18기저 오차 `2.84e-16`, Mode-Accel `5.96e-13`, 중복 고유치 FD `6.68e-8`, Revolve 오차 `0.0`/`mem_saved=86.7%`, `Modal(106/108)` vs `Direct` `9.5e-9~4.7e-7`; `D05` 4/4 `Conn=OK`(C1 `U_mean +1.51%, U_peak +2.03%, f1 +2.54 Hz, Kr P99 +0.47%, DAF 1.060→1.055`, C2 `U_mean +0.04%, f1 +0.82 Hz, Kr P99 +0.11%, DAF 1.0292→1.0290`); **`132 passed, 1 CUDA skipped`**, 신규 7파일 `ruff` 0건. |
