@@ -101,6 +101,8 @@ def run_kratos_only_case(
     n_iter: int = 35,
     penal: float = 3.0,
     beta_max: float = 8.0,
+    beta_init: float | None = None,
+    init_rho_3d: np.ndarray | None = None,
     filter_radius_mm: float | None = None,
     solid_threshold: float = 0.45,
 ) -> KratosOnlyOptimizationResult:
@@ -138,6 +140,8 @@ def run_kratos_only_case(
     proc = problem.process_constraint
     reg_dict = problem.regularization.to_dict()
     reg_dict["beta_max"] = float(beta_max)
+    if beta_init is not None:
+        reg_dict["beta_init"] = float(beta_init)
     if filter_radius_mm is not None:
         reg_dict["filter_radius_mm"] = float(filter_radius_mm)
     reg = RegularizationConfig(**reg_dict)
@@ -170,7 +174,11 @@ def run_kratos_only_case(
         edofs[:, 3 * a + 1] = 3 * mesh.conn[:, a] + 1
         edofs[:, 3 * a + 2] = 3 * mesh.conn[:, a] + 2
 
-    rho = np.full((mesh.nx, mesh.ny, mesh.nz), vol_frac, dtype=np.float64)
+    if init_rho_3d is not None:
+        rho_seed = np.asarray(init_rho_3d, dtype=np.float64).reshape(mesh.nx, mesh.ny, mesh.nz)
+        rho = np.clip(rho_seed, 1e-3, 1.0)
+    else:
+        rho = np.full((mesh.nx, mesh.ny, mesh.nz), vol_frac, dtype=np.float64)
     rho[problem.non_design_mask] = 1.0
     rho[problem.void_mask] = 1e-3
 
@@ -382,4 +390,46 @@ def run_kratos_only_case(
         vm_p99_mpa=float(vm_p99),
         connectivity=conn_rep,
         elapsed_s=float(time.perf_counter() - t0),
+    )
+
+
+def run_kratos_polish_step(
+    problem: DesignProblem,
+    init_rho_3d: np.ndarray,
+    *,
+    vol_frac: float,
+    n_polish_iter: int = 3,
+    penal: float = 3.0,
+    beta: float = 8.0,
+    filter_radius_mm: float | None = None,
+    solid_threshold: float = 0.45,
+) -> KratosOnlyOptimizationResult:
+    """Run a warm-started live Kratos 10.4.4 polish pass starting from ``init_rho_3d``.
+
+    Typically invoked automatically when ``SurrogateGapReport.requires_kratos_polish``
+    is ``True`` to eliminate discrepancy between surrogate solves and exact Kratos FEM.
+
+    Args:
+        problem: Configured ``DesignProblem`` with static loadcase(s) and BCs.
+        init_rho_3d: Starting 3D density field `(nx, ny, nz)` from HiDeNN/PGD optimization.
+        vol_frac: Target solid volume fraction over non-void domain.
+        n_polish_iter: Number of Kratos-driven polish iterations (minimum ``1``).
+        penal: SIMP penalization exponent.
+        beta: Fixed Heaviside sharpness used during polish (`beta_init = beta_max = beta`).
+        filter_radius_mm: Optional explicit Helmholtz filter radius override (mm).
+        solid_threshold: Threshold for connectivity and solid stress statistics.
+
+    Returns:
+        ``KratosOnlyOptimizationResult`` after the Kratos polish pass.
+    """
+    return run_kratos_only_case(
+        problem,
+        vol_frac=vol_frac,
+        n_iter=max(1, int(n_polish_iter)),
+        penal=penal,
+        beta_max=float(beta),
+        beta_init=float(beta),
+        init_rho_3d=init_rho_3d,
+        filter_radius_mm=filter_radius_mm,
+        solid_threshold=solid_threshold,
     )

@@ -25,7 +25,7 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 132 passed, 1 CUDA skipped)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 139 passed, 1 CUDA skipped)
 uv run pytest
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행

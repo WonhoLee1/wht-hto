@@ -317,7 +317,7 @@ class ModalTransientAdjointResult:
 | **`M5A-3`** | `api.py` & `__init__.py` 통합: `dynamic_method="esl" \| "modal_adjoint"`, `two_stage_esl_warmstart=True`, `check_gradients()`, `NLopt (LD_CCSAQ / LD_MMA)` 연결 | 기존 **`108 passed`** 전체 회귀 무손상 + 신규 `test_modal_transient_adjoint.py` 통과 + `DesignProblem.check_gradients(dynamic_method="modal_adjoint")` **`< 1e-5`** |
 | **`M5A-4`** | `D05` 벤치마크 (`d05_beyond_esl_modal_adjoint.py`): ① 공진 근접 사인파, ② `leg_jump_landing_70kg.csv` (15 ms, 11 g)에서 `Outer ESL` vs `Modal Transient Adjoint` (Stage 2 Warm-Start) 비교 + Kratos `10.4.4` Implicit Dynamic 검증 + 대시보드 PNG & HTML 포털 연동 | Kratos `10.4.4` Implicit Dynamic 기준 **동적 피크 변형에너지·von Mises P99·최대 변위**에서 `Modal Transient Adjoint`가 `Outer ESL` 대비 정량 개선 입증(미달 시 원인·트레이드오프 투명 보고), `Conn=OK` 달성 |
 | **`M5B-1`** | `direct_transient_adjoint.py`: 3D 유효 강성 1회 분해 + Revolve Binomial Checkpointing + `M5A` 대비 모드 절단 오차 교차검증 | 소·중규모 3D 격자 FD **`< 1e-5`**, `Revolve` vs 전체 저장 수반 상대오차 **`< 1e-12`**, 메모리 절감률 측정 보고 |
-| **`M5C-1`** | `spacetime_pgd_solver.py`: 4D $(x,y,z,t)$ 분리 교대 ALS + `Time-Slab PGD` + `CHiDeNNTDSolver3D`/`MorphedGrid1D` 연계 | 3D FEM 과도 응답 대비 에너지 오차 및 시간 모드 수렴 곡선 보고, 장시간(`>= 10,000` step) 초저메모리 실행 실증 |
+| **`M5C-1`** | `spacetime_pgd_solver.py`: 4D $(x,y,z,t)$ 분리 교대 ALS + `Time-Slab PGD` + `CHiDeNNTDSolver3D`/`MorphedGrid1D` 연계 | **[완료 · 실측]** 6×2×2 단일 슬랩 `M=1` `20.75%`→`M=10` **`1.290e-04`** (팁 변위 `8.705e-03`, `0.567 s`), 4-슬랩 급충격 **`1.153e-04`** (팁 변위 `1.475e-03`, 경계 점프 `0.0`, `0.645 s`), `12×4×4` `10,001` 스텝 **`3.68 MB vs 74.4 MB` (`20.2×` 압축, `1.230 s`)**, `test_spacetime_pgd.py` `5 passed` |
 
 ### 6.3 연산량 및 메모리 예산 추정 (`Phase 5A`, CPU 단일 노드 기준 추정치)
 

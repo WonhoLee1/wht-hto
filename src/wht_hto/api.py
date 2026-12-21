@@ -27,6 +27,7 @@ from wht_hto.kratos_adapter.implicit_dynamic import (
     build_kratos_implicit_dynamic_params,
     run_kratos_implicit_dynamic_verification,
 )
+from wht_hto.kratos_adapter.kratos_opt_runner import run_kratos_polish_step
 from wht_hto.kratos_adapter.mdpa_bridge import (
     export_structured_hex_to_mdpa,
     is_kratos_available,
@@ -79,7 +80,7 @@ from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
 from wht_hto.verification.connectivity_gate import ConnectivityReport, check_and_clean_connectivity
 from wht_hto.verification.surrogate_gap_check import SurrogateGapReport, evaluate_surrogate_gap
 from wht_hto.visualization.solid_voxel_plot import render_voxel_blocks_3d
-from wht_hto.visualization.vtk_stl_exporter import export_structured_vtk
+from wht_hto.visualization.vtk_stl_exporter import export_structured_stl, export_structured_vtk
 
 
 def _spcd_nodal_displacements(
@@ -257,6 +258,28 @@ class OptimizationResult:
                 "density": self.cleaned_rho_3d,
                 "raw_density": self.rho_3d,
             },
+        )
+
+    def export_stl(
+        self,
+        stl_path: str | Path,
+        *,
+        threshold: float = 0.45,
+        smooth_iters: int = 2,
+        binary: bool = True,
+        use_cleaned_rho: bool = True,
+    ) -> Path:
+        """Export the optimized 3D topology as a watertight CAD STL mesh."""
+        rho_field = self.cleaned_rho_3d if use_cleaned_rho else self.rho_3d
+        return export_structured_stl(
+            stl_path,
+            self.mesh.xs,
+            self.mesh.ys,
+            self.mesh.zs,
+            rho_field,
+            threshold=threshold,
+            smooth_iters=smooth_iters,
+            binary=binary,
         )
 
     def export_report_json(self, json_path: str | Path) -> Path:
@@ -2188,3 +2211,72 @@ class DesignProblem:
                 "f1_hz": res.f1_hz,
             })
         return list(reversed(frontier))
+
+    def polish_with_kratos(
+        self,
+        result: OptimizationResult,
+        *,
+        n_polish_iter: int = 3,
+        gap_report: SurrogateGapReport | None = None,
+        force: bool = False,
+        solid_threshold: float = 0.45,
+    ) -> OptimizationResult:
+        """Run an automatic warm-started Kratos 10.4.4 polish pass when discrepancy exceeds threshold.
+
+        Args:
+            result: Previously solved ``OptimizationResult`` to inspect/polish.
+            n_polish_iter: Number of Kratos-driven SIMP polish iterations.
+            gap_report: Optional ``SurrogateGapReport``; if provided and
+                ``requires_kratos_polish`` is ``False`` (with ``force=False``), polish is skipped.
+            force: Force Kratos polish even if ``gap_report.requires_kratos_polish`` is ``False``.
+            solid_threshold: Solid threshold passed to connectivity and stress stats.
+
+        Returns:
+            Updated ``OptimizationResult`` with ``metadata["kratos_polish"]`` recorded
+            (preserving ``len(audit_checks) == 5``).
+        """
+        meta = dict(result.metadata)
+        if gap_report is not None and (not gap_report.requires_kratos_polish) and (not force):
+            meta["kratos_polish"] = {
+                "triggered": False,
+                "reason": "within_gap_threshold",
+                "disp_gap_pct": float(gap_report.disp_gap_pct),
+                "freq_gap_pct": float(gap_report.freq_gap_pct),
+            }
+            return replace(result, metadata=meta)
+
+        target_vf = float(meta.get("vol_frac", result.actual_vol_frac))
+        penal = float(meta.get("penal", 3.0))
+        beta = float(self.regularization.beta_max)
+        pre_c = float(result.compliance_history[-1])
+        kres = run_kratos_polish_step(
+            self,
+            result.rho_3d,
+            vol_frac=target_vf,
+            n_polish_iter=n_polish_iter,
+            penal=penal,
+            beta=beta,
+            solid_threshold=solid_threshold,
+        )
+        mesh = self.mesh
+        mass_g = float(np.sum(kres.cleaned_rho_3d[~self.void_mask]) * mesh.elem_vol * (mesh.rho_mat * 1e6))
+        meta["kratos_polish"] = {
+            "triggered": True,
+            "n_polish_iter": int(max(1, int(n_polish_iter))),
+            "pre_compliance_Nmm": pre_c,
+            "post_compliance_Nmm": float(kres.final_compliance_Nmm),
+            "kratos_vm_p99_mpa": float(kres.vm_p99_mpa),
+            "kratos_vm_max_mpa": float(kres.vm_max_mpa),
+            "elapsed_s": float(kres.elapsed_s),
+        }
+        return replace(
+            result,
+            rho_3d=kres.rho_3d,
+            cleaned_rho_3d=kres.cleaned_rho_3d,
+            compliance_history=list(result.compliance_history) + list(kres.compliance_history),
+            max_disp_mm=float(kres.max_disp_mm),
+            mass_g=mass_g,
+            actual_vol_frac=float(kres.actual_vol_frac),
+            connectivity=kres.connectivity,
+            metadata=meta,
+        )

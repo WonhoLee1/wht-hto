@@ -669,3 +669,35 @@
   - Case 2 (`leg_jump_landing_70kg.csv`, 15 ms·11g 급충격): `Outer ESL` (`t=2.09s, U_mean=2.52, U_peak=31.21, Kr f1=266.77 Hz, Kr u=0.0773 mm, Kr P99=2.838 MPa, DAF=1.0292, Conn=OK`) vs `Modal Adjoint` (`t=7.67s, U_mean=2.52 [+0.04%], U_peak=31.21 [0.00%], Kr f1=267.59 Hz, Kr u=0.0772 mm [+0.13%], Kr P99=2.835 MPa [+0.11%], DAF=1.0290, Conn=OK`).
   - 1차 무제약 실행에서 발견된 `Dynamic Isolation`(공진 회피 제약 없이 강성을 끊어 `f1→64 Hz`로 떨어뜨리는 현상)은 `D05` HTML 주의사항으로 정직하게 기록.
 - **HTML 포털·문서**: `examples/benchmark_guides.py` `D05` 추가(총 **15 HTML**, `imgs=35, hrefs=127, broken=0, bom=0`), `docs/MASTER_PLAN_PRD_TDD.md` `v3.2.0` (`15/16 Done`, `F-16 Planned`), `AGENTS.md`, `README.md` 갱신.
+
+
+## Turn 34 (2026-12-21) — Phase 5C(`F-16` `Space-Time PGD`), 수밀 CAD STL 내보내기, Kratos 1-Step 자동 Polish 폐루프 구현·검증 (`v3.3.0`)
+
+### 사용자 요청
+- "네 진행합니다." (이전 턴 잔여 1순위 `F-16` + 2순위 `STL`·Kratos 1-step Polish 착수 승인)
+
+### 수행 내용
+- **1순위 `F-16` Phase 5C (`src/wht_hto/dynamics/spacetime_pgd_solver.py`)**:
+  - `SeparatedMassOperator3D`, `build_separated_mass_operator()`(비음수 `rho_max` 정규화 CP-HALS로 `tonne/mm^3` `~1e-9` 스케일 문제 해결), `mass_bilinear_3x3()`, `decompose_spacetime_load()`, `decompose_dense_spacetime_load()`, `SpaceTimePGDConfig`, `SpaceTimeSlabResult`, `SpaceTimePGDSolution`, `solve_spacetime_pgd_slab()`, `solve_spacetime_pgd_3d()`.
+  - 3D 전역 `K`/`M` 조립 없이 `CHiDeNNTDSolver3D`(`use_chidenn=False/True`)·`MorphedGrid1D` 연계, SPD `K + sigma_m M` 1D ALS + 1-DOF 시간 모드 갱신 + 결합 Newmark-$\beta$ + `Time-Slab PGD` 무손실 초기조건 전달.
+  - 실측: `6×2×2` 단일 슬랩 `M=1` `20.75%`→`M=10` **`1.290e-04`** (팁 변위 `8.705e-03`, `0.567 s`), 4-슬랩 급충격 **`1.153e-04`** (팁 변위 `1.475e-03`, 경계 점프 `0.0`, `0.645 s`), `12×4×4` `10,001` 스텝 **`3,773.4 KB (3.68 MB) vs 74.4 MB` (`20.2×` 압축, `1.230 s`)**.
+- **2순위 A 수밀 CAD STL 내보내기 (`src/wht_hto/visualization/vtk_stl_exporter.py`, `api.py`)**:
+  - `extract_voxel_surface_mesh()`(6방향 외향 와인딩 + 희소 인접행렬 기반 Taubin 1995 체적보존 평활화), `export_structured_stl()`(IEEE Binary / UTF-8 ASCII), `OptimizationResult.export_stl()`.
+  - 실측: `smooth_iters=0` 부호체적 상대오차 **`0.000e+00`**(100% 수밀·외향 법선), Taubin `smooth_iters=2` **`3.745e-03` (`0.375%`)**.
+- **2순위 B Kratos 1-Step 자동 Polish 폐루프 (`src/wht_hto/kratos_adapter/kratos_opt_runner.py`, `api.py`)**:
+  - `run_kratos_only_case(..., init_rho_3d, beta_init)` 하위호환 확장, `run_kratos_polish_step()`, `DesignProblem.polish_with_kratos()`(`SurrogateGapReport.requires_kratos_polish` 자동 분기, `len(audit_checks)==5` 보존).
+- **검증 및 문서 갱신**:
+  - 신규 테스트 `tests/test_spacetime_pgd.py`(5건) + `tests/test_stl_and_kratos_polish.py`(2건) 작성 및 수정(초기 테스트 버그: `rho_mass`→`rho_mat`, `mesh.assemble_K(np.ones(...), penal=1.0)`, `n_iter=20` 수렴 시작점).
+  - 단일 실행 `uv run pytest -v`: **`139 passed, 1 skipped in 74.58s`** (22개 테스트 모듈, 실패 0건).
+  - `uv run ruff check` 신규/수정 파일 및 `api.py` (`E4,E7,E9,F`): **`All checks passed!`**.
+  - 문서 갱신: `docs/MASTER_PLAN_PRD_TDD.md` **`v3.3.0`** (**16/16 `Done`**), `docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` (`M5C-1` 실측 반영), `AGENTS.md`, `README.md`.
+  - Git commit/push 미수행(사용자 확인 대기).
+
+
+## Turn 35 (2026-12-22) — `v3.3.0` 변경사항 `git commit` 및 `git push` 완료
+
+### 사용자 요청
+- "네" (`v3.3.0` 커밋·푸시 승인)
+
+### 수행 내용
+- 13개 변경·신규 파일(`F-16` Phase 5C `Space-Time PGD`, 수밀 CAD STL 내보내기, Kratos 1-Step 자동 Polish 폐루프, 테스트 2모듈, 마스터플랜 `v3.3.0`·문서 5종) 스테이징 후 `main` 브랜치 커밋 및 `origin/main` 푸시 실행.

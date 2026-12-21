@@ -23,6 +23,17 @@ from wht_hto.dynamics.modal_transient_adjoint import (
     evaluate_modal_transient_objective_and_grad,
     newmark_modal_adjoint_backward,
 )
+from wht_hto.dynamics.spacetime_pgd_solver import (
+    SeparatedMassOperator3D,
+    SpaceTimePGDConfig,
+    SpaceTimePGDSolution,
+    SpaceTimeSlabResult,
+    build_separated_mass_operator,
+    decompose_dense_spacetime_load,
+    decompose_spacetime_load,
+    solve_spacetime_pgd_3d,
+    solve_spacetime_pgd_slab,
+)
 from wht_hto.dynamics.transient_newmark import compute_modal_frf
 from wht_hto.examples_catalog import MODEL_CATALOG, build_problem_from_preset, list_models
 from wht_hto.geometry import (
@@ -39,6 +50,7 @@ from wht_hto.kratos_adapter.kratos_opt_runner import (
     KratosOnlyOptimizationResult,
     compute_topology_iou,
     run_kratos_only_case,
+    run_kratos_polish_step,
 )
 from wht_hto.kratos_adapter.mdpa_bridge import is_kratos_available
 from wht_hto.loadcases import (
@@ -110,6 +122,10 @@ from wht_hto.visualization.benchmark_report_html import (
     FigureCard,
     QaItem,
 )
+from wht_hto.visualization.vtk_stl_exporter import (
+    export_structured_stl,
+    extract_voxel_surface_mesh,
+)
 
 __version__ = "3.0.0"
 
@@ -151,8 +167,12 @@ __all__ = [
     "PerformanceComparison",
     "QaItem",
     "RegularizationConfig",
+    "SeparatedMassOperator3D",
     "SeparatedOperator3D",
     "SolverConfig",
+    "SpaceTimePGDConfig",
+    "SpaceTimePGDSolution",
+    "SpaceTimeSlabResult",
     "StaticVsDynamicProof",
     "TopologyPanelSpec",
     "UnstructuredMesh3D",
@@ -166,6 +186,7 @@ __all__ = [
     "build_morphed_separated_operator",
     "build_problem_from_preset",
     "build_rigid_body_modes_3d",
+    "build_separated_mass_operator",
     "compute_dalembert_sensitivity_u_dot_df",
     "compute_element_von_mises_3d",
     "compute_grayness_mnd",
@@ -174,15 +195,19 @@ __all__ = [
     "compute_modal_frf",
     "compute_topology_iou",
     "configure_matplotlib_korean",
+    "decompose_dense_spacetime_load",
     "decompose_load_vector_3d",
+    "decompose_spacetime_load",
     "elastic_bilinear_3x3",
     "evaluate_direct_transient_objective_and_grad",
     "evaluate_eigenfreq_constraint",
     "evaluate_modal_transient_objective_and_grad",
     "evaluate_pnorm_stress_constraint",
     "evaluate_separated_strain_energy",
+    "export_structured_stl",
     "export_unstructured_to_mdpa",
     "extract_motion_feature_vector",
+    "extract_voxel_surface_mesh",
     "generate_default_70kg_profiles",
     "heaviside_project_with_deriv",
     "is_kratos_available",
@@ -194,12 +219,15 @@ __all__ = [
     "robust_three_field_projections",
     "run_full_transient_audit",
     "run_kratos_only_case",
+    "run_kratos_polish_step",
     "run_static_vs_dynamic_kratos_proof",
     "solve_hybrid_pgd_pcg",
     "solve_inertia_relief_static",
     "solve_morphed_pgd_displacement",
     "solve_pgd_separated_3d",
     "solve_pure_pgd_als",
+    "solve_spacetime_pgd_3d",
+    "solve_spacetime_pgd_slab",
     "voxelize_sdf_fn",
     "voxelize_surface_triangles",
     "voxelize_unstructured_mesh",

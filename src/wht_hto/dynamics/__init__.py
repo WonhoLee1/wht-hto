@@ -19,6 +19,17 @@ from wht_hto.dynamics.modal_transient_adjoint import (
     newmark_modal_adjoint_warp,
     solve_eigenvector_adjoint_modes,
 )
+from wht_hto.dynamics.spacetime_pgd_solver import (
+    SeparatedMassOperator3D,
+    SpaceTimePGDConfig,
+    SpaceTimePGDSolution,
+    SpaceTimeSlabResult,
+    build_separated_mass_operator,
+    decompose_dense_spacetime_load,
+    decompose_spacetime_load,
+    solve_spacetime_pgd_3d,
+    solve_spacetime_pgd_slab,
+)
 from wht_hto.dynamics.transient_newmark import compute_modal_frf, newmark_modal_integrate
 
 __all__ = [
@@ -27,8 +38,15 @@ __all__ = [
     "ModalESLExtraction",
     "ModalTransientAdjointConfig",
     "ModalTransientAdjointResult",
+    "SeparatedMassOperator3D",
+    "SpaceTimePGDConfig",
+    "SpaceTimePGDSolution",
+    "SpaceTimeSlabResult",
+    "build_separated_mass_operator",
     "compute_modal_frf",
     "compute_structural_eigenmodes",
+    "decompose_dense_spacetime_load",
+    "decompose_spacetime_load",
     "evaluate_direct_transient_objective_and_grad",
     "evaluate_modal_transient_objective_and_grad",
     "extract_design_dependent_esl",
@@ -39,4 +57,6 @@ __all__ = [
     "revolve_schedule",
     "select_esl_peak_timesteps",
     "solve_eigenvector_adjoint_modes",
+    "solve_spacetime_pgd_3d",
+    "solve_spacetime_pgd_slab",
 ]
