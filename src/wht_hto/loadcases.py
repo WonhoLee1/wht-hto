@@ -73,12 +73,46 @@ class DynamicMBDLoadCase:
     max_esl_cases: int = 5
     damping_zeta: float = 0.03
     include_inertia: bool = True
+    axis_scales: tuple[float, float, float, float, float, float] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
 
     def __post_init__(self) -> None:
         if self.weight <= 0.0:
             raise ValueError(f"LoadCase weight must be positive, got {self.weight}.")
         if self.max_esl_cases < 1:
             raise ValueError(f"max_esl_cases must be >= 1, got {self.max_esl_cases}.")
+        if len(self.axis_scales) != 6:
+            raise ValueError(f"axis_scales must have 6 elements (Fx, Fy, Fz, Mx, My, Mz), got {len(self.axis_scales)}.")
+        if not np.all(np.isfinite(np.asarray(self.axis_scales, dtype=np.float64))):
+            raise ValueError("axis_scales entries must all be finite numbers.")
+
+    @property
+    def scaled_force_B(self) -> np.ndarray:
+        """Return body-frame forces (N) multiplied by axis_scales[:3] and load_scale."""
+        s = np.asarray(self.axis_scales[:3], dtype=np.float64) * float(self.load_scale)
+        return np.asarray(self.timeseries.force_B, dtype=np.float64) * s[None, :]
+
+    @property
+    def scaled_moment_B(self) -> np.ndarray:
+        """Return body-frame moments (N*mm) multiplied by axis_scales[3:6] and load_scale."""
+        s = np.asarray(self.axis_scales[3:6], dtype=np.float64) * float(self.load_scale)
+        return np.asarray(self.timeseries.moment_B, dtype=np.float64) * s[None, :]
+
+    def axis_scaled_timeseries(self) -> MBDTimeSeries:
+        """Return an MBDTimeSeries with only per-axis scale factors applied (without load_scale)."""
+        if all(float(v) == 1.0 for v in self.axis_scales):
+            return self.timeseries
+        sf = np.asarray(self.axis_scales[:3], dtype=np.float64)
+        sm = np.asarray(self.axis_scales[3:6], dtype=np.float64)
+        return MBDTimeSeries(
+            t=self.timeseries.t,
+            force_B=np.asarray(self.timeseries.force_B, dtype=np.float64) * sf[None, :],
+            moment_B=np.asarray(self.timeseries.moment_B, dtype=np.float64) * sm[None, :],
+            a_G_B=self.timeseries.a_G_B,
+            omega_B=self.timeseries.omega_B,
+            alpha_B=self.timeseries.alpha_B,
+            gravity_B=self.timeseries.gravity_B,
+            frame=self.timeseries.frame,
+        )
 
     @classmethod
     def from_csv(
@@ -93,6 +127,7 @@ class DynamicMBDLoadCase:
         max_esl_cases: int = 5,
         damping_zeta: float = 0.03,
         include_inertia: bool = True,
+        axis_scales: tuple[float, float, float, float, float, float] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0),
     ) -> DynamicMBDLoadCase:
         p = Path(path)
         ts = load_mbd_csv(p, frame=frame, R_wb=R_wb, input_units=input_units)
@@ -104,6 +139,7 @@ class DynamicMBDLoadCase:
             max_esl_cases=max_esl_cases,
             damping_zeta=damping_zeta,
             include_inertia=include_inertia,
+            axis_scales=tuple(float(v) for v in axis_scales),  # type: ignore[arg-type]
         )
 
     @classmethod
@@ -114,6 +150,7 @@ class DynamicMBDLoadCase:
         weight: float = 1.0,
         load_scale: float = 1.0,
         max_esl_cases: int = 5,
+        axis_scales: tuple[float, float, float, float, float, float] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0),
     ) -> DynamicMBDLoadCase:
         if len(rows) < 2:
             raise ValueError("Dynamic table must contain at least 2 timesteps.")
@@ -125,7 +162,15 @@ class DynamicMBDLoadCase:
         zeros = np.zeros_like(F)
         g = np.zeros_like(F); g[:, 2] = -9810.0
         ts = MBDTimeSeries(t=t, force_B=F, moment_B=M, a_G_B=zeros, omega_B=zeros, alpha_B=zeros, gravity_B=g, frame="body")
-        return cls(name=name, timeseries=ts, weight=weight, load_scale=load_scale, max_esl_cases=max_esl_cases, include_inertia=False)
+        return cls(
+            name=name,
+            timeseries=ts,
+            weight=weight,
+            load_scale=load_scale,
+            max_esl_cases=max_esl_cases,
+            include_inertia=False,
+            axis_scales=tuple(float(v) for v in axis_scales),  # type: ignore[arg-type]
+        )
 
 
 AnyLoadCase = ForceLoadCase | EnforcedMotionLoadCase | DynamicMBDLoadCase

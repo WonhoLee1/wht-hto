@@ -1,13 +1,15 @@
-"""7 representative 3D static/dynamic TO model presets built on top of the core `DesignProblem` library API."""
+"""8 representative 3D static/dynamic TO model presets built on top of the core `DesignProblem` library API."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import time
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 
 from wht_hto.api import DesignProblem
+from wht_hto.config import MaterialConfig
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
 from wht_hto.loadcases import DynamicMBDLoadCase, EnforcedMotionLoadCase, ForceLoadCase
 from wht_hto.mbd.base_adapter import MBDTimeSeries
@@ -31,57 +33,67 @@ class ModelPreset:
     default_vol_frac: float = 0.35
     default_symmetry: str = "none"
     l_bracket_cutout: bool = False
+    robot_hub_link: bool = False
+    r_sleeve_mm: float | None = None
 
 
 MODEL_CATALOG: dict[str, ModelPreset] = {
     "M01": ModelPreset(
         id="M01", name="3D Cantilever Beam", category="static",
         description="표준 3D 외팔보 (좌단 고정, 우단 6-DoF 하중 또는 강제변위)",
-        nx=14, ny=4, nz=5, Lx=400.0, Ly=80.0, Lz=100.0,
+        nx=28, ny=8, nz=10, Lx=400.0, Ly=80.0, Lz=100.0,
         default_force_N=(0.0, 0.0, -1000.0), default_moment_Nmm=(0.0, 0.0, 0.0),
         default_vol_frac=0.35, default_symmetry="1-pln-y",
     ),
     "M02": ModelPreset(
         id="M02", name="3D MBB Beam (Symmetry)", category="static",
         description="대칭 경계조건 + MINDIM 필터 검증용 3D 지지보",
-        nx=16, ny=4, nz=5, Lx=480.0, Ly=80.0, Lz=100.0,
+        nx=32, ny=8, nz=10, Lx=480.0, Ly=80.0, Lz=100.0,
         default_force_N=(0.0, 0.0, -1200.0), default_moment_Nmm=(0.0, 20000.0, 0.0),
         default_vol_frac=0.35, default_symmetry="1-pln-y",
     ),
     "M03": ModelPreset(
         id="M03", name="3D L-Bracket (Re-entrant Corner)", category="static",
         description="내각 응력 집중 완화 검증용 3D L-브래킷 (상단 우측 비설계 공극)",
-        nx=10, ny=3, nz=10, Lx=200.0, Ly=60.0, Lz=200.0,
+        nx=20, ny=6, nz=20, Lx=200.0, Ly=60.0, Lz=200.0,
         default_force_N=(0.0, 0.0, -800.0), default_moment_Nmm=(0.0, 0.0, 0.0),
         default_vol_frac=0.38, default_symmetry="1-pln-y", l_bracket_cutout=True,
     ),
     "M04": ModelPreset(
         id="M04", name="3D Multi-Load Box (Bending + Torsion)", category="static",
         description="굽힘 + 비틀림 + 축력 6-DoF 멀티 로드 케이스 RBE 박스",
-        nx=14, ny=5, nz=5, Lx=420.0, Ly=100.0, Lz=100.0,
+        nx=28, ny=10, nz=10, Lx=420.0, Ly=100.0, Lz=100.0,
         default_force_N=(-500.0, 300.0, -900.0), default_moment_Nmm=(80000.0, 40000.0, 0.0),
         default_vol_frac=0.35, default_symmetry="none",
     ),
     "M05": ModelPreset(
         id="M05", name="70 kgf Robot Shank (Walking / Running)", category="dynamic",
         description="70 kgf 휴머노이드 종아리 링크 — 보행/달리기 6-DoF + 관성하중 + ESL",
-        nx=14, ny=4, nz=4, Lx=400.0, Ly=80.0, Lz=80.0,
+        nx=28, ny=8, nz=8, Lx=400.0, Ly=80.0, Lz=80.0,
         default_force_N=(-1682.0, 96.0, -220.0), default_moment_Nmm=(31500.0, 191800.0, 29400.0),
         default_profile="shank_running_70kg.csv", default_vol_frac=0.35, default_symmetry="1-pln-y",
     ),
     "M06": ModelPreset(
         id="M06", name="70 kgf Robot Thigh (Running)", category="dynamic",
         description="70 kgf 휴머노이드 허벅지 링크 — 달리기 무릎/고관절 모멘트 + 원심 관성",
-        nx=14, ny=4, nz=5, Lx=420.0, Ly=85.0, Lz=95.0,
+        nx=28, ny=8, nz=10, Lx=420.0, Ly=85.0, Lz=95.0,
         default_force_N=(-1614.0, 124.0, -260.0), default_moment_Nmm=(38500.0, 176400.0, 45500.0),
         default_profile="thigh_running_70kg.csv", default_vol_frac=0.35, default_symmetry="1-pln-y",
     ),
     "M07": ModelPreset(
         id="M07", name="70 kgf Robot Ankle / Jump Landing", category="dynamic",
         description="70 kgf 발목·점프 착지 프레임 — 3.2 BW 급충격(15 ms) 정적 vs 동적 ESL 비교",
-        nx=12, ny=5, nz=5, Lx=320.0, Ly=90.0, Lz=90.0,
+        nx=24, ny=10, nz=10, Lx=320.0, Ly=90.0, Lz=90.0,
         default_force_N=(-2294.0, 137.0, -330.0), default_moment_Nmm=(38500.0, 223700.0, 42000.0),
         default_profile="leg_jump_landing_70kg.csv", default_vol_frac=0.38, default_symmetry="1-pln-y",
+    ),
+    "M08": ModelPreset(
+        id="M08", name="Dual-Cylinder Hub Robot Link (70 kgf)", category="dynamic",
+        description="양단 원통 액추에이터 허브(관통 보어·베어링 슬리브) + 중앙 빔 실전 로봇 링크 (70 kgf 점프 착지)",
+        nx=48, ny=12, nz=24, Lx=384.0, Ly=80.0, Lz=120.0,
+        default_force_N=(-2294.0, 137.0, -330.0), default_moment_Nmm=(38500.0, 223700.0, 42000.0),
+        default_profile="leg_jump_landing_70kg.csv", default_vol_frac=0.40, default_symmetry="1-pln-y",
+        robot_hub_link=True, r_sleeve_mm=44.0,
     ),
 }
 
@@ -90,29 +102,137 @@ def list_models() -> list[dict[str, Any]]:
     return [asdict(m) for m in MODEL_CATALOG.values()]
 
 
+def preview_model_geometry(
+    model_id: str,
+    *,
+    nx: int | None = None,
+    ny: int | None = None,
+    nz: int | None = None,
+    optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
+    solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
+    use_chidenn: bool = False,
+    dynamic_method: Literal["esl", "modal_adjoint"] = "esl",
+    fast_iter: bool = False,
+) -> dict[str, Any]:
+    """Return initial active voxel geometry (design vs non-design) for instant 3D preview."""
+    preset, prob = build_problem_from_preset(model_id, nx=nx, ny=ny, nz=nz)
+    mesh = prob.mesh
+    void_flat = prob.void_mask.ravel()
+    nd_flat = prob.non_design_mask.ravel()
+    centers = mesh.elem_centers
+    load_elem_flat = mesh.elements_touching_nodes(prob.load_nodes)
+    bc_elem_flat = mesh.elements_touching_nodes(prob.fixed_nodes)
+    voxels: list[dict[str, Any]] = []
+    for e in range(mesh.n_elems):
+        if void_flat[e]:
+            continue
+        is_nd = bool(nd_flat[e])
+        is_load = bool(load_elem_flat[e])
+        is_bc = bool(bc_elem_flat[e])
+        region = "load" if is_load else ("bc" if is_bc else ("non_design" if is_nd else "design"))
+        ii, rem = divmod(e, mesh.ny * mesh.nz)
+        jj, kk = divmod(rem, mesh.nz)
+        voxels.append({
+            "elem_idx": int(e),
+            "i": int(ii),
+            "j": int(jj),
+            "k": int(kk),
+            "x": round(float(centers[e, 0]), 2),
+            "y": round(float(centers[e, 1]), 2),
+            "z": round(float(centers[e, 2]), 2),
+            "rho": 1.0,
+            "val": 0.85 if is_nd else 0.25,
+            "role": "non_design" if is_nd else "design",
+            "region": region,
+            "is_load": is_load,
+            "is_bc": is_bc,
+        })
+    full_mass_g = len(voxels) * mesh.elem_vol * mesh.rho_mat * 1e6
+    return {
+        "preview": True,
+        "model": asdict(preset),
+        "bbox": [mesh.Lx, mesh.Ly, mesh.Lz],
+        "voxel_size": [mesh.dx, mesh.dy, mesh.dz],
+        "voxels": voxels,
+        "load_arrows": [
+            {
+                "origin": list(prob.arrow_origin),
+                "force": list(preset.default_force_N),
+                "moment": list(preset.default_moment_Nmm),
+                "label": "Default Load",
+            }
+        ],
+        "rbe_origin": [round(float(v), 2) for v in prob.arrow_origin],
+        "load_points": [
+            [round(float(mesh.coords[n, 0]), 2), round(float(mesh.coords[n, 1]), 2), round(float(mesh.coords[n, 2]), 2)]
+            for n in prob.load_nodes
+        ],
+        "fixed_points": [
+            [round(float(mesh.coords[n, 0]), 2), round(float(mesh.coords[n, 1]), 2), round(float(mesh.coords[n, 2]), 2)]
+            for n in prob.fixed_nodes
+        ],
+        "metrics": {
+            "solid_voxels": len(voxels),
+            "mass_g": round(float(full_mass_g), 1),
+            "f1_hz": None,
+            "max_disp_mm": None,
+        },
+    }
+
+
 def build_problem_from_preset(
     model_id: str,
     E_mpa: float = 70000.0,
     nu: float = 0.33,
     density_kg_m3: float = 2700.0,
+    *,
+    nx: int | None = None,
+    ny: int | None = None,
+    nz: int | None = None,
 ) -> tuple[ModelPreset, DesignProblem]:
     """Instantiate a ready-to-configure `DesignProblem` from one of the 7 representative presets."""
     if model_id not in MODEL_CATALOG:
         raise ValueError(f"Unknown model_id {model_id!r}; choose from {list(MODEL_CATALOG)}.")
     preset = MODEL_CATALOG[model_id]
+    nx_eff = preset.nx if nx is None else int(nx)
+    ny_eff = preset.ny if ny is None else int(ny)
+    nz_eff = preset.nz if nz is None else int(nz)
+    if nx_eff < 3 or ny_eff < 2 or nz_eff < 2:
+        raise ValueError(f"Custom voxel counts must satisfy nx>=3, ny>=2, nz>=2; got ({nx_eff}, {ny_eff}, {nz_eff}).")
+    if nx_eff * ny_eff * nz_eff > 20_000:
+        raise ValueError(f"Total voxel count {nx_eff * ny_eff * nz_eff:,} exceeds interactive limit of 20,000.")
+    eff_preset = replace(preset, nx=nx_eff, ny=ny_eff, nz=nz_eff)
+    if eff_preset.robot_hub_link:
+        cell_max = max(eff_preset.Lx / nx_eff, eff_preset.Lz / nz_eff)
+        rs_base = eff_preset.r_sleeve_mm if eff_preset.r_sleeve_mm is not None else 0.35 * eff_preset.Lz
+        rs_safe = min(0.5 * eff_preset.Lz, max(rs_base, 0.22 * eff_preset.Lz + 1.05 * cell_max))
+        prob = DesignProblem.from_robot_hub_link(
+            nx=nx_eff,
+            ny=ny_eff,
+            nz=nz_eff,
+            Lx=eff_preset.Lx,
+            Ly=eff_preset.Ly,
+            Lz=eff_preset.Lz,
+            r_sleeve=rs_safe,
+            material=MaterialConfig(E_mpa=float(E_mpa), nu=float(nu), density_kg_m3=float(density_kg_m3)),
+        )
+        return eff_preset, prob
+
     mesh = StructuredHexMesh3D(
-        nx=preset.nx, ny=preset.ny, nz=preset.nz,
-        Lx=preset.Lx, Ly=preset.Ly, Lz=preset.Lz,
+        nx=nx_eff, ny=ny_eff, nz=nz_eff,
+        Lx=eff_preset.Lx, Ly=eff_preset.Ly, Lz=eff_preset.Lz,
         E0=float(E_mpa), nu=float(nu), rho_mat=float(density_kg_m3) * 1e-12,
     )
     void_mask = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=bool)
     non_design = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=bool)
-    if preset.l_bracket_cutout:
-        void_mask[int(0.45 * mesh.nx) :, :, int(0.45 * mesh.nz) :] = True
-        non_design[: int(0.45 * mesh.nx), :, -1] = True
-        non_design[-1, :, : int(0.45 * mesh.nz)] = True
-        fixed_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 2], mesh.zs[-1]) & (mesh.coords[:, 0] <= 0.45 * mesh.Lx + 1e-6))
-        load_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 0], mesh.Lx) & (mesh.coords[:, 2] <= mesh.zs[int(0.45 * mesh.nz)] + 1e-6))
+    if eff_preset.l_bracket_cutout:
+        cut_x = max(1, min(mesh.nx - 1, int(0.45 * mesh.nx)))
+        cut_z = max(1, min(mesh.nz - 1, int(0.45 * mesh.nz)))
+        void_mask[cut_x:, :, cut_z:] = True
+        non_design[:cut_x, :, -1] = True
+        non_design[-1, :, :cut_z] = True
+        fixed_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 2], mesh.zs[-1]) & (mesh.coords[:, 0] <= mesh.xs[cut_x] + 1e-6))
+        load_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 0], mesh.Lx) & (mesh.coords[:, 2] <= mesh.zs[cut_z] + 1e-6))
         arrow_origin = [mesh.Lx, 0.0, -0.25 * mesh.Lz]
     else:
         non_design[0, :, :] = True
@@ -125,7 +245,7 @@ def build_problem_from_preset(
         mesh=mesh, void_mask=void_mask, non_design_mask=non_design,
         fixed_nodes=fixed_nodes, load_nodes=load_nodes, arrow_origin=arrow_origin,
     )
-    return preset, prob
+    return eff_preset, prob
 
 
 def _resolve_safe_profile_path(pdir: Path, prof_name: str) -> Path:
@@ -149,27 +269,77 @@ def _synthetic_dynamic_case(wave_type: str, base_force: tuple[float, float, floa
 
 def run_interactive_to_job(
     model_id: str = "M05",
-    analysis_type: Literal["static", "dynamic"] = "dynamic",
+    analysis_type: Literal["static", "dynamic"] = "static",
     E_mpa: float = 70000.0,
     nu: float = 0.33,
     density_kg_m3: float = 2700.0,
     vol_frac: float = 0.35,
-    n_iter: int = 8,
+    n_iter: int = 20,
+    outer_esl_iters: int | None = None,
+    inner_esl_iters: int | None = None,
+    esl_tol: float = 0.03,
     force_N: list[float] | None = None,
     moment_Nmm: list[float] | None = None,
     load_scale: float = 1.0,
+    axis_scales: tuple[float, float, float, float, float, float] = (1.0, 1.0, 1.0, 1.0, 1.0, 1.0),
     static_loadcases: list[dict[str, Any]] | None = None,
     dynamic_source: str | None = None,
     custom_table: list[dict[str, float]] | None = None,
     process_constraint: str = "none",
+    process_axis: int | None = None,
+    draw_reverse: bool = False,
+    split_index: int | None = None,
     symmetry: str | None = None,
+    cyclic_order: int = 4,
+    cyclic_axis: int = 0,
+    mindim_voxels: int = 1,
+    maxdim_mm: float | None = None,
+    min_freq_hz: float | None = None,
+    max_stress_mpa: float | None = None,
     aggregation: Literal["weighted_sum", "ks_minmax"] = "weighted_sum",
     profiles_dir: str | Path | None = None,
-) -> dict[str, Any]:
+    nx: int | None = None,
+    ny: int | None = None,
+    nz: int | None = None,
+    optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
+    solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
+    use_chidenn: bool = False,
+    dynamic_method: Literal["esl", "modal_adjoint"] = "esl",
+    fast_iter: bool = False,
+    include_inertia_sensitivity: bool = True,
+    normalize_loadcases: bool = False,
+    mma_obj_scale: float = 10.0,
+    initial_density: float | None = None,
+    warm_start_rho: np.ndarray | None = None,
+    load_element_indices: list[int] | None = None,
+    on_step: Any = None,
+    cancel_event: Any = None,
+    return_result_object: bool = False,
+) -> Any:
     """Thin web/CLI adapter delegating directly to `DesignProblem` + `LoadCaseSet`."""
     if load_scale <= 0.0:
         raise ValueError(f"load_scale must be positive, got {load_scale}.")
-    preset, prob = build_problem_from_preset(model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3)
+    preset, prob = build_problem_from_preset(
+        model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz
+    )
+    if warm_start_rho is not None and np.asarray(warm_start_rho).shape != (prob.mesh.nx, prob.mesh.ny, prob.mesh.nz):
+        raise ValueError(
+            f"warm_start_rho shape {np.asarray(warm_start_rho).shape} does not match model mesh "
+            f"({prob.mesh.nx}, {prob.mesh.ny}, {prob.mesh.nz})."
+        )
+    if load_element_indices is not None:
+        le_idx = np.asarray(load_element_indices, dtype=np.int64).ravel()
+        if le_idx.size == 0:
+            raise ValueError("load_element_indices must contain at least one element index (or null for default face).")
+        if int(le_idx.min()) < 0 or int(le_idx.max()) >= prob.mesh.n_elems:
+            raise ValueError(
+                f"load_element_indices out of range [0, {prob.mesh.n_elems}): min={int(le_idx.min())}, max={int(le_idx.max())}."
+            )
+        le_uniq = np.unique(le_idx)
+        if np.any(prob.void_mask.ravel()[le_uniq]):
+            raise ValueError("load_element_indices must not include void elements.")
+        prob.load_nodes = np.unique(prob.mesh.conn[le_uniq].ravel().astype(np.int64))
+        prob.arrow_origin = [float(v) for v in np.mean(prob.mesh.coords[prob.load_nodes], axis=0)]
     f_def = tuple(force_N) if force_N is not None else preset.default_force_N
     m_def = tuple(moment_Nmm) if moment_Nmm is not None else preset.default_moment_Nmm
 
@@ -196,18 +366,77 @@ def run_interactive_to_job(
                 ))
     else:
         if custom_table and len(custom_table) >= 2:
-            prob.add_loadcase(DynamicMBDLoadCase.from_table(custom_table, name="CustomTable", load_scale=load_scale))
+            prob.add_loadcase(
+                DynamicMBDLoadCase.from_table(
+                    custom_table, name="CustomTable", load_scale=load_scale, axis_scales=axis_scales
+                )
+            )
         elif dynamic_source in ("half_sine", "sine"):
-            prob.add_loadcase(_synthetic_dynamic_case(dynamic_source, f_def, m_def, load_scale))
+            dyn_syn = _synthetic_dynamic_case(dynamic_source, f_def, m_def, load_scale)
+            prob.add_loadcase(replace(dyn_syn, axis_scales=tuple(float(v) for v in axis_scales)))  # type: ignore[arg-type]
         else:
             prof_name = dynamic_source or preset.default_profile or "shank_running_70kg.csv"
             pdir = Path(profiles_dir) if profiles_dir is not None else (Path(__file__).resolve().parents[2] / "data" / "profiles")
             safe_path = _resolve_safe_profile_path(pdir, prof_name)
-            prob.add_loadcase(DynamicMBDLoadCase.from_csv(safe_path, load_scale=load_scale))
+            prob.add_loadcase(
+                DynamicMBDLoadCase.from_csv(safe_path, load_scale=load_scale, axis_scales=axis_scales)
+            )
 
     sym_mode = preset.default_symmetry if symmetry is None else symmetry
-    result = prob.solve(
-        vol_frac=vol_frac, n_iter=n_iter, symmetry=sym_mode,
-        process_constraint=process_constraint, aggregation=aggregation,
+    prob.set_manufacturing(
+        symmetry=sym_mode,
+        process_constraint=process_constraint,
+        mindim_voxels=mindim_voxels,
     )
-    return result.to_web_payload(asdict(preset), analysis_type=analysis_type)
+    t0 = time.perf_counter()
+    result = prob.solve(
+        vol_frac=vol_frac,
+        n_iter=n_iter,
+        outer_esl_iters=outer_esl_iters,
+        inner_esl_iters=inner_esl_iters,
+        esl_tol=esl_tol,
+        symmetry=sym_mode,
+        process_constraint=process_constraint,
+        process_axis=process_axis,
+        draw_reverse=draw_reverse,
+        split_index=split_index,
+        cyclic_order=cyclic_order,
+        cyclic_axis=cyclic_axis,
+        maxdim_mm=maxdim_mm,
+        min_freq_hz=min_freq_hz,
+        max_stress_mpa=max_stress_mpa,
+        adaptive_stress_scale=(max_stress_mpa is not None),
+        aggregation=aggregation,
+        optimizer=optimizer,
+        solver_mode=solver_mode,
+        use_chidenn=use_chidenn,
+        fast_iter=fast_iter,
+        include_inertia_sensitivity=include_inertia_sensitivity,
+        normalize_loadcases=normalize_loadcases,
+        mma_obj_scale=mma_obj_scale,
+        initial_density=initial_density,
+        warm_start_rho=warm_start_rho,
+        on_step=on_step,
+        cancel_event=cancel_event,
+        dynamic_method=dynamic_method,
+        two_stage_esl_warmstart=(dynamic_method == "modal_adjoint" and n_iter >= 6),
+    )
+    elapsed_s = time.perf_counter() - t0
+    payload = result.to_web_payload(asdict(preset), analysis_type=analysis_type)
+    payload["solver_info"] = {
+        "effective_solver": result.metadata.get("effective_solver", solver_mode),
+        "optimizer": result.metadata.get("constraints", {}).get("optimizer", optimizer),
+        "dynamic_method": dynamic_method,
+        "use_chidenn": bool(use_chidenn),
+        "fast_iter": bool(fast_iter),
+        "normalize_loadcases": bool(normalize_loadcases),
+        "mma_obj_scale": float(mma_obj_scale),
+        "initial_density": initial_density,
+        "warm_start": bool(warm_start_rho is not None),
+        "load_element_count": 0 if load_element_indices is None else len(load_element_indices),
+        "load_node_count": int(np.asarray(prob.load_nodes).size),
+        "elapsed_s": round(elapsed_s, 2),
+    }
+    if return_result_object:
+        return payload, result
+    return payload

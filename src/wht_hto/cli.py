@@ -21,7 +21,7 @@ def print_info() -> None:
         f"warp={ctx.warp_available}, jax={ctx.jax_available})"
     )
     print(f"  Kratos 10.4.4   : {'Available' if is_kratos_available() else 'Not installed (optional --extra kratos)'}")
-    print(f"  Preset Models   : {len(list_models())} models (M01..M07)")
+    print(f"  Preset Models   : {len(list_models())} models (M01..M08)")
 
 
 def launch_app(argv: list[str] | None = None) -> None:

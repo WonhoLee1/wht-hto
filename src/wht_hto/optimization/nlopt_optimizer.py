@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
@@ -18,7 +20,7 @@ _SUPPORTED_ALGOS = ("LD_CCSAQ", "LD_MMA")
 
 
 class NLoptMMAOptimizer:
-    """Wrapper for NLopt `LD_CCSAQ` (globally convergent CCSA) and `LD_MMA` in FP64."""
+    """Wrapper for NLopt ``LD_CCSAQ`` (globally convergent CCSA) and ``LD_MMA`` in FP64."""
 
     def __init__(
         self,
@@ -28,6 +30,8 @@ class NLoptMMAOptimizer:
         xtol_rel: float = 1e-4,
         ftol_rel: float = 1e-6,
         constraint_tol: float = 1e-6,
+        initial_step: float | None = None,
+        inner_maxeval: int | None = None,
     ) -> None:
         if n_vars < 1:
             raise ValueError(f"n_vars must be >= 1, got {n_vars}.")
@@ -40,6 +44,8 @@ class NLoptMMAOptimizer:
         self.xtol_rel = xtol_rel
         self.ftol_rel = ftol_rel
         self.constraint_tol = constraint_tol
+        self.initial_step = initial_step
+        self.inner_maxeval = inner_maxeval
         self.last_opt_val: float | None = None
         self.last_result_code: int | None = None
         self.last_eval_count: int = 0
@@ -52,7 +58,7 @@ class NLoptMMAOptimizer:
         obj_and_grad: Callable[[np.ndarray], tuple[float, np.ndarray]],
         ineq_constraints: list[Callable[[np.ndarray], tuple[float, np.ndarray]]],
     ) -> np.ndarray:
-        """Minimize objective subject to inequality constraints `c_j(x) <= 0` in FP64."""
+        """Minimize objective subject to inequality constraints ``c_j(x) <= 0`` in FP64."""
         if not HAS_NLOPT:
             raise RuntimeError("nlopt is not installed. Run `uv sync` to install NLopt on Windows/Linux.")
         x0_f64 = np.asarray(x0, dtype=np.float64)
@@ -68,17 +74,37 @@ class NLoptMMAOptimizer:
         opt.set_maxeval(self.maxeval)
         opt.set_xtol_rel(self.xtol_rel)
         opt.set_ftol_rel(self.ftol_rel)
+        if self.initial_step is not None and self.initial_step > 0.0:
+            step = np.full(self.n_vars, float(self.initial_step), dtype=np.float64)
+            opt.set_initial_step(step)
+        if self.inner_maxeval is not None and self.inner_maxeval >= 1:
+            try:
+                opt.set_param("inner_maxeval", int(self.inner_maxeval))
+            except (AttributeError, ValueError, RuntimeError):
+                self._inner_maxeval_applied = False
 
         eval_count = 0
-        f_vals: dict[bytes, float] = {}
-        c_vals: dict[bytes, list[float]] = {}
+        # Bounded LRU cache keyed with +0.0 normalization to prevent memory growth and -0.0 mismatches.
+        max_cache = 16
+        f_vals: OrderedDict[bytes, float] = OrderedDict()
+        c_vals: OrderedDict[bytes, list[float]] = OrderedDict()
         best_feasible_obj = float("inf")
         best_feasible_x = x0_f64.copy()
         found_feasible = False
         best_viol = float("inf")
         best_viol_x = x0_f64.copy()
         n_c = len(ineq_constraints)
-        feas_tol = max(self.constraint_tol, 1e-4)
+        # Match feasibility tolerance tightly to constraint_tol so +1e-4 violating points cannot beat feasible points.
+        feas_tol = max(float(self.constraint_tol), 1e-6)
+
+        def _make_key(x_arr: np.ndarray) -> bytes:
+            return (x_arr + 0.0).tobytes()
+
+        def _put_lru(store: OrderedDict, key: bytes, value: Any) -> None:
+            store[key] = value
+            store.move_to_end(key)
+            while len(store) > max_cache:
+                store.popitem(last=False)
 
         def _record_candidate(x_cur: np.ndarray, key: bytes) -> None:
             nonlocal best_feasible_obj, best_feasible_x, found_feasible, best_viol, best_viol_x
@@ -113,8 +139,8 @@ class NLoptMMAOptimizer:
             val, g = obj_and_grad(x_copy)
             if grad.size > 0:
                 grad[:] = g
-            key = x_copy.tobytes()
-            f_vals[key] = float(val)
+            key = _make_key(x_copy)
+            _put_lru(f_vals, key, float(val))
             _record_candidate(x_copy, key)
             return float(val)
 
@@ -126,8 +152,11 @@ class NLoptMMAOptimizer:
                     val, g = fn(x_copy)
                     if grad.size > 0:
                         grad[:] = g
-                    key = x_copy.tobytes()
-                    arr = c_vals.setdefault(key, [float("nan")] * n_c)
+                    key = _make_key(x_copy)
+                    arr = c_vals.get(key)
+                    if arr is None:
+                        arr = [float("nan")] * n_c
+                        _put_lru(c_vals, key, arr)
                     arr[ci] = float(val)
                     _record_candidate(x_copy, key)
                     return float(val)
@@ -138,7 +167,7 @@ class NLoptMMAOptimizer:
             x_opt = np.asarray(opt.optimize(x0_f64), dtype=np.float64)
             opt_val = float(opt.last_optimum_value())
             self.last_result_code = int(opt.last_optimize_result())
-            opt_key = x_opt.tobytes()
+            opt_key = _make_key(x_opt)
             opt_c_vals = c_vals.get(opt_key)
             opt_feasible = (
                 n_c == 0
@@ -151,8 +180,10 @@ class NLoptMMAOptimizer:
             if found_feasible and (not opt_feasible or opt_val > best_feasible_obj):
                 x_opt = best_feasible_x
                 opt_val = best_feasible_obj
+            elif (not found_feasible) and (not opt_feasible) and math.isfinite(best_viol):
+                x_opt = best_viol_x
             self.last_opt_val = opt_val
-        except (nlopt.RoundoffLimited, nlopt.ForcedStop):
+        except (nlopt.RoundoffLimited, nlopt.ForcedStop, RuntimeError):
             x_opt = best_feasible_x if found_feasible else best_viol_x
             self.last_opt_val = float(best_feasible_obj) if found_feasible else None
             self.last_result_code = int(nlopt.ROUNDOFF_LIMITED)

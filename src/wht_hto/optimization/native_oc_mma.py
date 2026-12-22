@@ -14,6 +14,7 @@ def oc_update_step(
     move: float = 0.15,
     rho_min: float = 1e-3,
     max_bisect: int = 100,
+    void_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Standard SIMP Optimality Criteria bisection step enforcing mean(rho) <= vol_frac.
@@ -40,6 +41,7 @@ def oc_update_step(
     upper = np.minimum(1.0, rho_cur + move)
     rho_new = rho_cur.copy()
 
+    nonvoid_mask = None if void_mask is None else ~np.asarray(void_mask, dtype=bool)
     for _ in range(max_bisect):
         if (l2 - l1) / max(l1 + l2, 1e-30) <= 1e-6:
             break
@@ -48,7 +50,10 @@ def oc_update_step(
         rho_new = np.clip(rho_cur * B_e, lower, upper)
         if non_design_mask is not None:
             rho_new[non_design_mask] = 1.0
-        if float(np.mean(rho_new)) > vol_frac:
+        if void_mask is not None:
+            rho_new[void_mask] = rho_min
+        cur_vf = float(np.mean(rho_new)) if nonvoid_mask is None else float(np.mean(rho_new[nonvoid_mask]))
+        if cur_vf > vol_frac:
             l1 = lmid
         else:
             l2 = lmid
@@ -129,10 +134,15 @@ def oc_update_projected_step(
         rp = project_fn(cand)
         return float(np.mean(rp[nonvoid_mask]))
 
-    med_r = float(np.median(ratio[design_mask]))
-    scale = max(med_r, 1e-30)
-    lo = 1e-9 * scale
-    hi = 1e9 * scale
+    r_des = ratio[design_mask]
+    pos_r = r_des[r_des > 1e-29]
+    if pos_r.size > 0:
+        scale = max(float(np.median(pos_r)), 1e-30)
+        lo = min(float(np.min(pos_r)) * 1e-2, 1e-9 * scale)
+        hi = max(float(np.max(pos_r)) * 1e2, 1e9 * scale)
+    else:
+        lo = 1e-39
+        hi = 1e-21
 
     for _ in range(20):
         if _proj_vol(_candidate(lo)) >= vol_frac:

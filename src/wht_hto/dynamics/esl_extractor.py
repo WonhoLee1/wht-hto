@@ -39,16 +39,30 @@ def select_esl_peak_timesteps(
     max_loadcases: int = 5,
     min_sep: int = 5,
 ) -> list[int]:
-    """Select representative critical timesteps from dynamic energy & 6-DoF load envelopes."""
-    candidates = [int(np.argmax(U_dyn))]
+    """Select critical timesteps from dynamic energy extrema and signed 6-DoF load peaks.
+
+    Collects global/local maxima of ``U_dyn`` plus both positive and negative peaks of
+    every force/moment channel, then ranks candidates by ``U_dyn`` descending so critical
+    ``Fz``/``Mz`` and rebound peaks are never starved by fixed axis ordering.
+    """
+    n_t = int(U_dyn.shape[0])
+    cand_set: set[int] = {int(np.argmax(U_dyn))}
+    # Add local maxima of U_dyn for multi-impact / rebound events.
+    if n_t >= 3:
+        loc_max = np.flatnonzero((U_dyn[1:-1] >= U_dyn[:-2]) & (U_dyn[1:-1] > U_dyn[2:])) + 1
+        for idx in loc_max:
+            cand_set.add(int(idx))
     for d in range(3):
         if float(np.max(np.abs(force_B[:, d]))) > 1e-12:
-            candidates.append(int(np.argmax(np.abs(force_B[:, d]))))
+            cand_set.add(int(np.argmax(force_B[:, d])))
+            cand_set.add(int(np.argmin(force_B[:, d])))
         if float(np.max(np.abs(moment_B[:, d]))) > 1e-12:
-            candidates.append(int(np.argmax(np.abs(moment_B[:, d]))))
+            cand_set.add(int(np.argmax(moment_B[:, d])))
+            cand_set.add(int(np.argmin(moment_B[:, d])))
 
+    ranked = sorted(cand_set, key=lambda idx: float(U_dyn[idx]), reverse=True)
     selected: list[int] = []
-    for idx in candidates:
+    for idx in ranked:
         if all(abs(idx - s) >= min_sep for s in selected):
             selected.append(idx)
         if len(selected) >= max_loadcases:
@@ -147,6 +161,7 @@ def extract_design_dependent_esl(
     pedersen_cutoff: float = 0.1,
     K_ff: Any | None = None,
     lu_ff: Any | None = None,
+    fixed_dofs: np.ndarray | None = None,
 ) -> ModalESLExtraction:
     """Extract Equivalent Static Loads (ESLs) using live structural eigenmodes at `rho_3d`.
 
@@ -181,9 +196,12 @@ def extract_design_dependent_esl(
 
     fix_arr = np.asarray(fixed_nodes, dtype=np.int64)
     ld_arr = np.asarray(load_nodes, dtype=np.int64)
-    fixed_dofs = np.concatenate([3 * fix_arr + d for d in range(3)])
+    if fixed_dofs is None:
+        fixed_dofs_arr = np.concatenate([3 * fix_arr + d for d in range(3)])
+    else:
+        fixed_dofs_arr = np.unique(np.asarray(fixed_dofs, dtype=np.int64))
     free_mask = np.ones(mesh.n_dof, dtype=bool)
-    free_mask[fixed_dofs] = False
+    free_mask[fixed_dofs_arr] = False
     free_dofs = np.flatnonzero(free_mask)
 
     omegas, phi_full, m_vec = compute_structural_eigenmodes(
@@ -252,7 +270,7 @@ def extract_design_dependent_esl(
 
         dq = q_dyn[:, ti] - q_qs[:, ti]
         f_corr = m_vec * (phi_full @ (omega_sq * dq))
-        f_corr[fixed_dofs] = 0.0
+        f_corr[fixed_dofs_arr] = 0.0
 
         inert_norm = 0.0
         f_inert = np.zeros(mesh.n_dof, dtype=np.float64)

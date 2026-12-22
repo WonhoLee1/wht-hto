@@ -128,6 +128,30 @@ def heaviside_project_with_deriv(
     return rho_bar, drho_bar
 
 
+def heaviside_project_with_eta_deriv(
+    rho_tilde: np.ndarray,
+    beta: float = 4.0,
+    eta: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Smooth tanh Heaviside projection with exact derivatives wrt ``rho_tilde`` and ``eta``."""
+    x = np.asarray(rho_tilde, dtype=np.float64)
+    if beta <= 1e-8:
+        return x.copy(), np.ones_like(x), np.zeros_like(x)
+    t_eta = np.tanh(beta * eta)
+    t_1_eta = np.tanh(beta * (1.0 - eta))
+    denom = t_eta + t_1_eta
+    t_arg = np.tanh(beta * (x - eta))
+    rho_bar = (t_eta + t_arg) / denom
+    sech2_eta = 1.0 - t_eta * t_eta
+    sech2_1_eta = 1.0 - t_1_eta * t_1_eta
+    sech2_arg = 1.0 - t_arg * t_arg
+    drho_dx = (beta * sech2_arg) / denom
+    dnum_deta = beta * (sech2_eta - sech2_arg)
+    dden_deta = beta * (sech2_eta - sech2_1_eta)
+    drho_deta = (dnum_deta - rho_bar * dden_deta) / denom
+    return rho_bar, drho_dx, drho_deta
+
+
 def volume_preserving_eta(
     rho_tilde: np.ndarray,
     beta: float,

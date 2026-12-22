@@ -168,22 +168,76 @@ class StructuredHexMesh3D:
         self.axis_A_nodes = np.flatnonzero(np.isclose(self.coords[:, 0], 0.0))
         self.axis_B_nodes = np.flatnonzero(np.isclose(self.coords[:, 0], self.Lx))
 
+    def elements_touching_nodes(self, node_ids: np.ndarray | None) -> np.ndarray:
+        """Return flat bool mask (``n_elems``) of elements sharing at least one node with ``node_ids``.
+
+        Args:
+            node_ids: 0-based node indices (may be ``None``/empty -> all ``False``).
+
+        Returns:
+            Boolean array of shape ``(n_elems,)`` in C-order (``i*ny*nz + j*nz + k``).
+        """
+        mask = np.zeros(self.n_elems, dtype=bool)
+        if node_ids is None:
+            return mask
+        ids = np.asarray(node_ids, dtype=np.int64).ravel()
+        if ids.size == 0:
+            return mask
+        if int(ids.min()) < 0 or int(ids.max()) >= self.n_nodes:
+            raise ValueError(
+                f"node_ids out of range [0, {self.n_nodes}): min={int(ids.min())}, max={int(ids.max())}."
+            )
+        node_flag = np.zeros(self.n_nodes, dtype=bool)
+        node_flag[ids] = True
+        return np.any(node_flag[self.conn], axis=1)
+
     def assemble_K(self, rho_field: np.ndarray, penal: float = 3.0) -> sparse.csc_matrix:
-        """Assemble global 3D sparse stiffness matrix K(rho) in FP64."""
+        """Assemble global 3D sparse stiffness matrix K(rho) in FP64 with cached CSC topology."""
         rho_flat = np.asarray(rho_field, dtype=np.float64).ravel()
         if rho_flat.size != self.n_elems:
             raise ValueError(f"Expected {self.n_elems} element densities, got {rho_flat.size}.")
         E_min = self.e_min_ratio * self.E0
         E_elem = E_min + (rho_flat**penal) * (self.E0 - E_min)
-        edofs = np.empty((self.n_elems, 24), dtype=np.int32)
-        for a in range(8):
-            edofs[:, 3 * a + 0] = 3 * self.conn[:, a] + 0
-            edofs[:, 3 * a + 1] = 3 * self.conn[:, a] + 1
-            edofs[:, 3 * a + 2] = 3 * self.conn[:, a] + 2
-        rows = np.repeat(edofs, 24, axis=1).ravel()
-        cols = np.tile(edofs, (1, 24)).ravel()
         vals = (E_elem[:, None, None] * self.Ke_unit[None, :, :]).ravel()
-        return sparse.csc_matrix((vals, (rows, cols)), shape=(self.n_dof, self.n_dof))
+        if not hasattr(self, "_k_csc_idx"):
+            edofs = np.empty((self.n_elems, 24), dtype=np.int32)
+            for a in range(8):
+                edofs[:, 3 * a + 0] = 3 * self.conn[:, a] + 0
+                edofs[:, 3 * a + 1] = 3 * self.conn[:, a] + 1
+                edofs[:, 3 * a + 2] = 3 * self.conn[:, a] + 2
+            rows = np.repeat(edofs, 24, axis=1).ravel()
+            cols = np.tile(edofs, (1, 24)).ravel()
+            # Build canonical sorted CSC sparsity pattern once, then map each COO entry to its CSC slot.
+            pattern = sparse.coo_matrix(
+                (np.ones(vals.size, dtype=np.int8), (rows, cols)),
+                shape=(self.n_dof, self.n_dof),
+            ).tocsc()
+            pattern.sum_duplicates()
+            pattern.sort_indices()
+            indptr = pattern.indptr
+            indices = pattern.indices
+            col_starts = indptr[cols]
+            col_ends = indptr[cols + 1]
+            # Vectorized binary search within each column slice for exact slot mapping.
+            lo = col_starts.copy()
+            hi = col_ends - 1
+            while True:
+                active = lo < hi
+                if not np.any(active):
+                    break
+                mid = (lo + hi) >> 1
+                go_right = indices[mid] < rows
+                lo = np.where(active & go_right, mid + 1, lo)
+                hi = np.where(active & (~go_right), mid, hi)
+            self._k_indptr = indptr
+            self._k_indices = indices
+            self._k_csc_idx = lo
+            self._k_nnz = int(indices.size)
+        data = np.bincount(self._k_csc_idx, weights=vals, minlength=self._k_nnz)
+        return sparse.csc_matrix(
+            (data, self._k_indices.copy(), self._k_indptr.copy()),
+            shape=(self.n_dof, self.n_dof),
+        )
 
     def lumped_mass_vector(self, rho_field: np.ndarray, pedersen_cutoff: float = 0.1) -> np.ndarray:
         """Lumped nodal mass vector with Pedersen (2000) low-density modification to prevent void modes."""

@@ -1,21 +1,41 @@
-"""WHT-HTO Lightweight Local CAE Web App (FastAPI + No-Build Three.js 60fps WebGL)."""
+"""WHT-HTO Studio v4.0 Local CAE Web App (FastAPI + Async Jobs/SSE + 6-Axis CSV Upload + Frame Compression)."""
 from __future__ import annotations
 
+import asyncio
+import base64
+import io
+import json
+import re
+import tempfile
+import threading
+import uuid
+import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from wht_hto.examples_catalog import list_models, run_interactive_to_job
+from wht_hto.examples_catalog import list_models, preview_model_geometry, run_interactive_to_job
+from wht_hto.mbd.csv_mujoco_adapter import load_mbd_csv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_DIR = REPO_ROOT / "data" / "profiles"
+UPLOADS_DIR = Path(tempfile.gettempdir()) / "wht_hto_studio_uploads"
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="WHT-HTO Interactive Dynamic TO Studio", version="1.7.1")
+_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+_INERTIA_COLS = ("ax_G", "ay_G", "az_G", "wx", "wy", "wz", "alphax", "alphay", "alphaz")
+_INLINE_FRAME_LIMIT = 150
+
+app = FastAPI(title="WHT-HTO Studio v4.0 — Interactive CAE Static & Dynamic TO", version="4.0.0")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 class StaticLoadCase(BaseModel):
@@ -29,21 +49,441 @@ class StaticLoadCase(BaseModel):
 
 
 class RunJobRequest(BaseModel):
-    model_id: str = "M05"
-    analysis_type: Literal["static", "dynamic"] = "dynamic"
+    model_id: str = "M01"
+    analysis_type: Literal["static", "dynamic"] = "static"
     E_mpa: float = Field(default=70000.0, gt=0.0)
     nu: float = Field(default=0.33, ge=0.0, lt=0.5)
     density_kg_m3: float = Field(default=2700.0, gt=0.0)
-    vol_frac: float = Field(default=0.35, gt=0.1, lt=0.9)
-    n_iter: int = Field(default=8, ge=1, le=40)
+    vol_frac: float = Field(default=0.35, gt=0.05, lt=0.95)
+    # No maximum cap on iterations per user requirement; protected by cancel + ETA info.
+    n_iter: int = Field(default=20, ge=1)
+    outer_esl_iters: int | None = Field(default=None, ge=1)
+    inner_esl_iters: int | None = Field(default=None, ge=1)
+    esl_tol: float = Field(default=0.03, ge=0.0)
+    nx: int | None = Field(default=None, ge=3, le=60)
+    ny: int | None = Field(default=None, ge=2, le=24)
+    nz: int | None = Field(default=None, ge=2, le=30)
     force_N: list[float] | None = None
     moment_Nmm: list[float] | None = None
-    load_scale: float = Field(default=1.0, gt=0.05, le=10.0)
+    load_scale: float = Field(default=1.0, gt=0.0)
+    axis_scales: list[float] = Field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], min_length=6, max_length=6)
     static_loadcases: list[StaticLoadCase] | None = None
     dynamic_source: str | None = None
     custom_table: list[dict[str, float]] | None = None
-    process_constraint: Literal["none", "single_draw", "extrusion", "am_overhang"] = "none"
-    symmetry: Literal["none", "1-pln-y", "1-pln-z", "2-pln-yz"] | None = None
+    aggregation: Literal["weighted_sum", "ks_minmax"] = "weighted_sum"
+    process_constraint: Literal[
+        "none", "single_draw", "split_draw", "radial_draw", "extrusion", "am_overhang"
+    ] = "none"
+    process_axis: int = Field(default=2, ge=0, le=2)
+    draw_reverse: bool = False
+    split_index: int | None = Field(default=None, ge=0)
+    symmetry: Literal[
+        "none",
+        "1-pln-x",
+        "1-pln-y",
+        "1-pln-z",
+        "2-pln-xy",
+        "2-pln-xz",
+        "2-pln-yz",
+        "3-pln-xyz",
+        "cyclic",
+    ] | None = None
+    cyclic_order: int = Field(default=4, ge=2, le=16)
+    cyclic_axis: int = Field(default=0, ge=0, le=2)
+    mindim_voxels: int = Field(default=1, ge=1, le=8)
+    maxdim_mm: float | None = Field(default=None, gt=0.0)
+    min_freq_hz: float | None = Field(default=None, gt=0.0)
+    max_stress_mpa: float | None = Field(default=None, gt=0.0)
+    optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
+    solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto"
+    use_chidenn: bool = False
+    dynamic_method: Literal["esl", "modal_adjoint"] = "esl"
+    fast_iter: bool = False
+    include_inertia_sensitivity: bool = True
+    normalize_loadcases: bool = False
+    mma_obj_scale: float = Field(default=10.0, gt=0.0)
+    initial_density: float | None = Field(default=None, ge=0.01, le=1.0)
+    warm_start_job_id: str | None = None
+    load_element_indices: list[int] | None = None
+
+
+class UploadProfileRequest(BaseModel):
+    filename: str
+    content_text: str
+    input_units: Literal["mm_N_s", "mujoco_si"] = "mm_N_s"
+
+
+def _resolve_profile_file(name: str) -> Path:
+    """Resolve a preset or uploaded CSV profile safely against path traversal."""
+    safe_name = Path(name).name
+    if safe_name != name or not safe_name.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail=f"Invalid profile filename: {name!r}")
+    for base_dir in (PROFILES_DIR, UPLOADS_DIR):
+        if not base_dir.exists():
+            continue
+        cand = (base_dir / safe_name).resolve()
+        if cand.parent == base_dir.resolve() and cand.exists():
+            return cand
+    raise HTTPException(status_code=404, detail=f"Profile not found: {name}")
+
+
+def peak_preserving_downsample_indices(
+    values_2d: np.ndarray,
+    max_points: int = 250,
+) -> np.ndarray:
+    """Return sorted indices preserving global min/max per channel and local bucket extrema.
+
+    Args:
+        values_2d: Shape ``(n_rows, n_channels)`` FP64 array (e.g., ``[Fx, Fy, Fz, Mx, My, Mz]``).
+        max_points: Maximum number of returned indices.
+
+    Returns:
+        Strictly increasing 1D int64 index array containing first, last, per-channel global
+        extrema, and bucket extrema of the force and moment dominant envelopes.
+    """
+    n_rows, n_ch = values_2d.shape
+    if n_rows <= max_points:
+        return np.arange(n_rows, dtype=np.int64)
+
+    must: set[int] = {0, n_rows - 1}
+    # Always preserve exact global min & max of every axis (Fx, Fy, Fz, Mx, My, Mz).
+    for c in range(n_ch):
+        col = values_2d[:, c]
+        must.add(int(np.argmin(col)))
+        must.add(int(np.argmax(col)))
+
+    # Normalize each channel for envelope extrema inside each time bucket.
+    scales = np.maximum(np.max(np.abs(values_2d), axis=0), 1e-12)
+    normed = values_2d / scales[None, :]
+    f_env = np.max(normed[:, : min(3, n_ch)], axis=1)
+    f_min = np.min(normed[:, : min(3, n_ch)], axis=1)
+    if n_ch > 3:
+        m_env = np.max(normed[:, 3:], axis=1)
+        m_min = np.min(normed[:, 3:], axis=1)
+    else:
+        m_env, m_min = f_env, f_min
+
+    remaining = max(4, max_points - len(must))
+    n_buckets = max(1, remaining // 4)
+    edges = np.linspace(0, n_rows, n_buckets + 1, dtype=np.int64)
+    for b in range(n_buckets):
+        lo, hi = int(edges[b]), int(edges[b + 1])
+        if hi <= lo:
+            continue
+        must.add(lo + int(np.argmax(f_env[lo:hi])))
+        must.add(lo + int(np.argmin(f_min[lo:hi])))
+        must.add(lo + int(np.argmax(m_env[lo:hi])))
+        must.add(lo + int(np.argmin(m_min[lo:hi])))
+
+    idx = np.array(sorted(must), dtype=np.int64)
+    if idx.size > max_points:
+        # Preserve mandatory global extrema + endpoints while thinning remaining interior indices.
+        global_ext = {0, n_rows - 1}
+        for c in range(n_ch):
+            global_ext.add(int(np.argmin(values_2d[:, c])))
+            global_ext.add(int(np.argmax(values_2d[:, c])))
+        extras = [int(i) for i in idx if int(i) not in global_ext]
+        keep_n = max(0, max_points - len(global_ext))
+        if keep_n > 0 and extras:
+            pick = np.linspace(0, len(extras) - 1, min(keep_n, len(extras)), dtype=int)
+            kept = global_ext | {extras[int(k)] for k in pick}
+        else:
+            kept = global_ext
+        idx = np.array(sorted(kept), dtype=np.int64)
+    return idx
+
+
+def _build_profile_preview_payload(
+    path: Path,
+    *,
+    display_name: str | None = None,
+    input_units: Literal["mm_N_s", "mujoco_si"] = "mm_N_s",
+    max_points: int = 250,
+) -> dict[str, Any]:
+    df = pd.read_csv(path, encoding="utf-8")
+    has_inertia = any(
+        (c in df.columns) and (float(np.max(np.abs(df[c].to_numpy(dtype=np.float64)))) > 0.0)
+        for c in _INERTIA_COLS
+    )
+    ts = load_mbd_csv(path, frame="body", input_units=input_units)
+    vals_6 = np.column_stack([ts.force_B, ts.moment_B / 1000.0])  # Forces in N, Moments in N*m for chart
+    idx = peak_preserving_downsample_indices(vals_6, max_points=max(32, min(1000, max_points)))
+    t_ms = ts.t[idx] * 1000.0
+    return {
+        "name": path.name,
+        "original_name": display_name or path.name,
+        "total_rows": len(ts.t),
+        "has_inertia": bool(has_inertia),
+        "input_units": input_units,
+        "t_ms": [round(float(v), 3) for v in t_ms],
+        "Fx": [round(float(v), 3) for v in vals_6[idx, 0]],
+        "Fy": [round(float(v), 3) for v in vals_6[idx, 1]],
+        "Fz": [round(float(v), 3) for v in vals_6[idx, 2]],
+        "Mx": [round(float(v), 3) for v in vals_6[idx, 3]],
+        "My": [round(float(v), 3) for v in vals_6[idx, 4]],
+        "Mz": [round(float(v), 3) for v in vals_6[idx, 5]],
+        "rows": [
+            {
+                "t": round(float(ts.t[i]), 5),
+                "Fx": round(float(vals_6[i, 0]), 2),
+                "Fy": round(float(vals_6[i, 1]), 2),
+                "Fz": round(float(vals_6[i, 2]), 2),
+                "Mx": round(float(vals_6[i, 3]), 2),
+                "My": round(float(vals_6[i, 4]), 2),
+                "Mz": round(float(vals_6[i, 5]), 2),
+            }
+            for i in idx
+        ],
+    }
+
+
+def _encode_u8_b64(arr_01: np.ndarray) -> str:
+    u8 = np.clip(np.rint(np.asarray(arr_01, dtype=np.float64) * 255.0), 0.0, 255.0).astype(np.uint8)
+    return base64.b64encode(u8.tobytes()).decode("ascii")
+
+
+def _build_compressed_frames(
+    raw_frames: list[dict[str, Any]],
+    active_flat_idx: np.ndarray,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Compress recorded density/energy snapshots into uint8 Base64 frames.
+
+    Returns ``(all_frames, client_frames)``. When ``len(raw_frames) > _INLINE_FRAME_LIMIT``,
+    ``client_frames`` omits inline Base64 blobs for non-keyframe entries so the frontend
+    lazily fetches them from ``GET /api/jobs/{job_id}/frame/{k}``.
+    """
+    all_frames: list[dict[str, Any]] = []
+    for k, fr in enumerate(raw_frames):
+        rho_act = np.asarray(fr["rho_phys_flat"], dtype=np.float64)[active_flat_idx]
+        rho_b64 = _encode_u8_b64(rho_act)
+        val_arr = fr.get("val_flat")
+        if val_arr is not None:
+            v_act = np.asarray(val_arr, dtype=np.float64)[active_flat_idx]
+            vmax = max(float(np.max(v_act)) if v_act.size else 1.0, 1e-18)
+            val_b64 = _encode_u8_b64(v_act / vmax)
+        else:
+            val_b64 = rho_b64
+        all_frames.append({
+            "idx": k,
+            "outer_cycle": int(fr.get("outer_cycle", 0)),
+            "eval_idx": int(fr.get("eval_idx", k + 1)),
+            "beta": round(float(fr.get("beta", 1.0)), 2),
+            "obj": float(fr.get("obj", 0.0)),
+            "vf": round(float(fr.get("vf", 0.0)), 4),
+            "mnd": round(float(fr.get("mnd", 0.0)), 1),
+            "is_best": bool(fr.get("is_best", False)),
+            "rho_u8": rho_b64,
+            "val_u8": val_b64,
+        })
+
+    if len(all_frames) <= _INLINE_FRAME_LIMIT:
+        return all_frames, all_frames
+
+    # Keep keyframes inline (first, last, outer boundaries, evenly spaced ~100 frames)
+    key_indices: set[int] = {0, len(all_frames) - 1}
+    last_outer = -1
+    for f in all_frames:
+        if f["outer_cycle"] != last_outer:
+            last_outer = f["outer_cycle"]
+            key_indices.add(f["idx"])
+    for pick in np.linspace(0, len(all_frames) - 1, 90, dtype=int):
+        key_indices.add(int(pick))
+
+    client_frames = []
+    for f in all_frames:
+        if f["idx"] in key_indices:
+            client_frames.append(f)
+        else:
+            client_frames.append({k: v for k, v in f.items() if k not in ("rho_u8", "val_u8")})
+    return all_frames, client_frames
+
+
+@dataclass
+class JobState:
+    job_id: str
+    request: RunJobRequest
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    status: Literal["queued", "running", "done", "cancelled", "error"] = "queued"
+    progress_events: list[dict[str, Any]] = field(default_factory=list)
+    frames_full: list[dict[str, Any]] = field(default_factory=list)
+    result_payload: dict[str, Any] | None = None
+    result_obj: Any = None
+    error_detail: str | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_JOBS: dict[str, JobState] = {}
+_JOBS_LOCK = threading.Lock()
+_ACTIVE_JOB_ID: str | None = None
+
+
+def _execute_request_core(
+    req: RunJobRequest,
+    *,
+    job_state: JobState | None = None,
+) -> tuple[dict[str, Any], Any, list[dict[str, Any]]]:
+    raw_frames: list[dict[str, Any]] = []
+    total_steps_est = (
+        int(req.outer_esl_iters) * int(req.inner_esl_iters)
+        if (req.analysis_type == "dynamic" and req.outer_esl_iters and req.inner_esl_iters)
+        else int(req.n_iter)
+    )
+    step_counter = [0]
+
+    def _on_step(info: dict[str, Any]) -> None:
+        step_counter[0] += 1
+        raw_frames.append(info)
+        if job_state is not None:
+            ev = {
+                "step": step_counter[0],
+                "total_steps": max(total_steps_est, step_counter[0]),
+                "outer_cycle": int(info.get("outer_cycle", 0)),
+                "eval_idx": int(info.get("eval_idx", step_counter[0])),
+                "obj": float(info.get("obj", 0.0)),
+                "vf": float(info.get("vf", 0.0)),
+                "beta": round(float(info.get("beta", 1.0)), 2),
+                "mnd": round(float(info.get("mnd", 0.0)), 1),
+            }
+            with job_state.lock:
+                job_state.progress_events.append(ev)
+
+    # Support uploaded CSVs seamlessly in addition to preset PROFILES_DIR.
+    prof_dir = PROFILES_DIR
+    dyn_src = req.dynamic_source
+    if req.analysis_type == "dynamic" and dyn_src and dyn_src not in ("half_sine", "sine"):
+        safe_name = Path(dyn_src).name
+        if (UPLOADS_DIR / safe_name).exists() and not (PROFILES_DIR / safe_name).exists():
+            prof_dir = UPLOADS_DIR
+
+    warm_start_rho = None
+    if req.warm_start_job_id:
+        with _JOBS_LOCK:
+            prev_js = _JOBS.get(req.warm_start_job_id)
+            prev_result = prev_js.result_obj if prev_js is not None else None
+            prev_status = prev_js.status if prev_js is not None else None
+            prev_request = prev_js.request if prev_js is not None else None
+        if prev_js is None or prev_result is None or prev_status not in ("done", "cancelled"):
+            raise ValueError(
+                f"Warm-start job not found or not completed/cancelled: {req.warm_start_job_id} "
+                f"(status={prev_status!r})."
+            )
+        if prev_request.model_id != req.model_id:
+            raise ValueError(
+                f"warm_start_job_id model {prev_request.model_id!r} does not match request {req.model_id!r}."
+            )
+        warm_start_rho = np.asarray(prev_result.rho_3d, dtype=np.float64).copy()
+        # Early mesh-shape check (expected dims: explicit req dims or preset defaults).
+        _preset_dims = {m["id"]: (m["nx"], m["ny"], m["nz"]) for m in list_models()}
+        _exp = (
+            req.nx or _preset_dims[req.model_id][0],
+            req.ny or _preset_dims[req.model_id][1],
+            req.nz or _preset_dims[req.model_id][2],
+        )
+        _prev_exp = (
+            prev_request.nx or _preset_dims[prev_request.model_id][0],
+            prev_request.ny or _preset_dims[prev_request.model_id][1],
+            prev_request.nz or _preset_dims[prev_request.model_id][2],
+        )
+        if tuple(warm_start_rho.shape) != _exp or _prev_exp != _exp:
+            raise ValueError(
+                f"Warm-start mesh mismatch: source shape {warm_start_rho.shape} / dims {_prev_exp} "
+                f"vs requested dims {_exp}. Re-run from scratch on the new mesh."
+            )
+    payload, res_obj = run_interactive_to_job(
+        model_id=req.model_id,
+        analysis_type=req.analysis_type,
+        E_mpa=req.E_mpa,
+        nu=req.nu,
+        density_kg_m3=req.density_kg_m3,
+        vol_frac=req.vol_frac,
+        n_iter=req.n_iter,
+        outer_esl_iters=req.outer_esl_iters,
+        inner_esl_iters=req.inner_esl_iters,
+        esl_tol=req.esl_tol,
+        force_N=req.force_N,
+        moment_Nmm=req.moment_Nmm,
+        load_scale=req.load_scale,
+        axis_scales=tuple(float(v) for v in req.axis_scales),  # type: ignore[arg-type]
+        static_loadcases=[lc.model_dump() for lc in req.static_loadcases] if req.static_loadcases else None,
+        dynamic_source=dyn_src,
+        custom_table=req.custom_table,
+        aggregation=req.aggregation,
+        process_constraint=req.process_constraint,
+        process_axis=req.process_axis,
+        draw_reverse=req.draw_reverse,
+        split_index=req.split_index,
+        symmetry=req.symmetry,
+        cyclic_order=req.cyclic_order,
+        cyclic_axis=req.cyclic_axis,
+        mindim_voxels=req.mindim_voxels,
+        maxdim_mm=req.maxdim_mm,
+        min_freq_hz=req.min_freq_hz,
+        max_stress_mpa=req.max_stress_mpa,
+        profiles_dir=prof_dir,
+        nx=req.nx,
+        ny=req.ny,
+        nz=req.nz,
+        optimizer=req.optimizer,
+        solver_mode=req.solver_mode,
+        use_chidenn=req.use_chidenn,
+        dynamic_method=req.dynamic_method,
+        fast_iter=req.fast_iter,
+        include_inertia_sensitivity=req.include_inertia_sensitivity,
+        normalize_loadcases=req.normalize_loadcases,
+        mma_obj_scale=req.mma_obj_scale,
+        initial_density=req.initial_density,
+        warm_start_rho=warm_start_rho,
+        load_element_indices=req.load_element_indices,
+        on_step=_on_step,
+        cancel_event=job_state.cancel_event if job_state is not None else None,
+        return_result_object=True,
+    )
+
+    # Compress recorded frames with active_flat_idx + uint8 Base64.
+    mesh = res_obj.mesh
+    active_flat_idx = np.flatnonzero(~res_obj.void_mask.ravel())
+    centers = mesh.elem_centers[active_flat_idx]
+    all_frames, client_frames = _build_compressed_frames(raw_frames, active_flat_idx)
+    payload["active_flat_coords"] = [round(float(v), 2) for v in centers.ravel()]
+    payload["active_flat_idx"] = [int(v) for v in active_flat_idx]
+    payload["frames"] = client_frames
+    payload["n_frames_total"] = len(all_frames)
+    payload["outer_esl_history"] = res_obj.metadata.get("outer_esl_history", [])
+    payload["cancelled"] = bool(res_obj.metadata.get("cancelled", False))
+    if res_obj.fixed_nodes is not None:
+        fp = mesh.coords[res_obj.fixed_nodes]
+        payload["fixed_points"] = [[round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)] for p in fp]
+    if res_obj.load_nodes is not None:
+        lp = mesh.coords[res_obj.load_nodes]
+        payload["load_points"] = [[round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)] for p in lp]
+    if "rbe_origin" not in payload:
+        payload["rbe_origin"] = (
+            payload["load_arrows"][0].get("origin", [round(float(mesh.Lx), 2), 0.0, 0.0])
+            if payload.get("load_arrows")
+            else [round(float(mesh.Lx), 2), 0.0, 0.0]
+        )
+    return payload, res_obj, all_frames
+
+
+def _job_worker(job_state: JobState) -> None:
+    global _ACTIVE_JOB_ID
+    with job_state.lock:
+        job_state.status = "running"
+    try:
+        payload, res_obj, all_frames = _execute_request_core(job_state.request, job_state=job_state)
+        with job_state.lock:
+            job_state.result_payload = payload
+            job_state.result_obj = res_obj
+            job_state.frames_full = all_frames
+            job_state.status = "cancelled" if payload.get("cancelled") else "done"
+    except Exception as exc:  # noqa: BLE001
+        with job_state.lock:
+            job_state.error_detail = str(exc)
+            job_state.status = "error"
+    finally:
+        with _JOBS_LOCK:
+            if _ACTIVE_JOB_ID == job_state.job_id:
+                _ACTIVE_JOB_ID = None
 
 
 @app.get("/")
@@ -54,42 +494,201 @@ def serve_index() -> FileResponse:
 @app.get("/api/models")
 def get_models() -> dict[str, Any]:
     profiles = sorted(p.name for p in PROFILES_DIR.glob("*.csv")) if PROFILES_DIR.exists() else []
-    return {"models": list_models(), "profiles": profiles}
+    uploads = sorted(p.name for p in UPLOADS_DIR.glob("*.csv")) if UPLOADS_DIR.exists() else []
+    return {"models": list_models(), "profiles": profiles + uploads}
+
+
+@app.get("/api/preview/{model_id}")
+def get_model_preview(
+    model_id: str,
+    nx: int | None = Query(default=None, ge=3, le=60),
+    ny: int | None = Query(default=None, ge=2, le=24),
+    nz: int | None = Query(default=None, ge=2, le=30),
+) -> dict[str, Any]:
+    try:
+        return preview_model_geometry(model_id, nx=nx, ny=ny, nz=nz)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/profile/{name}")
-def get_profile_preview(name: str) -> dict[str, Any]:
-    p = (PROFILES_DIR / name).resolve()
-    if not p.exists() or p.parent != PROFILES_DIR.resolve():
-        raise HTTPException(status_code=404, detail=f"Profile not found: {name}")
-    df = pd.read_csv(p)
-    stride = max(1, len(df) // 25)
-    cols = ["t", "Fx", "Fy", "Fz", "Mx", "My", "Mz"]
-    rows = df.iloc[::stride][cols].round(2).to_dict(orient="records")
-    return {"name": name, "total_rows": len(df), "rows": rows}
+def get_profile_preview(
+    name: str,
+    max_points: int = Query(default=250, ge=32, le=1000),
+    input_units: Literal["mm_N_s", "mujoco_si"] = Query(default="mm_N_s"),
+) -> dict[str, Any]:
+    p = _resolve_profile_file(name)
+    try:
+        return _build_profile_preview_payload(p, input_units=input_units, max_points=max_points)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/profile/upload")
+def upload_profile_csv(req: UploadProfileRequest) -> dict[str, Any]:
+    raw_bytes = req.content_text.encode("utf-8")
+    if len(raw_bytes) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="CSV exceeds 10 MB upload limit.")
+    base_name = Path(req.filename).name
+    stem_clean = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(base_name).stem).strip("._") or "profile"
+    safe_filename = f"upload_{uuid.uuid4().hex[:8]}_{stem_clean[:48]}.csv"
+    dest = (UPLOADS_DIR / safe_filename).resolve()
+    if dest.parent != UPLOADS_DIR.resolve():
+        raise HTTPException(status_code=400, detail="Invalid upload filename.")
+    # Validate parseability & required time column before committing.
+    try:
+        df = pd.read_csv(io.StringIO(req.content_text))
+        if "t" not in df.columns or len(df) < 2:
+            raise ValueError("CSV must contain column 't' and at least 2 rows.")
+        dest.write_text(req.content_text, encoding="utf-8")
+        payload = _build_profile_preview_payload(
+            dest, display_name=base_name, input_units=req.input_units, max_points=250
+        )
+        return payload
+    except Exception as exc:
+        if dest.exists():
+            dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"CSV validation failed: {exc}") from exc
+
+
+@app.post("/api/jobs")
+def create_job(req: RunJobRequest) -> dict[str, Any]:
+    global _ACTIVE_JOB_ID
+    with _JOBS_LOCK:
+        if _ACTIVE_JOB_ID is not None:
+            active = _JOBS.get(_ACTIVE_JOB_ID)
+            if active is not None and active.status in ("queued", "running"):
+                raise HTTPException(status_code=409, detail="Another optimization job is already running.")
+        job_id = uuid.uuid4().hex[:12]
+        js = JobState(job_id=job_id, request=req)
+        _JOBS[job_id] = js
+        _ACTIVE_JOB_ID = job_id
+        # Retain last 8 jobs to bound RAM usage.
+        if len(_JOBS) > 8:
+            oldest = next(k for k in _JOBS if k != job_id)
+            _JOBS.pop(oldest, None)
+
+    t = threading.Thread(target=_job_worker, args=(js,), daemon=True)
+    t.start()
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def stream_job_events(job_id: str) -> StreamingResponse:
+    js = _JOBS.get(job_id)
+    if js is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+
+    async def _gen():
+        sent = 0
+        while True:
+            with js.lock:
+                events = js.progress_events[sent:]
+                sent += len(events)
+                status = js.status
+                res_payload = js.result_payload
+                err = js.error_detail
+            for ev in events:
+                yield f"event: progress\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            if status in ("done", "cancelled") and res_payload is not None:
+                yield f"event: done\ndata: {json.dumps({'status': status, 'result': res_payload}, ensure_ascii=False)}\n\n"
+                return
+            if status == "error":
+                yield f"event: error_event\ndata: {json.dumps({'detail': err or 'Optimization failed'}, ensure_ascii=False)}\n\n"
+                return
+            await asyncio.sleep(0.12)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict[str, Any]:
+    js = _JOBS.get(job_id)
+    if js is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    js.cancel_event.set()
+    return {"job_id": job_id, "cancel_requested": True}
+
+
+@app.get("/api/jobs/{job_id}/frame/{frame_idx}")
+def get_job_frame(job_id: str, frame_idx: int) -> dict[str, Any]:
+    js = _JOBS.get(job_id)
+    if js is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    with js.lock:
+        if frame_idx < 0 or frame_idx >= len(js.frames_full):
+            raise HTTPException(status_code=404, detail=f"Frame index out of range: {frame_idx}")
+        return js.frames_full[frame_idx]
+
+
+@app.get("/api/jobs/{job_id}/export/{fmt}")
+def export_job_artifact(job_id: str, fmt: Literal["stl", "vtk", "kratos"]) -> Response:
+    js = _JOBS.get(job_id)
+    if js is None or js.result_obj is None:
+        raise HTTPException(status_code=404, detail=f"Completed job not found: {job_id}")
+    res_obj = js.result_obj
+    stem = f"wht_hto_{js.request.model_id}_{job_id[:6]}"
+    with tempfile.TemporaryDirectory() as tmp:
+        tdir = Path(tmp)
+        if fmt == "stl":
+            p = res_obj.export_stl(tdir / f"{stem}.stl")
+            return Response(
+                content=p.read_bytes(),
+                media_type="model/stl",
+                headers={"Content-Disposition": f'attachment; filename="{stem}.stl"'},
+            )
+        if fmt == "vtk":
+            p = res_obj.export_vtk(tdir / f"{stem}.vtk")
+            return Response(
+                content=p.read_bytes(),
+                media_type="text/plain; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{stem}.vtk"'},
+            )
+        # kratos zip bundle
+        files = res_obj.export_kratos_case(tdir / stem, case_stem=stem)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fpath in files.values():
+                zf.write(fpath, arcname=fpath.name)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{stem}_kratos.zip"'},
+        )
+
+
+@app.post("/api/jobs/{job_id}/verify/kratos")
+def verify_job_kratos(job_id: str) -> dict[str, Any]:
+    js = _JOBS.get(job_id)
+    if js is None or js.result_obj is None:
+        raise HTTPException(status_code=404, detail=f"Completed job not found: {job_id}")
+    try:
+        rep = js.result_obj.verify_with_kratos(n_modes=6)
+        return rep.to_dict()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/run")
 def run_job(req: RunJobRequest) -> dict[str, Any]:
+    """Synchronous backward-compatible endpoint returning the complete optimization payload.
+
+    Honors the same single-active-job guard as ``POST /api/jobs`` so a sync
+    request cannot run concurrently with (or uncancellably alongside) an async job.
+    """
+    with _JOBS_LOCK:
+        active_id = _ACTIVE_JOB_ID
+    if active_id is not None:
+        active = _JOBS.get(active_id)
+        if active is not None and active.status in ("queued", "running"):
+            raise HTTPException(status_code=409, detail="Another optimization job is already running.")
     try:
-        return run_interactive_to_job(
-            model_id=req.model_id,
-            analysis_type=req.analysis_type,
-            E_mpa=req.E_mpa,
-            nu=req.nu,
-            density_kg_m3=req.density_kg_m3,
-            vol_frac=req.vol_frac,
-            n_iter=req.n_iter,
-            force_N=req.force_N,
-            moment_Nmm=req.moment_Nmm,
-            load_scale=req.load_scale,
-            static_loadcases=[lc.model_dump() for lc in req.static_loadcases] if req.static_loadcases else None,
-            dynamic_source=req.dynamic_source,
-            custom_table=req.custom_table,
-            process_constraint=req.process_constraint,
-            symmetry=req.symmetry,
-            profiles_dir=PROFILES_DIR,
-        )
+        payload, _, _ = _execute_request_core(req, job_state=None)
+        return payload
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

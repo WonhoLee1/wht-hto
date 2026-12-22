@@ -1,0 +1,98 @@
+// WHT-HTO Studio v4.0 — REST + SSE + Upload + Cancel + Export API Client
+
+export async function fetchModels() {
+  const res = await fetch("/api/models");
+  if (!res.ok) throw new Error(`모델 목록 조회 실패 (${res.status})`);
+  return res.json();
+}
+
+export async function fetchPreview(modelId, nx, ny, nz) {
+  const q = new URLSearchParams({ nx: String(nx), ny: String(ny), nz: String(nz) });
+  const res = await fetch(`/api/preview/${encodeURIComponent(modelId)}?${q.toString()}`);
+  if (!res.ok) throw new Error(`프리뷰 조회 실패 (${res.status})`);
+  return res.json();
+}
+
+export async function fetchProfile(name, maxPoints = 250) {
+  const q = new URLSearchParams({ max_points: String(maxPoints) });
+  const res = await fetch(`/api/profile/${encodeURIComponent(name)}?${q.toString()}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `프로파일 조회 실패 (${res.status})`);
+  return data;
+}
+
+export async function uploadProfileCsv(filename, contentText, inputUnits = "mm_N_s") {
+  const res = await fetch("/api/profile/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename, content_text: contentText, input_units: inputUnits }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `CSV 업로드 실패 (${res.status})`);
+  return data;
+}
+
+export async function startOptimizationJob(payload) {
+  const res = await fetch("/api/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `최적화 작업 시작 실패 (${res.status})`);
+  return data;
+}
+
+export async function cancelOptimizationJob(jobId) {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `취소 요청 실패 (${res.status})`);
+  return data;
+}
+
+export async function fetchJobFrame(jobId, frameIdx) {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/frame/${frameIdx}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `프레임 로드 실패 (${res.status})`);
+  return data;
+}
+
+export async function verifyJobWithKratos(jobId) {
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/verify/kratos`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `Kratos 검증 실패 (${res.status})`);
+  return data;
+}
+
+export function getExportUrl(jobId, fmt) {
+  return `/api/jobs/${encodeURIComponent(jobId)}/export/${encodeURIComponent(fmt)}`;
+}
+
+export function subscribeJobEvents(jobId, handlers) {
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  es.addEventListener("progress", (ev) => {
+    if (handlers.onProgress) handlers.onProgress(JSON.parse(ev.data));
+  });
+  es.addEventListener("done", (ev) => {
+    es.close();
+    if (handlers.onDone) handlers.onDone(JSON.parse(ev.data));
+  });
+  es.addEventListener("error_event", (ev) => {
+    es.close();
+    if (handlers.onError) handlers.onError(JSON.parse(ev.data));
+  });
+  es.onerror = () => {
+    if (es.readyState === EventSource.CLOSED) return;
+    es.close();
+    if (handlers.onError) handlers.onError({ detail: "SSE 연결이 종료되었습니다." });
+  };
+  return es;
+}
+
+export function downloadText(filename, content, mime) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}

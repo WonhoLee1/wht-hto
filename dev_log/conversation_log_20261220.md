@@ -761,3 +761,28 @@
 
 ### 수행 내용
 - 46개 수정 파일 및 7개 신규 파일(`docs/ADR/ADR-001~003.md`, `s09`, `d06`, `d07`, `tests/test_phase3_extensions.py`) 스테이징 후 `main` 브랜치 커밋 및 `origin/main` 푸시 실행.
+
+
+## Turn 39 (2026-12-22) — `WHT-HTO Studio v4.0` 전면 개편 + Neon TO 알고리즘 감사(P0/P1) 수정 완료
+
+### 사용자 요청
+- `WHT-HTO Studio v4.0` 12대 요구사항 + P0/P1 전체 일괄 구현, HyperMesh 기본 마우스 프리셋, 분리형 파일 구조(No-Build ES Modules), TO 알고리즘 맹점 감사 및 수정 우선.
+
+### 수행 내용
+- **Neon TO 알고리즘 감사(`f0af634f-c105-4c9a-8e25-6300989e1415`) 및 P0/P1 수정**:
+  - `manufacturing_filters.py`: Langelaar `(P, Q)` (`Q = P - log2(9)`) 무오버슈트 `am_overhang_forward_and_vjp`, smooth-min `single/split/radial_draw`·`symmetry`·`extrusion` 역전파 VJP.
+  - `regularization.py`: `heaviside_project_with_eta_deriv` (`dρ̄/dη` 음함수 미분).
+  - `responses.py`: `conservative=True` 보수 KS 상/하한, SPCD 자유도 분리 응력 수반, Le et al. `stress_scale_factor`.
+  - `nlopt_optimizer.py`: `feas_tol` 편향 해소, `initial_step=0.18`, `inner_maxeval=3`, Bounded LRU 캐시, 단계적 `beta_hi` 연속화(`1→4` / `1→2.8→8` / `1→2.5→6.3→16`).
+  - `native_oc_mma.py`: `oc_update_step(..., void_mask=...)`, `oc_update_projected_step` 브래킷 보강.
+  - `esl_extractor.py`: `fixed_dofs` 전달, 양방향 부호 피크 `U_dyn` 내림차순 선정.
+  - `api.py`·`kratos_opt_runner.py`: 공통 `H^T o S^T o P^T` 역순 pullback, `$C^\infty$` 아핀 바닥, 비설계 가능성 검증·초기 `x_init`, `Outer×Inner` ESL, `MAXDIM` NLopt 제약, `on_step`, `cancel_event`, `axis_scales` 연동, 최종 `f1_hz` `compute_structural_eigenmodes` 정합, `kratos_only` 동일 필터/바닥 정합.
+- **`Studio v4.0` 백엔드 & 분리형 프론트엔드**:
+  - `config.py`(`symmetry` 확장), `loadcases.py`(`axis_scales`), `examples_catalog.py`(`M08`·`fixed_points`·전 파라미터 연동), `app/server.py`(비동기 `/api/jobs`, SSE `/events`, `/cancel`, `/frame/{k}`, `/export/{stl,vtk,kratos}`, `/verify/kratos`, `load_mbd_csv` 업로드, 피크 보존 다운샘플링, `uint8 Base64` 프레임 압축).
+  - `app/static/`(`index.html`, `style.css`, `js/{api,charts,viewer3d,main}.js`): HyperMesh 기본 마우스·코너 Triad·Light/Dark·정하중 기본·`n_iter=20` 제한 해제·3-그룹 제약 체크박스·프레임 슬라이더 재생·6축 힘/모멘트 상대 크기 그래프(행 편집 테이블 제외).
+- **검증**:
+  - `node --input-type=module --check` (4개 JS 모듈): `ALL JS OK`.
+  - `uv run ruff check src tests examples app`: `All checks passed!`.
+  - `uv run pytest -m "not cuda" -v`: **`161 passed, 1 deselected in 137.21s`**.
+  - `BOM_FILES: 0 []`.
+  - 라이브 `http://127.0.0.1:8000` 9개 엔드포인트 HTTP `200` 스모크 통과.

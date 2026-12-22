@@ -1,4 +1,4 @@
-"""End-to-end verification of all 7 representative TO models (M01-M07) and custom dynamic table input."""
+"""End-to-end verification of all 8 representative TO models (M01-M08) and custom dynamic table input."""
 from __future__ import annotations
 
 from wht_hto.examples_catalog import MODEL_CATALOG, list_models, run_interactive_to_job
@@ -6,8 +6,8 @@ from wht_hto.examples_catalog import MODEL_CATALOG, list_models, run_interactive
 
 def test_catalog_contains_7_representative_models():
     models = list_models()
-    assert len(models) == 7
-    assert set(MODEL_CATALOG.keys()) == {"M01", "M02", "M03", "M04", "M05", "M06", "M07"}
+    assert len(models) == 8
+    assert set(MODEL_CATALOG.keys()) == {"M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08"}
 
 
 def test_all_7_models_run_real_physics_end_to_end():
@@ -102,3 +102,157 @@ def test_engineering_audit_checks_f1_daf_and_security_guards():
     except ValueError:
         blocked_t = True
     assert blocked_t
+
+
+def test_web_app_index_js_escapes_csv_newlines():
+    from pathlib import Path
+
+    main_js = (Path(__file__).resolve().parents[1] / "app" / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    assert 'Mz_Nmm,inertia_norm_N\\n";' in main_js
+    assert '.join("\\n");' in main_js
+
+
+def test_preview_model_geometry_all_presets():
+    from wht_hto.examples_catalog import preview_model_geometry
+
+    for mid, preset in MODEL_CATALOG.items():
+        prev = preview_model_geometry(mid)
+        assert prev["preview"] is True
+        assert prev["model"]["id"] == mid
+        assert len(prev["rbe_origin"]) == 3
+        assert len(prev["load_points"]) > 0
+        assert len(prev["voxels"]) > 0
+        assert all(v["elem_idx"] is not None and v["region"] in ("load", "bc", "non_design", "design") for v in prev["voxels"])
+        assert any(v["region"] == "load" for v in prev["voxels"])
+        assert any(v["region"] == "bc" for v in prev["voxels"])
+        voxels = prev["voxels"]
+        assert len(voxels) > 0
+        roles = {v["role"] for v in voxels}
+        assert roles == {"design", "non_design"}
+        if preset.l_bracket_cutout or preset.robot_hub_link:
+            assert len(voxels) < preset.nx * preset.ny * preset.nz
+        else:
+            assert len(voxels) == preset.nx * preset.ny * preset.nz
+
+
+def test_web_app_n_iter_unlimited_default_20():
+    from pathlib import Path
+
+    import pytest
+    from pydantic import ValidationError
+
+    from app.server import RunJobRequest
+
+    req = RunJobRequest()
+    assert req.n_iter == 20
+    assert req.analysis_type == "static"
+    req_hi = RunJobRequest(n_iter=500)
+    assert req_hi.n_iter == 500
+    with pytest.raises(ValidationError):
+        RunJobRequest(n_iter=0)
+
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="nIter" type="number" min="1" step="1" value="20"' in html
+
+
+def test_custom_voxel_counts_preview_and_run():
+    from app.server import RunJobRequest
+    from wht_hto.examples_catalog import preview_model_geometry
+
+    prev = preview_model_geometry("M05", nx=10, ny=3, nz=4)
+    assert prev["model"]["nx"] == 10 and prev["model"]["ny"] == 3 and prev["model"]["nz"] == 4
+    assert len(prev["voxels"]) == 120
+
+    prev_l = preview_model_geometry("M03", nx=8, ny=2, nz=8)
+    assert len(prev_l["voxels"]) < 8 * 2 * 8
+
+    req = RunJobRequest(nx=24, ny=8, nz=8)
+    assert (req.nx, req.ny, req.nz) == (24, 8, 8)
+
+    res = run_interactive_to_job(model_id="M01", analysis_type="static", nx=8, ny=3, nz=3, n_iter=2)
+    assert (res["model"]["nx"], res["model"]["ny"], res["model"]["nz"]) == (8, 3, 3)
+    assert res["metrics"]["solid_voxels"] > 0
+
+
+def test_default_optimizer_mma_and_solver_controls():
+    from pathlib import Path
+
+    from app.server import RunJobRequest
+
+    req = RunJobRequest()
+    assert req.model_id == "M01"
+    assert req.optimizer == "nlopt_mma"
+    assert req.solver_mode == "auto"
+    assert req.dynamic_method == "esl"
+    assert req.use_chidenn is False
+
+    res = run_interactive_to_job(
+        model_id="M01",
+        analysis_type="static",
+        nx=8,
+        ny=3,
+        nz=3,
+        n_iter=3,
+        optimizer="nlopt_mma",
+        solver_mode="hidenn_pcg",
+    )
+    assert res["solver_info"]["optimizer"] == "nlopt_mma"
+    assert res["solver_info"]["effective_solver"] == "hidenn_pcg"
+    assert res["metrics"]["solid_voxels"] > 0
+
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert '<option value="nlopt_mma" selected>NLopt MMA</option>' in html
+
+
+def test_assemble_K_csc_cache_parity_and_m08_fast_hidenn_pcg():
+    import numpy as np
+    from scipy import sparse
+
+    from wht_hto.geometry.mesh_model import StructuredHexMesh3D
+
+    mesh = StructuredHexMesh3D(nx=8, ny=3, nz=4, Lx=160.0, Ly=60.0, Lz=80.0)
+    rng = np.random.default_rng(0)
+    rho1 = rng.uniform(0.1, 1.0, size=(8, 3, 4))
+    rho2 = rng.uniform(0.1, 1.0, size=(8, 3, 4))
+
+    K1 = mesh.assemble_K(rho1, penal=3.0)
+    K2 = mesh.assemble_K(rho2, penal=3.0)
+
+    # Direct reference COO assembly for rho2
+    E_min = mesh.e_min_ratio * mesh.E0
+    E_elem = E_min + (rho2.ravel() ** 3.0) * (mesh.E0 - E_min)
+    edofs = np.empty((mesh.n_elems, 24), dtype=np.int32)
+    for a in range(8):
+        edofs[:, 3 * a + 0] = 3 * mesh.conn[:, a] + 0
+        edofs[:, 3 * a + 1] = 3 * mesh.conn[:, a] + 1
+        edofs[:, 3 * a + 2] = 3 * mesh.conn[:, a] + 2
+    rows = np.repeat(edofs, 24, axis=1).ravel()
+    cols = np.tile(edofs, (1, 24)).ravel()
+    vals = (E_elem[:, None, None] * mesh.Ke_unit[None, :, :]).ravel()
+    K2_ref = sparse.csc_matrix((vals, (rows, cols)), shape=(mesh.n_dof, mesh.n_dof))
+
+    assert K1.shape == K2.shape == K2_ref.shape
+    rel_err = np.max(np.abs((K2 - K2_ref).data)) / np.max(np.abs(K2_ref.data))
+    assert rel_err < 1e-14
+
+    res = run_interactive_to_job(
+        model_id="M08",
+        analysis_type="dynamic",
+        nx=20,
+        ny=4,
+        nz=8,
+        n_iter=3,
+        optimizer="nlopt_mma",
+        solver_mode="hidenn_pcg",
+        fast_iter=True,
+    )
+    assert res["solver_info"]["optimizer"] == "nlopt_mma"
+    assert res["solver_info"]["effective_solver"] == "hidenn_pcg"
+    assert res["solver_info"]["fast_iter"] is True
+    assert res["metrics"]["solid_voxels"] > 0
+
+
+
+
+
+

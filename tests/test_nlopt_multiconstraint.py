@@ -46,7 +46,7 @@ def test_check_gradients_simultaneous_compliance_vol_freq_stress() -> None:
         vol_frac=0.45,
         beta=4.0,
         n_samples=5,
-        eps=1e-6,
+        eps=1e-5,
         check_constraints=True,
         min_freq_hz=120.0,
         max_stress_mpa=50.0,
@@ -128,3 +128,48 @@ def test_nlopt_ccsaq_multiconstraint_kratos_cross_verification() -> None:
     assert res.connectivity.hubs_connected is True
     assert report.modal.frequencies_hz[0] > 0.0
     assert report.transient is not None and report.transient.peak_vm_p99_mpa > 0.0
+
+
+def test_nlopt_mma_normalize_loadcases_and_obj_scale() -> None:
+    """Verify per-loadcase C_k/C_k(0) normalization and MMA objective scaling."""
+    prob_raw = (
+        DesignProblem.from_box(nx=8, ny=3, nz=3, Lx=240.0, Ly=60.0, Lz=60.0)
+        .add_loadcase(ForceLoadCase(name="LC_Small", force_N=(0.0, 0.0, -50.0), weight=1.0))
+        .add_loadcase(ForceLoadCase(name="LC_Large", force_N=(0.0, 0.0, -2500.0), weight=1.0))
+    )
+    res_norm = prob_raw.solve(
+        vol_frac=0.50,
+        n_iter=20,
+        optimizer="nlopt_mma",
+        aggregation="ks_minmax",
+        filter_radius_mm=30.0,
+        normalize_loadcases=True,
+        mma_obj_scale=10.0,
+    )
+    assert res_norm.metadata["normalize_loadcases"] is True
+    assert res_norm.metadata["constraints"]["mma_obj_scale"] == 10.0
+    refs = res_norm.metadata["case_ref_compliances"]
+    assert set(refs.keys()) == {"LC_Small", "LC_Large"}
+    assert refs["LC_Large"] > 100.0 * refs["LC_Small"]
+    # Physical case compliances remain reported in N*mm.
+    assert res_norm.case_compliances["LC_Large"] > 100.0 * res_norm.case_compliances["LC_Small"]
+    # Normalized KS objective starts near 1.0 and decreases monotonically toward the optimum.
+    assert 0.8 <= res_norm.compliance_history[0] <= 1.2
+    assert res_norm.compliance_history[-1] < res_norm.compliance_history[0]
+    assert res_norm.metadata["constraints"]["vol_frac_actual_pre_clean"] <= 0.52
+
+    res_ws = prob_raw.solve(
+        vol_frac=0.50,
+        n_iter=18,
+        optimizer="nlopt_mma",
+        aggregation="weighted_sum",
+        filter_radius_mm=30.0,
+        normalize_loadcases=True,
+        mma_obj_scale=50.0,
+    )
+    assert res_ws.metadata["constraints"]["mma_obj_scale"] == 50.0
+    assert res_ws.compliance_history[-1] < res_ws.compliance_history[0]
+
+    with pytest.raises(ValueError, match="mma_obj_scale"):
+        prob_raw.solve(vol_frac=0.50, n_iter=2, optimizer="nlopt_mma", mma_obj_scale=0.0)
+

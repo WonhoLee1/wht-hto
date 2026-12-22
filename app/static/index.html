@@ -1,509 +1,507 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WHT-HTO — 3D Static (Multi-Load/SPCD) & Dynamic ESL Studio</title>
-  <style>
-    :root { --bg:#0f172a; --panel:#1e293b; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; }
-    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--text); display:grid; grid-template-columns:390px 1fr; height:100vh; overflow:hidden; }
-    aside { background:var(--panel); border-right:1px solid var(--border); padding:12px; overflow-y:auto; display:flex; flex-direction:column; gap:10px; }
-    main { display:grid; grid-template-rows:1fr 250px; height:100vh; }
-    h1 { font-size:16px; margin:0; color:var(--accent); }
-    h2 { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 6px; }
-    .card { background:#0b1220; border:1px solid var(--border); border-radius:8px; padding:10px; }
-    label { display:block; font-size:11px; color:var(--muted); margin-bottom:2px; }
-    select, input, button { width:100%; padding:5px 7px; border-radius:6px; border:1px solid var(--border); background:#0f172a; color:var(--text); font-size:12px; }
-    .row2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
-    .row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:5px; }
-    button.primary { background:var(--accent); color:#082f49; font-weight:700; border:none; cursor:pointer; padding:9px; font-size:13px; }
-    button.primary:disabled { opacity:0.5; cursor:wait; }
-    button.ghost { background:#1e293b; cursor:pointer; font-size:11px; padding:4px 6px; }
-    button.del { background:#3f1d24; color:#fca5a5; border-color:#7f1d1d; width:auto; padding:2px 7px; cursor:pointer; font-size:11px; }
-    .lc-item { border:1px solid var(--border); border-radius:6px; padding:7px; margin-bottom:6px; background:#0f172a; }
-    .lc-head { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:5px; }
-    #viewport { position:relative; width:100%; height:100%; }
-    #hud { position:absolute; top:12px; left:12px; background:rgba(15,23,42,.86); border:1px solid var(--border); border-radius:8px; padding:8px 12px; font-size:12px; pointer-events:none; }
-    #viewTools { position:absolute; top:12px; right:12px; background:rgba(15,23,42,.88); border:1px solid var(--border); border-radius:8px; padding:8px 10px; width:215px; font-size:11px; display:flex; flex-direction:column; gap:6px; }
-    #bottom { background:var(--panel); border-top:1px solid var(--border); padding:10px 14px; display:grid; grid-template-columns:280px 1fr 440px; gap:12px; overflow:hidden; }
-    .audit-list { display:flex; flex-direction:column; gap:5px; overflow-y:auto; max-height:195px; }
-    .audit-item { background:#0b1220; border:1px solid var(--border); border-radius:6px; padding:5px 8px; display:flex; justify-content:space-between; align-items:center; font-size:11px; }
-    .badge { padding:2px 6px; border-radius:4px; font-weight:700; font-size:10px; }
-    .PASS { background:#14532d; color:#86efac; }
-    .WARN { background:#78350f; color:#fde68a; }
-    table { width:100%; border-collapse:collapse; font-size:11px; }
-    th, td { border:1px solid var(--border); padding:3px 4px; text-align:right; }
-    th { background:#0f172a; color:var(--muted); position:sticky; top:0; }
-    td input { padding:2px 3px; border:none; background:transparent; text-align:right; width:100%; }
-    .tbl-wrap { max-height:125px; overflow-y:auto; margin-top:5px; }
-    .esl-wrap { max-height:195px; overflow-y:auto; background:#0b1220; border:1px solid var(--border); border-radius:6px; }
-    .esl-row { cursor:pointer; }
-    .esl-row:hover, .esl-row.active { background:#1e3a5f; }
-    svg { width:100%; height:190px; background:#0b1220; border:1px solid var(--border); border-radius:6px; }
-    .tabs { display:flex; gap:6px; margin-bottom:5px; }
-    .tabs button { width:auto; padding:3px 8px; font-size:11px; }
-    .tabs button.active { background:var(--accent); color:#082f49; font-weight:700; border-color:var(--accent); }
-  </style>
+  <title>WHT-HTO Studio v4.0 — CAE 3D Static & Dynamic TO</title>
+  <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">WH</div>
+      <h1>WHT-HTO Studio <span style="font-weight:400;color:var(--muted);font-size:11px">v4.0</span></h1>
+      <span class="brand-sub">3D Static (6-DoF/SPCD) · Dynamic ESL &amp; Beyond-ESL · OptiStruct-Grade Constraints</span>
+    </div>
+    <div class="toolbar-group">
+      <button class="tb-btn" id="btnViewXY" type="button" title="XY 평면 뷰 (단축키 1)">XY</button>
+      <button class="tb-btn" id="btnViewYZ" type="button" title="YZ 평면 뷰 (단축키 2)">YZ</button>
+      <button class="tb-btn" id="btnViewZX" type="button" title="ZX 평면 뷰 (단축키 3)">ZX</button>
+      <button class="tb-btn" id="btnViewIso" type="button" title="등각 뷰 (단축키 0)">Iso</button>
+      <button class="tb-btn" id="btnFit" type="button" title="화면 맞춤 (단축키 F)">Fit</button>
+      <button class="tb-btn" id="btnProj" type="button" title="원근/직교 투영 전환 (단축키 P)">Persp</button>
+      <span class="toolbar-sep"></span>
+      <label style="margin:0;font-size:10.5px;white-space:nowrap">마우스</label>
+      <select id="mousePreset" class="tb-select" title="CAE 마우스 조작 프리셋">
+        <option value="hypermesh" selected>HyperMesh</option>
+        <option value="ansys">Ansys</option>
+        <option value="orbit">Orbit</option>
+      </select>
+      <span class="toolbar-sep"></span>
+      <button class="tb-btn" id="btnTheme" type="button" title="라이트/다크 테마 전환">☀ Light</button>
+    </div>
+  </header>
+
   <aside>
-    <div>
-      <h1>WHT-HTO Studio</h1>
-      <div style="font-size:11px;color:var(--muted)">6-DoF Multi-Load/SPCD · 70kgf CSV ESL · 3D Inspection</div>
+    <div class="inspector-tabs">
+      <button class="itab active" data-tab="tabModel" type="button">모델·메시</button>
+      <button class="itab" data-tab="tabMat" type="button">재료·제약</button>
+      <button class="itab" data-tab="tabLoad" type="button">하중·CSV</button>
+      <button class="itab" data-tab="tabSolver" type="button">솔버·고급</button>
     </div>
 
-    <div class="card">
-      <h2>1. 대표 모델 (7종) & 해석 모드</h2>
-      <select id="modelSelect"></select>
-      <div id="modelDesc" style="font-size:11px;color:var(--muted);margin:5px 0;"></div>
+    <div class="inspector-scroll">
+      <!-- TAB 1: 모델 · 메시 -->
+      <section id="tabModel" class="tab-pane active">
+        <div class="card">
+          <h2>1. 대표 모델 (8종)</h2>
+          <select id="modelSelect"></select>
+          <div id="modelDesc" class="hint mt4"></div>
+          <div class="row2 mt6">
+            <div>
+              <label>해석 유형</label>
+              <select id="analysisType">
+                <option value="static" selected>정하중 (Static 6-DoF / SPCD)</option>
+                <option value="dynamic">동하중 (Dynamic ESL / Adjoint)</option>
+              </select>
+            </div>
+            <div>
+              <label>목표 체적비 (vf)</label>
+              <input id="volFrac" type="number" step="0.05" min="0.1" max="0.9" value="0.35" />
+            </div>
+          </div>
+          <div class="row2 mt6">
+            <div>
+              <label>초기 밀도 ρ₀ (0~1)</label>
+              <input id="rhoInit" type="number" step="0.05" min="0.05" max="0.95" value="0.35" />
+            </div>
+            <div>
+              <label>초기 밀도 권장값</label>
+              <div class="hint" style="padding-top:4px">목표 체적비(vf)와 동일 · 자동 동기 (수동 수정 가능)</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>2. 복셀 메시 크기 (수정 시 리셋 확인)</h2>
+          <div class="row3">
+            <div><label>복셀 nx</label><input id="meshNx" type="number" min="3" max="60" value="28" /></div>
+            <div><label>복셀 ny</label><input id="meshNy" type="number" min="2" max="24" value="8" /></div>
+            <div><label>복셀 nz</label><input id="meshNz" type="number" min="2" max="30" value="8" /></div>
+          </div>
+          <div id="meshInfo" class="info-pill"><span>계산 중...</span></div>
+          <div id="meshCost" class="hint mt4"></div>
+          <div id="meshWarn" class="warn-banner"></div>
+          <button class="ghost mt6" id="btnApplyMesh" type="button">↻ 복셀 메시 적용 / 다시 그리기</button>
+        </div>
+
+        <div class="card">
+          <h2>3. 반복수 제어 (최대 제한 없음)</h2>
+          <div id="staticIterBox">
+            <div class="row2">
+              <div>
+                <label>반복수 (기본 20, 제한 없음)</label>
+                <input id="nIter" type="number" min="1" step="1" value="20" />
+              </div>
+              <div>
+                <label>다중 하중 집계</label>
+                <select id="aggregation">
+                  <option value="weighted_sum" selected>Weighted Sum</option>
+                  <option value="ks_minmax">KS Min-Max</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="dynamicIterBox" style="display:none">
+            <div class="row2">
+              <div>
+                <label>Outer ESL 사이클</label>
+                <input id="outerEslIters" type="number" min="1" step="1" value="3" />
+              </div>
+              <div>
+                <label>Inner 반복수 / Outer</label>
+                <input id="innerEslIters" type="number" min="1" step="1" value="20" />
+              </div>
+            </div>
+            <div id="totalIterInfo" class="info-pill mt4"><span>총 반복수: <b>60</b> (3 × 20)</span></div>
+            <div class="row2 mt6">
+              <div>
+                <label>ESL 수렴 허용치 (esl_tol)</label>
+                <input id="eslTol" type="number" step="0.005" min="0" value="0.03" />
+              </div>
+              <div>
+                <label>동적 기법</label>
+                <select id="dynamicMethod">
+                  <option value="esl" selected>Outer ESL (OptiStruct)</option>
+                  <option value="modal_adjoint">Beyond-ESL (Modal Adjoint)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: 재료 · 제조 공정 제약 -->
+      <section id="tabMat" class="tab-pane">
+        <div class="card">
+          <h2>재료 물성 (mm-N-s-MPa-tonne)</h2>
+          <div class="row3">
+            <div><label>E (MPa)</label><input id="eMpa" type="number" step="100" value="70000" /></div>
+            <div><label>포아송비 (ν)</label><input id="nuVal" type="number" step="0.01" min="0" max="0.49" value="0.33" /></div>
+            <div><label>밀도 (kg/m³)</label><input id="rhoKg" type="number" step="50" value="2700" /></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Group 1 · 성형/공정 제약 (상호배타, 최대 1개)</h2>
+          <div class="chk-grid">
+            <label class="chk-row"><input type="checkbox" class="grp1-chk" value="single_draw" /> Single Draw (단일 발형)</label>
+            <label class="chk-row"><input type="checkbox" class="grp1-chk" value="split_draw" /> Split Draw (분할 발형)</label>
+            <label class="chk-row"><input type="checkbox" class="grp1-chk" value="radial_draw" /> Radial Draw (방사형)</label>
+            <label class="chk-row"><input type="checkbox" class="grp1-chk" value="extrusion" /> Extrusion (압출)</label>
+            <label class="chk-row"><input type="checkbox" class="grp1-chk" value="am_overhang" /> AM Overhang (45° 적층)</label>
+          </div>
+          <div id="procDetailBox" class="row3 mt6" style="display:none">
+            <div>
+              <label>공정 축</label>
+              <select id="processAxis">
+                <option value="0">X 축</option>
+                <option value="1">Y 축</option>
+                <option value="2" selected>Z 축</option>
+              </select>
+            </div>
+            <div id="drawRevBox" style="display:none;align-self:end;padding-bottom:4px">
+              <label class="chk-row"><input id="chkDrawReverse" type="checkbox" /> 반대 방향</label>
+            </div>
+            <div id="splitIdxBox" style="display:none">
+              <label>분할 인덱스 (선택)</label>
+              <input id="splitIndex" type="number" min="0" placeholder="중앙 자동" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Group 2 · 대칭 조건 (조합 가능 / Cyclic 배타)</h2>
+          <div class="chk-grid3">
+            <label class="chk-row"><input type="checkbox" id="symX" /> X 대칭</label>
+            <label class="chk-row"><input type="checkbox" id="symY" /> Y 대칭</label>
+            <label class="chk-row"><input type="checkbox" id="symZ" /> Z 대칭</label>
+          </div>
+          <div class="mt6">
+            <label class="chk-row"><input type="checkbox" id="symCyclic" /> Cyclic 회전 대칭 (평면 대칭과 배타)</label>
+            <div id="cyclicBox" class="row2 mt4" style="display:none">
+              <div><label>섹터 수 (Order)</label><input id="cyclicOrder" type="number" min="2" max="16" value="4" /></div>
+              <div>
+                <label>회전 축</label>
+                <select id="cyclicAxis"><option value="0" selected>X</option><option value="1">Y</option><option value="2">Z</option></select>
+              </div>
+            </div>
+          </div>
+          <div id="mfgConflictWarn" class="warn-banner"></div>
+        </div>
+
+        <div class="card">
+          <h2>Group 3 · 부재 치수 제약 (독립 조합 가능)</h2>
+          <div class="row2">
+            <div>
+              <label class="chk-row"><input type="checkbox" id="chkMindim" /> MINDIM 최소 치수 (복셀)</label>
+              <input id="mindimVoxels" class="mt4" type="number" min="1" max="8" value="1" disabled />
+            </div>
+            <div>
+              <label class="chk-row"><input type="checkbox" id="chkMaxdim" /> MAXDIM 최대 치수 (mm)</label>
+              <input id="maxdimMm" class="mt4" type="number" min="1" step="5" value="60" disabled />
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>응답 제약 (고유진동수 / 응력 — 자동 NLopt)</h2>
+          <div class="row2">
+            <div>
+              <label class="chk-row"><input type="checkbox" id="chkMinFreq" /> f1 하한 (Hz)</label>
+              <input id="minFreqHz" class="mt4" type="number" min="1" step="10" value="80" disabled />
+            </div>
+            <div>
+              <label class="chk-row"><input type="checkbox" id="chkMaxStress" /> 응력 상한 (MPa)</label>
+              <input id="maxStressMpa" class="mt4" type="number" min="1" step="10" value="250" disabled />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: 하중 · 6축 CSV 프로파일 -->
+      <section id="tabLoad" class="tab-pane">
+        <div class="card" id="staticPanel">
+          <h2>
+            <span>정하중 멀티 로드 케이스 (6-DoF)</span>
+            <button class="ghost" id="btnAddLC" type="button" style="width:auto">+ 케이스</button>
+          </h2>
+          <div id="lcContainer"></div>
+          <div class="mt6">
+            <label>공통 하중 배율 (load_scale)</label>
+            <input id="staticLoadScale" type="number" step="0.1" min="0.05" value="1.0" />
+          </div>
+        </div>
+
+        <div class="card" id="dynamicPanel" style="display:none">
+          <h2>동하중 6축 CSV 프로파일 &amp; 스케일</h2>
+          <div class="row2">
+            <div>
+              <label>기본 70 kgf CSV 프리셋</label>
+              <select id="dynSource"></select>
+            </div>
+            <div>
+              <label>전역 배율 (load_scale)</label>
+              <input id="loadScale" type="number" step="0.1" min="0.05" value="1.0" />
+            </div>
+          </div>
+
+          <div class="mt6" style="border:1px dashed var(--border);border-radius:6px;padding:7px">
+            <label style="font-weight:600;color:var(--text)">외부 CSV 업로드 (6축 Fx,Fy,Fz,Mx,My,Mz)</label>
+            <div class="row2 mt4">
+              <select id="csvUnits">
+                <option value="mm_N_s" selected>mm-N-s (내부 표준)</option>
+                <option value="mujoco_si">MuJoCo SI (N·m → N·mm)</option>
+              </select>
+              <button class="ghost" id="btnTriggerUpload" type="button">📂 CSV 파일 선택</button>
+            </div>
+            <input id="csvFileInput" type="file" accept=".csv,text/csv" style="display:none" />
+            <div id="profileMeta" class="hint mt4"></div>
+          </div>
+
+          <div class="mt8">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+              <label style="margin:0;font-weight:600;color:var(--text)">6축 개별 스케일 계수 (그래프 실시간 반영)</label>
+              <button class="ghost" id="btnResetScales" type="button" style="width:auto;padding:2px 6px">1.0 리셋</button>
+            </div>
+            <div class="scale-grid">
+              <div><label><span class="axis-tag" style="background:#ef4444"></span>sx (Fx)</label><input id="scaleFx" type="number" step="0.1" value="1.0" /></div>
+              <div><label><span class="axis-tag" style="background:#22c55e"></span>sy (Fy)</label><input id="scaleFy" type="number" step="0.1" value="1.0" /></div>
+              <div><label><span class="axis-tag" style="background:#38bdf8"></span>sz (Fz)</label><input id="scaleFz" type="number" step="0.1" value="1.0" /></div>
+              <div><label><span class="axis-tag" style="background:#f97316"></span>sMx (Mx)</label><input id="scaleMx" type="number" step="0.1" value="1.0" /></div>
+              <div><label><span class="axis-tag" style="background:#a855f7"></span>sMy (My)</label><input id="scaleMy" type="number" step="0.1" value="1.0" /></div>
+              <div><label><span class="axis-tag" style="background:#eab308"></span>sMz (Mz)</label><input id="scaleMz" type="number" step="0.1" value="1.0" /></div>
+            </div>
+            <div class="hint mt4">세부 행 편집 테이블은 제외되며, 하단 도크의 힘(Fx,Fy,Fz)·모멘트(Mx,My,Mz) 상대 크기 그래프와 스케일 계수로 조정합니다.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: 솔버 · 정규화 · 고급 -->
+      <section id="tabSolver" class="tab-pane">
+        <div class="card">
+          <h2>최적화기 &amp; 물리 솔버</h2>
+          <div class="row2">
+            <div>
+              <label>최적화기</label>
+              <select id="optimizer">
+                <option value="nlopt_mma" selected>NLopt MMA</option>
+                <option value="nlopt_ccsaq">NLopt CCSAQ</option>
+                <option value="oc">OC</option>
+              </select>
+            </div>
+            <div>
+              <label>물리 솔버</label>
+              <select id="solverMode">
+                <option value="auto" selected>Auto (자동)</option>
+                <option value="fem_3d">3D FEM</option>
+                <option value="hidenn_pcg">HiDeNN-PCG (0 B K)</option>
+                <option value="hidenn_td">HiDeNN-TD (1D PGD)</option>
+              </select>
+            </div>
+          </div>
+          <div class="chk-grid mt6">
+            <label class="chk-row"><input id="chkChidenn" type="checkbox" /> C-HiDeNN 패치 (p=2)</label>
+            <label class="chk-row"><input id="chkFastIter" type="checkbox" checked /> 반복 가속 (Fast HiDeNN)</label>
+            <label class="chk-row"><input id="chkInertiaSens" type="checkbox" checked /> 관성 민감도 포함</label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>목적함수 · 하중 정규화 (Normalization)</h2>
+          <label class="chk-row"><input id="chkNormLoadcases" type="checkbox" /> 멀티 로드케이스 초기 컴플라이언스 정규화 (normalize_loadcases)</label>
+          <div class="hint mt4">정하중·동하중 모두 로드케이스가 2개 이상일 때 적용됩니다. 케이스 간 하중 크기 차이가 크면(예: 10배 이상, 힘+SPCD 혼합) 켜는 것을 권장합니다.</div>
+          <div class="row2 mt6">
+            <div>
+              <label>MMA 목적 스케일 (mma_obj_scale)</label>
+              <input id="mmaObjScale" type="number" step="1" min="0.01" value="10.0" />
+            </div>
+            <div>
+              <label>권장값</label>
+              <div class="hint" style="padding-top:4px">권장 10~100 · 기본 10.0</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>프레임 저장 / Kratos 검증</h2>
+          <div class="hint">
+            최적화 중 <code>active_flat_idx + uint8 Base64</code>로 압축해 전 반복 프레임을 보관합니다.
+            완료 후 하단 <b>Kratos 검증</b> 버튼으로 독립 고유치 해석을 실행할 수 있습니다.
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="sidebar-footer">
+      <div id="progressWrap" class="progress-wrap"><div id="progressFill" class="progress-fill"></div></div>
+      <div id="progressText" class="hint" style="display:none"></div>
+      <div class="run-bar">
+        <button id="btnRun" class="primary" type="button">▶ 위상최적화 실행</button>
+        <button id="btnCancel" class="danger" type="button" style="display:none">■ 중지</button>
+      </div>
+      <div class="run-subbar">
+        <button id="btnContinue" class="ghost" type="button" disabled title="현재 결과에서 1회 추가 반복">+1 반복 진행</button>
+        <button id="btnReset" class="ghost" type="button" title="최적화 결과·프레임 초기화">↺ 초기화</button>
+      </div>
+      <div class="export-row">
+        <button class="ghost" id="btnExportStl" type="button" disabled title="CAD STL 내보내기">STL</button>
+        <button class="ghost" id="btnExportVtk" type="button" disabled title="ParaView VTK 내보내기">VTK</button>
+        <button class="ghost" id="btnExportKratos" type="button" disabled title="Kratos 케이스 ZIP 내보내기">Kratos</button>
+        <button class="ghost" id="btnVerifyKratos" type="button" disabled title="Kratos 10.4.4 독립 검증">검증</button>
+      </div>
       <div class="row2">
-        <div><label>해석 유형</label>
-          <select id="analysisType"><option value="dynamic">동하중 (Dynamic ESL)</option><option value="static">정하중 (Multi-Load / SPCD)</option></select>
-        </div>
-        <div><label>목표 체적비</label><input id="volFrac" type="number" step="0.05" min="0.15" max="0.85" value="0.35" /></div>
+        <button class="ghost" id="btnExportJson" type="button" disabled>⬇ JSON 리포트</button>
+        <button class="ghost" id="btnExportEsl" type="button" disabled>⬇ ESL CSV</button>
       </div>
-    </div>
-
-    <div class="card">
-      <h2>2. 물성 (mm-N-s) & 제조 제약</h2>
-      <div class="row3">
-        <div><label>E (MPa)</label><input id="eMpa" type="number" value="70000" /></div>
-        <div><label>밀도(kg/m³)</label><input id="rhoKg" type="number" value="2700" /></div>
-        <div><label>반복수</label><input id="nIter" type="number" min="2" max="30" value="8" /></div>
-      </div>
-      <div class="row2" style="margin-top:6px">
-        <div><label>대칭 조건</label>
-          <select id="symmetry"><option value="1-pln-y">1-pln-y</option><option value="none">없음</option><option value="1-pln-z">1-pln-z</option><option value="2-pln-yz">2-pln-yz</option></select>
-        </div>
-        <div><label>제조 공정</label>
-          <select id="process"><option value="none">없음</option><option value="single_draw">주조(Draw)</option><option value="extrusion">압출(Extrusion)</option><option value="am_overhang">3D프린팅(45° AM)</option></select>
-        </div>
-      </div>
-    </div>
-
-    <div class="card" id="staticPanel">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-        <h2 style="margin:0">3. 정하중 멀티 로드 케이스 (6-DoF)</h2>
-        <button class="ghost" id="btnAddLC" type="button" style="width:auto">+ 케이스 추가</button>
-      </div>
-      <div id="lcContainer"></div>
-    </div>
-
-    <div class="card" id="dynamicPanel">
-      <h2>3. 동적 거동 CSV 프리셋 & ESL 설정</h2>
-      <div class="row2" style="margin-bottom:6px">
-        <div><label>동하중 프리셋 (70 kgf CSV)</label>
-          <select id="dynSource">
-            <option value="shank_running_70kg.csv">70kgf 종아리 달리기 (CSV)</option>
-            <option value="shank_walking_70kg.csv">70kgf 종아리 보행 (CSV)</option>
-            <option value="thigh_running_70kg.csv">70kgf 허벅지 달리기 (CSV)</option>
-            <option value="ankle_multigait_70kg.csv">70kgf 발목 복합보행 (CSV)</option>
-            <option value="leg_jump_landing_70kg.csv">70kgf 점프 착지 3.2BW (CSV)</option>
-            <option value="half_sine">Half-Sine 충격파</option>
-            <option value="sine">Harmonic 사인파</option>
-            <option value="custom_table">사용자 테이블 직접 입력</option>
-          </select>
-        </div>
-        <div><label>하중 배율 (Scale)</label><input id="loadScale" type="number" step="0.1" min="0.1" max="5.0" value="1.0" /></div>
-      </div>
-      <div style="display:flex;gap:6px;margin-top:4px">
-        <button class="ghost" id="btnLoadPreview" type="button">CSV → 테이블 불러오기</button>
-        <button class="ghost" id="btnAddRow" type="button">+ 테이블 행 추가</button>
-      </div>
-      <div class="tbl-wrap">
-        <table>
-          <thead><tr><th>t(s)</th><th>Fx(N)</th><th>Fz(N)</th><th>My(Nmm)</th></tr></thead>
-          <tbody id="loadTableBody"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <button id="btnRun" class="primary" type="button">▶ 위상최적화 실행 (Real Physics)</button>
-    <div class="row2">
-      <button class="ghost" id="btnExportJson" type="button">⬇ 검증 JSON 저장</button>
-      <button class="ghost" id="btnExportEsl" type="button">⬇ ESL CSV 저장</button>
     </div>
   </aside>
 
-  <main>
+  <section class="workspace">
     <div id="viewport">
-      <div id="hud">모델을 선택하고 <b>위상최적화 실행</b>을 누르세요.</div>
+      <div id="offlineBanner" class="offline-banner">Three.js CDN 로드 실패 — 인터넷 연결을 확인하세요.</div>
+      <div id="hud">모델을 선택하면 설계영역 복셀이 즉시 표시됩니다.</div>
       <div id="viewTools">
-        <div style="font-weight:700;color:var(--accent)">3D 단면 & 밀도 체크</div>
-        <div><label>밀도 임계값: <b id="lblRho">0.45</b></label><input id="slRho" type="range" min="0.15" max="0.85" step="0.05" value="0.45" /></div>
-        <div><label>X 단면 절단: <b id="lblClipX">100%</b></label><input id="slClipX" type="range" min="15" max="100" step="5" value="100" /></div>
-        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="chkBBox" type="checkbox" checked style="width:auto" /> 설계영역 와이어프레임 표시</label>
-        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="chkAllArrows" type="checkbox" style="width:auto" /> 전체 로드/ESL 화살표 표시</label>
+        <div class="vt-title" id="vtToggle"><span>표시 · 3축 단면</span><span id="vtArrow">▾</span></div>
+        <div id="vtBody" style="display:flex;flex-direction:column;gap:5px">
+          <div>
+            <label>스칼라 필드</label>
+            <select id="fieldMode">
+              <option value="strain_energy" selected>변형 에너지 (pasteljet)</option>
+              <option value="density">상대 밀도 (ρ)</option>
+              <option value="regions">영역 구분 (Load/BC/설계/비설계)</option>
+            </select>
+          </div>
+          <div>
+            <label>밀도 임계값: <b id="lblRho">0.45</b></label>
+            <input id="slRho" type="range" min="0.10" max="0.90" step="0.05" value="0.45" />
+          </div>
+          <div>
+            <label style="display:flex;justify-content:space-between"><span>X 단면: <b id="lblClipX">100%</b></span><span style="display:flex;gap:3px;align-items:center"><input id="flipX" type="checkbox" />반전</span></label>
+            <input id="slClipX" type="range" min="10" max="100" step="5" value="100" />
+          </div>
+          <div>
+            <label style="display:flex;justify-content:space-between"><span>Y 단면: <b id="lblClipY">100%</b></span><span style="display:flex;gap:3px;align-items:center"><input id="flipY" type="checkbox" />반전</span></label>
+            <input id="slClipY" type="range" min="10" max="100" step="5" value="100" />
+          </div>
+          <div>
+            <label style="display:flex;justify-content:space-between"><span>Z 단면: <b id="lblClipZ">100%</b></span><span style="display:flex;gap:3px;align-items:center"><input id="flipZ" type="checkbox" />반전</span></label>
+            <input id="slClipZ" type="range" min="10" max="100" step="5" value="100" />
+          </div>
+          <div class="chk-grid mt4">
+            <label class="chk-row"><input id="chkBBox" type="checkbox" checked /> 경계박스</label>
+            <label class="chk-row"><input id="chkGhost" type="checkbox" /> 설계 고스트</label>
+            <label class="chk-row"><input id="chkEdges" type="checkbox" checked /> 요소 엣지</label>
+            <label class="chk-row"><input id="chkAllArrows" type="checkbox" /> 전체 화살표</label>
+          </div>
+          <div class="mt4">
+            <div style="display:flex;gap:4px">
+              <button class="ghost" id="btnSelectMode" type="button" style="flex:1">하중 영역 편집</button>
+              <button class="ghost" id="btnClearLoadSel" type="button" style="flex:1" title="선택 초기화 시 기본 끝단면으로 복원">기본면 복원</button>
+            </div>
+            <div id="loadSelInfo" class="hint mt4">기본 하중면 (+x 끝단면) 사용 중 · 편집 모드에서 요소를 클릭해 영역 조정</div>
+          </div>
+        </div>
       </div>
+
+      <div class="colorbar-box">
+        <div class="cb-bar" id="cbBar"></div>
+        <div class="cb-labels"><span>0.0</span><span id="cbTitle">변형 에너지 (정규화)</span><span>1.0</span></div>
+        <div id="regionLegend" style="display:none;margin-top:4px;font-size:10px;line-height:1.5">
+          <span><i style="display:inline-block;width:9px;height:9px;background:#ef4444;border:1px solid #0003"></i> Load (하중 접촉 요소)</span>
+          <span><i style="display:inline-block;width:9px;height:9px;background:#06b6d4;border:1px solid #0003"></i> BC (고정 접촉 요소)</span>
+          <span><i style="display:inline-block;width:9px;height:9px;background:#f59e0b;border:1px solid #0003"></i> 비설계</span>
+          <span><i style="display:inline-block;width:9px;height:9px;background:#60a5fa;border:1px solid #0003"></i> 설계</span>
+        </div>
+      </div>
+      <div class="mouse-hint" id="mouseHint">HyperMesh: 휠버튼 회전 · 우클릭 이동 · 휠 줌</div>
+      <canvas id="triadCanvas" width="108" height="108"></canvas>
     </div>
+
     <div id="bottom">
-      <div>
-        <h2>엔지니어링 검증 체크리스트</h2>
-        <div class="audit-list" id="auditList">
-          <div class="audit-item"><span>실행 대기 중</span><span class="badge PASS">READY</span></div>
-        </div>
+      <div class="playback-bar">
+        <button class="ghost" id="btnPlay" type="button" disabled title="재생/일시정지 (Space)">▶ 재생</button>
+        <input id="slFrame" class="playback-slider" type="range" min="0" max="0" value="0" disabled />
+        <select id="playSpeed" style="width:70px;padding:2px 4px;font-size:11px">
+          <option value="500">0.5× 느림</option>
+          <option value="220" selected>1× 보통</option>
+          <option value="90">2.5× 빠름</option>
+        </select>
+        <span id="pbInfo" class="pb-info">프레임 없음</span>
       </div>
-      <div>
-        <div class="tabs">
-          <button id="tabTs" class="ghost active" type="button">시계열 하중 & ESL</button>
-          <button id="tabConv" class="ghost" type="button">컴플라이언스 수렴 곡선</button>
+
+      <div class="bottom-grid">
+        <div class="bottom-pane">
+          <h2><span>엔지니어링 검증 체크리스트</span><span id="kratosBadge" class="badge INFO" style="display:none">KRATOS</span></h2>
+          <div class="audit-list" id="auditList">
+            <div class="audit-item"><span>실행 대기 중</span><span class="badge INFO">READY</span></div>
+          </div>
         </div>
-        <svg id="chartSvg" viewBox="0 0 600 180"></svg>
-      </div>
-      <div>
-        <h2>추출된 ESL 등가정하중 / 적용 로드케이스 (클릭 → 3D 화살표)</h2>
-        <div class="esl-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>시점(ms)</th><th>Fx(N)</th><th>Fz(N)</th><th>My(Nm)</th><th>관성(N)</th></tr></thead>
-            <tbody id="eslTableBody"><tr><td colspan="6" style="text-align:center;color:#94a3b8">실행 후 추출된 ESL 하중이 표시됩니다.</td></tr></tbody>
-          </table>
+
+        <div class="bottom-pane">
+          <div class="chart-tabs">
+            <button id="tabConv" class="ghost active" type="button">수렴 곡선 (2축)</button>
+            <button id="tabProfile" class="ghost" type="button">6축 힘·모멘트 프로파일</button>
+            <button id="tabOuter" class="ghost" type="button">Outer ESL 로그</button>
+          </div>
+          <div class="chart-area">
+            <svg id="convSvg" class="chart-svg" viewBox="0 0 600 175"></svg>
+            <div id="profileChartsBox" class="dual-chart-grid" style="display:none">
+              <div class="chart-box">
+                <div class="chart-box-title">
+                  <span>힘 상대 크기 (N)</span>
+                  <span style="display:flex;gap:5px">
+                    <label class="chk-row" style="font-size:9.5px"><input type="checkbox" class="vis-chk" data-k="Fx" checked /><span style="color:#ef4444">Fx</span></label>
+                    <label class="chk-row" style="font-size:9.5px"><input type="checkbox" class="vis-chk" data-k="Fy" checked /><span style="color:#22c55e">Fy</span></label>
+                    <label class="chk-row" style="font-size:9.5px"><input type="checkbox" class="vis-chk" data-k="Fz" checked /><span style="color:#38bdf8">Fz</span></label>
+                  </span>
+                </div>
+                <svg id="forceSvg" class="chart-svg" viewBox="0 0 380 135"></svg>
+              </div>
+              <div class="chart-box">
+                <div class="chart-box-title">
+                  <span>모멘트 상대 크기 (N·m)</span>
+                  <span style="display:flex;gap:5px">
+                    <label class="chk-row" style="font-size:9.5px"><input type="checkbox" class="vis-chk" data-k="Mx" checked /><span style="color:#f97316">Mx</span></label>
+                    <label class="chk-row" style="font-size:9.5px"><input type="checkbox" class="vis-chk" data-k="My" checked /><span style="color:#a855f7">My</span></label>
+                    <label class="chk-row" style="font-size:9.5px"><input type="checkbox" class="vis-chk" data-k="Mz" checked /><span style="color:#eab308">Mz</span></label>
+                  </span>
+                </div>
+                <svg id="momentSvg" class="chart-svg" viewBox="0 0 380 135"></svg>
+              </div>
+            </div>
+            <div id="outerLogBox" class="esl-wrap" style="display:none">
+              <table>
+                <thead><tr><th>Outer</th><th>Inner</th><th>f1(Hz)</th><th>DAF</th><th>ΔESL</th><th>Δρ</th><th>C(N·mm)</th></tr></thead>
+                <tbody id="outerLogBody"><tr><td colspan="7" style="text-align:center;color:var(--muted)">동하중 실행 후 Outer ESL 이력이 표시됩니다.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="bottom-pane">
+          <h2>추출된 ESL / 적용 로드케이스 (클릭 → 3D 화살표)</h2>
+          <div class="esl-wrap">
+            <table>
+              <thead><tr><th style="text-align:left">ID</th><th>시점(ms)</th><th>Fx(N)</th><th>Fz(N)</th><th>My(Nm)</th><th>관성(N)</th></tr></thead>
+              <tbody id="eslTableBody"><tr><td colspan="6" style="text-align:center;color:var(--muted)">실행 후 로드케이스가 표시됩니다.</td></tr></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
-  </main>
+  </section>
+
+  <div id="toastContainer"></div>
 
   <script type="importmap">
-    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/" } }
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
   </script>
-  <script type="module">
-    import * as THREE from "three";
-    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-
-    const container = document.getElementById("viewport");
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b1220);
-    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 1, 5000);
-    camera.position.set(420, -340, 260);
-    camera.up.set(0, 0, 1);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(container.clientWidth, container.clientHeight);
-    container.appendChild(renderer.domElement);
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-
-    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const dl1 = new THREE.DirectionalLight(0xffffff, 0.9); dl1.position.set(300, -400, 500); scene.add(dl1);
-    const dl2 = new THREE.DirectionalLight(0x38bdf8, 0.35); dl2.position.set(-300, 300, -200); scene.add(dl2);
-    scene.add(new THREE.AxesHelper(120));
-
-    let voxelMesh = null;
-    let bboxWire = null;
-    let arrowGroup = new THREE.Group();
-    scene.add(arrowGroup);
-    let lastResult = null;
-    let activeChartTab = "ts";
-
-    function infernoColor(t) {
-      const c = Math.max(0, Math.min(1, t));
-      return new THREE.Color(Math.min(1, 0.05 + 1.8 * c), Math.min(1, Math.max(0, 1.5 * c - 0.35)), Math.min(1, Math.max(0, 0.55 - 0.8 * Math.abs(c - 0.35))));
-    }
-
-    function clearArrows() {
-      while (arrowGroup.children.length > 0) arrowGroup.remove(arrowGroup.children[0]);
-    }
-
-    function showArrows(arrowsList, activeIdx = 0) {
-      clearArrows();
-      if (!arrowsList || arrowsList.length === 0) return;
-      const showAll = document.getElementById("chkAllArrows").checked;
-      arrowsList.forEach((a, idx) => {
-        if (!showAll && idx !== activeIdx) return;
-        const fv = new THREE.Vector3(...a.force);
-        if (fv.length() > 1e-6) {
-          const color = idx === activeIdx ? 0xff4444 : 0xf59e0b;
-          arrowGroup.add(new THREE.ArrowHelper(fv.clone().normalize(), new THREE.Vector3(...a.origin), 95, color, 22, 12));
-        }
-      });
-    }
-
-    function rebuildVoxelsFromFilter() {
-      if (!lastResult) return;
-      if (voxelMesh) { scene.remove(voxelMesh); voxelMesh.geometry.dispose(); voxelMesh.material.dispose(); voxelMesh = null; }
-      if (bboxWire) { scene.remove(bboxWire); bboxWire.geometry.dispose(); bboxWire.material.dispose(); bboxWire = null; }
-
-      const rhoCut = +document.getElementById("slRho").value;
-      const clipPct = +document.getElementById("slClipX").value / 100.0;
-      const xMax = lastResult.bbox[0] * clipPct;
-      const filtered = lastResult.voxels.filter(v => (v.rho ?? 1.0) >= rhoCut && v.x <= xMax + 1e-6);
-
-      if (filtered.length > 0) {
-        const [dx, dy, dz] = lastResult.voxel_size;
-        const geo = new THREE.BoxGeometry(dx * 0.97, dy * 0.97, dz * 0.97);
-        const mat = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.15 });
-        voxelMesh = new THREE.InstancedMesh(geo, mat, filtered.length);
-        const dummy = new THREE.Object3D();
-        for (let i = 0; i < filtered.length; i++) {
-          const v = filtered[i];
-          dummy.position.set(v.x, v.y, v.z);
-          dummy.updateMatrix();
-          voxelMesh.setMatrixAt(i, dummy.matrix);
-          voxelMesh.setColorAt(i, infernoColor(v.val));
-        }
-        voxelMesh.instanceMatrix.needsUpdate = true;
-        if (voxelMesh.instanceColor) voxelMesh.instanceColor.needsUpdate = true;
-        scene.add(voxelMesh);
-      }
-
-      if (document.getElementById("chkBBox").checked) {
-        const [Lx, Ly, Lz] = lastResult.bbox;
-        const bgeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(Lx, Ly, Lz));
-        bboxWire = new THREE.LineSegments(bgeo, new THREE.LineBasicMaterial({ color: 0x475569 }));
-        bboxWire.position.set(Lx * 0.5, 0, 0);
-        scene.add(bboxWire);
-      }
-      document.getElementById("hud").innerHTML =
-        `<b>[${lastResult.model.id}] ${lastResult.model.name}</b> · 표시 복셀: ${filtered.length} · 질량: ${lastResult.metrics.mass_g} g · f1: ${lastResult.metrics.f1_hz} Hz · 최대변위: ${lastResult.metrics.max_disp_mm} mm`;
-    }
-
-    function renderActiveChart() {
-      const svg = document.getElementById("chartSvg");
-      if (!lastResult) return;
-      if (activeChartTab === "conv") {
-        const hist = lastResult.metrics.compliance_history || [];
-        if (hist.length < 2) { svg.innerHTML = '<text x="20" y="90" fill="#94a3b8" font-size="13">반복 이력이 2회 미만입니다.</text>'; return; }
-        const cMax = Math.max(...hist, 1e-9), cMin = Math.min(...hist);
-        const span = Math.max(cMax - cMin, 1e-9);
-        const pts = hist.map((c, i) => `${(30 + (i / (hist.length - 1)) * 540).toFixed(1)},${(155 - ((c - cMin) / span) * 130).toFixed(1)}`).join(" ");
-        svg.innerHTML = `<polyline fill="none" stroke="#22c55e" stroke-width="2.2" points="${pts}"/><text x="30" y="18" fill="#86efac" font-size="11">Compliance: ${hist[0]} → ${hist[hist.length - 1]} N·mm</text>`;
-      } else {
-        const ts = lastResult.timeseries;
-        if (ts.t_ms.length < 2) { svg.innerHTML = '<text x="20" y="90" fill="#94a3b8" font-size="13">정하중 멀티 로드케이스 모드 (우측 테이블 확인)</text>'; return; }
-        const tMax = Math.max(...ts.t_ms, 1);
-        const fMax = Math.max(...ts.Fx.map(Math.abs), ...ts.Fz.map(Math.abs), 1);
-        const pts = ts.t_ms.map((t, i) => `${(20 + (t / tMax) * 560).toFixed(1)},${(90 - (ts.Fx[i] / fMax) * 72).toFixed(1)}`).join(" ");
-        const eslLines = ts.esl_t_ms.map((et, k) => {
-          const x = (20 + (et / tMax) * 560).toFixed(1);
-          return `<line x1="${x}" y1="12" x2="${x}" y2="168" stroke="#ef4444" stroke-dasharray="4 3" stroke-width="1.6"/><text x="${+x+3}" y="22" fill="#fca5a5" font-size="10">E${k+1}</text>`;
-        }).join("");
-        svg.innerHTML = `<line x1="20" y1="90" x2="580" y2="90" stroke="#334155"/><polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${pts}"/>${eslLines}`;
-      }
-    }
-
-    function renderAudit(checks) {
-      const box = document.getElementById("auditList");
-      box.innerHTML = "";
-      checks.forEach(c => {
-        const div = document.createElement("div");
-        div.className = "audit-item";
-        div.innerHTML = `<div><div style="font-weight:600">${c.name}</div><div style="color:var(--muted);font-size:10px">${c.value}</div></div><span class="badge ${c.status}">${c.status}</span>`;
-        box.appendChild(div);
-      });
-    }
-
-    function renderEslTable(cases, arrows) {
-      const tb = document.getElementById("eslTableBody");
-      tb.innerHTML = "";
-      cases.forEach((c, idx) => {
-        const tr = document.createElement("tr");
-        tr.className = "esl-row" + (idx === 0 ? " active" : "");
-        const myDisp = c.mode === "SPCD" ? `${c.My_Nmm}°` : `${(c.My_Nmm / 1000).toFixed(1)}`;
-        tr.innerHTML = `<td style="text-align:left"><b>${c.esl_id}</b></td><td>${c.t_ms}</td><td>${c.Fx_N}</td><td>${c.Fz_N}</td><td>${myDisp}</td><td>${c.inertia_norm_N}</td>`;
-        tr.onclick = () => {
-          document.querySelectorAll(".esl-row").forEach(el => el.classList.remove("active"));
-          tr.classList.add("active");
-          showArrows(arrows, idx);
-        };
-        tb.appendChild(tr);
-      });
-    }
-
-    document.getElementById("slRho").oninput = (e) => { document.getElementById("lblRho").textContent = (+e.target.value).toFixed(2); rebuildVoxelsFromFilter(); };
-    document.getElementById("slClipX").oninput = (e) => { document.getElementById("lblClipX").textContent = `${e.target.value}%`; rebuildVoxelsFromFilter(); };
-    document.getElementById("chkBBox").onchange = rebuildVoxelsFromFilter;
-    document.getElementById("chkAllArrows").onchange = () => { if (lastResult) showArrows(lastResult.load_arrows, 0); };
-    document.getElementById("tabTs").onclick = () => { activeChartTab = "ts"; document.getElementById("tabTs").classList.add("active"); document.getElementById("tabConv").classList.remove("active"); renderActiveChart(); };
-    document.getElementById("tabConv").onclick = () => { activeChartTab = "conv"; document.getElementById("tabConv").classList.add("active"); document.getElementById("tabTs").classList.remove("active"); renderActiveChart(); };
-
-    function downloadText(filename, content, mime) {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([content], { type: mime }));
-      a.download = filename; a.click();
-    }
-    document.getElementById("btnExportJson").onclick = () => {
-      if (!lastResult) return;
-      const summary = { model: lastResult.model, metrics: lastResult.metrics, audit_checks: lastResult.audit_checks, extracted_esl_loadcases: lastResult.extracted_esl_loadcases };
-      downloadText(`wht_hto_${lastResult.model.id}_report.json`, JSON.stringify(summary, null, 2), "application/json");
-    };
-    document.getElementById("btnExportEsl").onclick = () => {
-      if (!lastResult) return;
-      const hdr = "esl_id,mode,t_ms,Fx_N,Fy_N,Fz_N,Mx_Nmm,My_Nmm,Mz_Nmm,inertia_norm_N
-";
-      const rows = lastResult.extracted_esl_loadcases.map(c => `${c.esl_id},${c.mode},${c.t_ms},${c.Fx_N},${c.Fy_N},${c.Fz_N},${c.Mx_Nmm},${c.My_Nmm},${c.Mz_Nmm},${c.inertia_norm_N}`).join("
-");
-      downloadText(`wht_hto_${lastResult.model.id}_esl.csv`, hdr + rows, "text/csv");
-    };
-
-    function animate() { requestAnimationFrame(animate); controls.update(); renderer.render(scene, camera); }
-    animate();
-    window.addEventListener("resize", () => {
-      camera.aspect = container.clientWidth / container.clientHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(container.clientWidth, container.clientHeight);
-    });
-
-    // Multi-load static case builder
-    let lcSeq = 1;
-    const lcContainer = document.getElementById("lcContainer");
-    function addLoadCase(preset = {}) {
-      const id = lcSeq++;
-      const div = document.createElement("div");
-      div.className = "lc-item";
-      const bcType = preset.bc_type || "force";
-      const f = preset.force_N || [0, 0, -1000], m = preset.moment_Nmm || [0, 0, 0];
-      const d = preset.disp_mm || [0, 0, -1.0], r = preset.rot_deg || [0, 0, 0];
-      div.innerHTML = `
-        <div class="lc-head">
-          <input class="lc-name" value="${preset.name || 'LC-' + id}" style="width:72px;font-weight:700" />
-          <select class="lc-type" style="width:118px">
-            <option value="force" ${bcType === "force" ? "selected" : ""}>6-DoF 하중(N)</option>
-            <option value="displacement" ${bcType === "displacement" ? "selected" : ""}>6-DoF 변위(SPCD)</option>
-          </select>
-          <input class="lc-w" type="number" step="0.1" min="0.1" value="${preset.weight || 1.0}" style="width:52px" title="가중치" />
-          <button class="del" type="button">×</button>
-        </div>
-        <div class="lc-force-box">
-          <div class="row3">
-            <div><label>Fx(N)</label><input class="fx" type="number" value="${f[0]}" /></div>
-            <div><label>Fy(N)</label><input class="fy" type="number" value="${f[1]}" /></div>
-            <div><label>Fz(N)</label><input class="fz" type="number" value="${f[2]}" /></div>
-          </div>
-          <div class="row3" style="margin-top:3px">
-            <div><label>Mx(Nmm)</label><input class="mx" type="number" value="${m[0]}" /></div>
-            <div><label>My(Nmm)</label><input class="my" type="number" value="${m[1]}" /></div>
-            <div><label>Mz(Nmm)</label><input class="mz" type="number" value="${m[2]}" /></div>
-          </div>
-        </div>
-        <div class="lc-disp-box" style="display:none">
-          <div class="row3">
-            <div><label>ux(mm)</label><input class="ux" type="number" step="0.1" value="${d[0]}" /></div>
-            <div><label>uy(mm)</label><input class="uy" type="number" step="0.1" value="${d[1]}" /></div>
-            <div><label>uz(mm)</label><input class="uz" type="number" step="0.1" value="${d[2]}" /></div>
-          </div>
-          <div class="row3" style="margin-top:3px">
-            <div><label>rx(deg)</label><input class="rx" type="number" step="0.1" value="${r[0]}" /></div>
-            <div><label>ry(deg)</label><input class="ry" type="number" step="0.1" value="${r[1]}" /></div>
-            <div><label>rz(deg)</label><input class="rz" type="number" step="0.1" value="${r[2]}" /></div>
-          </div>
-        </div>`;
-      const selT = div.querySelector(".lc-type");
-      const syncVis = () => {
-        div.querySelector(".lc-force-box").style.display = selT.value === "force" ? "block" : "none";
-        div.querySelector(".lc-disp-box").style.display = selT.value === "displacement" ? "block" : "none";
-      };
-      selT.onchange = syncVis; syncVis();
-      div.querySelector(".del").onclick = () => { if (lcContainer.children.length > 1) div.remove(); };
-      lcContainer.appendChild(div);
-    }
-    document.getElementById("btnAddLC").onclick = () => addLoadCase({ force_N: [0, 500, -500], moment_Nmm: [40000, 0, 0] });
-
-    const tbody = document.getElementById("loadTableBody");
-    function addRow(r = { t: 0, Fx: -1000, Fz: -200, My: 50000 }) {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td><input type="number" step="0.01" value="${r.t}"></td><td><input type="number" value="${r.Fx}"></td><td><input type="number" value="${r.Fz}"></td><td><input type="number" value="${r.My}"></td>`;
-      tbody.appendChild(tr);
-    }
-    document.getElementById("btnAddRow").onclick = () => addRow({ t: (tbody.children.length * 0.05).toFixed(2), Fx: -1000, Fz: -200, My: 50000 });
-
-    function toggleModePanels() {
-      const isDyn = document.getElementById("analysisType").value === "dynamic";
-      document.getElementById("staticPanel").style.display = isDyn ? "none" : "block";
-      document.getElementById("dynamicPanel").style.display = isDyn ? "block" : "none";
-    }
-    document.getElementById("analysisType").onchange = toggleModePanels;
-
-    let modelsMap = {};
-    async function init() {
-      const res = await fetch("/api/models");
-      const data = await res.json();
-      const sel = document.getElementById("modelSelect");
-      data.models.forEach(m => {
-        modelsMap[m.id] = m;
-        const opt = document.createElement("option");
-        opt.value = m.id; opt.textContent = `[${m.id}] ${m.name} (${m.category === "dynamic" ? "동하중" : "정하중"})`;
-        sel.appendChild(opt);
-      });
-      sel.value = "M05";
-      sel.onchange = () => {
-        const m = modelsMap[sel.value];
-        document.getElementById("modelDesc").textContent = m.description;
-        document.getElementById("analysisType").value = m.category;
-        document.getElementById("volFrac").value = m.default_vol_frac;
-        document.getElementById("symmetry").value = m.default_symmetry;
-        if (m.default_profile) document.getElementById("dynSource").value = m.default_profile;
-        lcContainer.innerHTML = ""; lcSeq = 1;
-        addLoadCase({ name: "LC-1", force_N: m.default_force_N, moment_Nmm: m.default_moment_Nmm });
-        toggleModePanels();
-      };
-      sel.onchange();
-    }
-
-    document.getElementById("btnLoadPreview").onclick = async () => {
-      const src = document.getElementById("dynSource").value;
-      if (!src.endsWith(".csv")) return;
-      const res = await fetch(`/api/profile/${src}`);
-      const d = await res.json();
-      tbody.innerHTML = "";
-      d.rows.forEach(r => addRow(r));
-      document.getElementById("dynSource").value = "custom_table";
-    };
-
-    document.getElementById("btnRun").onclick = async () => {
-      const btn = document.getElementById("btnRun");
-      btn.disabled = true; btn.textContent = "계산 중 (FP64 3D FEM / ESL / Rayleigh f1)...";
-      try {
-        const mode = document.getElementById("analysisType").value;
-        const dynSrc = document.getElementById("dynSource").value;
-        let staticLoadcases = null, customTable = null;
-        if (mode === "static") {
-          staticLoadcases = Array.from(lcContainer.children).map(el => ({
-            name: el.querySelector(".lc-name").value || "LC",
-            weight: +(el.querySelector(".lc-w").value || 1.0),
-            bc_type: el.querySelector(".lc-type").value,
-            force_N: [+(el.querySelector(".fx").value || 0), +(el.querySelector(".fy").value || 0), +(el.querySelector(".fz").value || 0)],
-            moment_Nmm: [+(el.querySelector(".mx").value || 0), +(el.querySelector(".my").value || 0), +(el.querySelector(".mz").value || 0)],
-            disp_mm: [+(el.querySelector(".ux").value || 0), +(el.querySelector(".uy").value || 0), +(el.querySelector(".uz").value || 0)],
-            rot_deg: [+(el.querySelector(".rx").value || 0), +(el.querySelector(".ry").value || 0), +(el.querySelector(".rz").value || 0)],
-          }));
-        } else if (dynSrc === "custom_table") {
-          customTable = Array.from(tbody.children).map(tr => {
-            const ins = tr.querySelectorAll("input");
-            return { t: +(ins[0].value || 0), Fx: +(ins[1].value || 0), Fy: 0, Fz: +(ins[2].value || 0), Mx: 0, My: +(ins[3].value || 0), Mz: 0 };
-          });
-        }
-        const payload = {
-          model_id: document.getElementById("modelSelect").value,
-          analysis_type: mode,
-          E_mpa: +(document.getElementById("eMpa").value || 70000),
-          density_kg_m3: +(document.getElementById("rhoKg").value || 2700),
-          vol_frac: +(document.getElementById("volFrac").value || 0.35),
-          n_iter: +(document.getElementById("nIter").value || 8),
-          load_scale: +(document.getElementById("loadScale").value || 1.0),
-          static_loadcases: staticLoadcases,
-          dynamic_source: (mode === "dynamic" && dynSrc !== "custom_table") ? dynSrc : null,
-          custom_table: customTable,
-          process_constraint: document.getElementById("process").value,
-          symmetry: document.getElementById("symmetry").value,
-        };
-        const res = await fetch("/api/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Run failed");
-        lastResult = data;
-        rebuildVoxelsFromFilter();
-        showArrows(data.load_arrows, 0);
-        controls.target.set(data.bbox[0] * 0.5, 0, 0);
-        controls.update();
-        renderAudit(data.audit_checks);
-        renderActiveChart();
-        renderEslTable(data.extracted_esl_loadcases, data.load_arrows);
-      } catch (err) {
-        alert("오류: " + err.message);
-      } finally {
-        btn.disabled = false; btn.textContent = "▶ 위상최적화 실행 (Real Physics)";
-      }
-    };
-    init();
-  </script>
+  <script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

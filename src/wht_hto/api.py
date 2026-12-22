@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -11,12 +12,12 @@ import numpy as np
 from scipy.sparse.linalg import splu
 
 from wht_hto.backends.device_manager import ComputeContext, resolve_compute_context
-from wht_hto.config import ComputeConfig, FrameworkConfig, MaterialConfig, load_config
+from wht_hto.config import ComputeConfig, FrameworkConfig, ManufacturingConfig, MaterialConfig, load_config
 from wht_hto.dynamics.direct_transient_adjoint import (
     DirectTransientAdjointConfig,
     evaluate_direct_transient_objective_and_grad,
 )
-from wht_hto.dynamics.esl_extractor import extract_design_dependent_esl
+from wht_hto.dynamics.esl_extractor import compute_structural_eigenmodes, extract_design_dependent_esl
 from wht_hto.dynamics.modal_transient_adjoint import (
     ModalTransientAdjointConfig,
     evaluate_modal_transient_objective_and_grad,
@@ -55,12 +56,15 @@ from wht_hto.mbd.inertia_loads import (
 )
 from wht_hto.optimization.esl_to_pipeline import OuterESLCycleRecord
 from wht_hto.optimization.manufacturing_filters import (
-    apply_am_overhang_filter_3d,
-    apply_extrusion_3d,
-    apply_radial_draw_3d,
-    apply_single_draw_3d,
-    apply_split_draw_3d,
+    am_overhang_forward_and_vjp,
+    apply_extrusion_adjoint_3d,
     apply_symmetry_3d,
+    apply_symmetry_adjoint_3d,
+    compute_maxdim_penalty_with_grad,
+    mindim_opening_forward_and_vjp,
+    radial_draw_forward_and_vjp,
+    single_draw_forward_and_vjp,
+    split_draw_forward_and_vjp,
 )
 from wht_hto.optimization.native_oc_mma import oc_update_projected_step, oc_update_step
 from wht_hto.optimization.nlopt_optimizer import NLoptMMAOptimizer
@@ -69,7 +73,7 @@ from wht_hto.optimization.regularization import (
     RegularizationConfig,
     beta_continuation_value,
     compute_grayness_mnd,
-    heaviside_project_with_deriv,
+    heaviside_project_with_eta_deriv,
     robust_three_field_projections,
     volume_preserving_eta,
 )
@@ -101,6 +105,9 @@ def _spcd_nodal_displacements(
     return dofs, vals
 
 
+_MAXDIM_PENALTY_TOL = 0.02  # Guest/Lazarov local-volume penalty upper bound (<= 0.02)
+
+
 def _default_filter_radius_mm(
     mesh: StructuredHexMesh3D,
     reg: RegularizationConfig,
@@ -115,11 +122,18 @@ def _default_filter_radius_mm(
     (``min(nx, ny, nz) < 3``), returns the uncapped radius to keep ``K_ff`` well-conditioned
     during finite-difference gradient checks. Explicit ``reg.filter_radius_mm`` overrides are
     returned unchanged.
+
+    Note:
+        ``mindim_voxels`` is retained for backward API compatibility only. MINDIM is now
+        enforced by the differentiable morphological opening filter
+        (:func:`mindim_opening_forward_and_vjp`) after the process filter chain, so the
+        Helmholtz radius no longer scales with ``mindim_voxels``.
     """
+    _ = mindim_voxels
     if reg.filter_radius_mm is not None:
         return float(reg.filter_radius_mm)
     h_eff = float((mesh.dx * mesh.dy * mesh.dz) ** (1.0 / 3.0))
-    r_raw = h_eff * float(reg.filter_radius_factor) * max(int(mindim_voxels), 1)
+    r_raw = h_eff * float(reg.filter_radius_factor)
     if min(mesh.nx, mesh.ny, mesh.nz) < 3:
         return r_raw
     min_h = float(min(mesh.dx, mesh.dy, mesh.dz))
@@ -213,6 +227,7 @@ class OptimizationResult:
     metadata: dict[str, Any]
     fixed_nodes: np.ndarray | None = None
     load_nodes: np.ndarray | None = None
+    non_design_mask: np.ndarray | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -448,16 +463,57 @@ class OptimizationResult:
         ii, jj, kk = np.nonzero(vis_mask)
         e_vals = self.elem_energy_3d[ii, jj, kk]
         e_max = max(float(np.max(e_vals)) if e_vals.size else 1.0, 1e-18)
-        voxels = [
-            {
-                "x": round(float(self.mesh.xs[i] + 0.5 * self.mesh.dx), 2),
-                "y": round(float(self.mesh.ys[j] + 0.5 * self.mesh.dy), 2),
-                "z": round(float(self.mesh.zs[k] + 0.5 * self.mesh.dz), 2),
-                "rho": round(float(self.cleaned_rho_3d[i, j, k]), 3),
-                "val": round(float(v / e_max), 4),
-            }
-            for i, j, k, v in zip(ii, jj, kk, e_vals)
-        ]
+        load_elem_3d = self.mesh.elements_touching_nodes(self.load_nodes).reshape(
+            self.mesh.nx, self.mesh.ny, self.mesh.nz
+        )
+        bc_node_ids = self.fixed_nodes
+        bc_elem_3d = self.mesh.elements_touching_nodes(bc_node_ids).reshape(
+            self.mesh.nx, self.mesh.ny, self.mesh.nz
+        )
+        nd_3d = (
+            self.non_design_mask
+            if self.non_design_mask is not None
+            else np.zeros((self.mesh.nx, self.mesh.ny, self.mesh.nz), dtype=bool)
+        )
+
+        def _region(i: int, j: int, k: int) -> tuple[str, bool, bool]:
+            is_load = bool(load_elem_3d[i, j, k])
+            is_bc = bool(bc_elem_3d[i, j, k])
+            reg = "load" if is_load else ("bc" if is_bc else ("non_design" if nd_3d[i, j, k] else "design"))
+            return reg, is_load, is_bc
+
+        voxels = []
+        for i, j, k, v in zip(ii, jj, kk, e_vals):
+            reg, is_load, is_bc = _region(int(i), int(j), int(k))
+            voxels.append(
+                {
+                    "elem_idx": int((int(i) * self.mesh.ny + int(j)) * self.mesh.nz + int(k)),
+                    "i": int(i),
+                    "j": int(j),
+                    "k": int(k),
+                    "x": round(float(self.mesh.xs[i] + 0.5 * self.mesh.dx), 2),
+                    "y": round(float(self.mesh.ys[j] + 0.5 * self.mesh.dy), 2),
+                    "z": round(float(self.mesh.zs[k] + 0.5 * self.mesh.dz), 2),
+                    "rho": round(float(self.cleaned_rho_3d[i, j, k]), 3),
+                    "val": round(float(v / e_max), 4),
+                    "region": reg,
+                    "is_load": is_load,
+                    "is_bc": is_bc,
+                }
+            )
+        load_points = (
+            [
+                [round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)]
+                for p in self.mesh.coords[self.load_nodes]
+            ]
+            if self.load_nodes is not None
+            else []
+        )
+        rbe_origin = (
+            [round(float(v), 2) for v in self.load_arrows[0]["origin"]]
+            if self.load_arrows and "origin" in self.load_arrows[0]
+            else [round(float(self.mesh.Lx), 2), 0.0, 0.0]
+        )
         return {
             "model": model_info,
             "analysis_type": analysis_type,
@@ -466,6 +522,8 @@ class OptimizationResult:
             "voxels": voxels,
             "load_arrow": self.load_arrows[0] if self.load_arrows else {"origin": [self.mesh.Lx, 0.0, 0.0], "force": [0.0, 0.0, 0.0]},
             "load_arrows": self.load_arrows,
+            "rbe_origin": rbe_origin,
+            "load_points": load_points,
             "extracted_esl_loadcases": self.extracted_esl_loadcases,
             "audit_checks": self.audit_checks,
             "metrics": self.summary(),
@@ -653,9 +711,15 @@ class DesignProblem:
         process_constraint: str = "none",
         mindim_voxels: int = 1,
     ) -> DesignProblem:
+        # Validate against the canonical Pydantic schema (Literal values + mutual exclusivity).
+        ManufacturingConfig(symmetry=symmetry, process_constraint=process_constraint)
+        if isinstance(mindim_voxels, bool) or not isinstance(mindim_voxels, (int, np.integer)):
+            raise TypeError(f"mindim_voxels must be an integer >= 1, got {mindim_voxels!r}.")
+        if int(mindim_voxels) < 1:
+            raise ValueError(f"mindim_voxels must be >= 1, got {mindim_voxels}.")
         self.symmetry = symmetry
         self.process_constraint = process_constraint
-        self.mindim_voxels = max(1, int(mindim_voxels))
+        self.mindim_voxels = int(mindim_voxels)
         return self
 
     def set_regularization(self, config: RegularizationConfig | None = None, **kwargs: Any) -> DesignProblem:
@@ -726,6 +790,7 @@ class DesignProblem:
                     "name": lc.name, "kind": "force", "weight": lc.weight,
                     "f_base": f_glob, "f_vec": f_glob, "inertia_kinematics": None,
                     "spcd_dofs": None, "spcd_vals": None, "arrow_vec": Fc.tolist(),
+                    "arrow_moment": Mc.tolist(),
                 })
                 extracted_records.append({
                     "esl_id": lc.name, "mode": "Force/Moment", "t_ms": 0.0, "weight": lc.weight,
@@ -743,6 +808,7 @@ class DesignProblem:
                     "name": lc.name, "kind": "spcd", "weight": lc.weight,
                     "f_base": zeros_f, "f_vec": zeros_f, "inertia_kinematics": None,
                     "spcd_dofs": all_dofs, "spcd_vals": all_vals, "arrow_vec": (d_mm * 100.0).tolist(),
+                    "arrow_moment": (r_deg * 100.0).tolist(),
                 })
                 extracted_records.append({
                     "esl_id": lc.name, "mode": "SPCD", "t_ms": 0.0, "weight": lc.weight,
@@ -751,7 +817,7 @@ class DesignProblem:
                     "inertia_norm_N": 0.0, "U_dyn_ratio": 1.0,
                 })
             elif isinstance(lc, DynamicMBDLoadCase):
-                ts = lc.timeseries
+                ts = lc.axis_scaled_timeseries()
                 t_arr = ts.t
                 F_s = ts.force_B * lc.load_scale
                 M_s = ts.moment_B * lc.load_scale
@@ -769,23 +835,39 @@ class DesignProblem:
                     penal=penal,
                     K_ff=K_ff,
                     lu_ff=lu_ff,
+                    fixed_dofs=fixed_dofs,
                 )
                 rbe_err = max(rbe_err, esl_res.rbe_err)
                 max_daf = max(max_daf, esl_res.daf)
                 if not modal_freqs_hz:
                     modal_freqs_hz = list(esl_res.modal_freqs_hz)
                 per_esl_w = lc.weight / len(esl_res.esl_indices)
+                min_sep_match = max(2, len(t_arr) // 20)
 
                 for k, ti in enumerate(esl_res.esl_indices, start=1):
                     Fc, Mc = F_s[ti], M_s[ti]
                     key = f"{lc.name}:{int(ti)}"
                     f_corr_new = esl_res.f_modal_dyn_corr_list[k - 1]
-                    if (
-                        prev_modal_corr is not None
-                        and key in prev_modal_corr
-                        and 0.0 < esl_damping < 1.0
-                    ):
-                        f_corr = (1.0 - esl_damping) * prev_modal_corr[key] + esl_damping * f_corr_new
+                    f_corr_prev = None
+                    if prev_modal_corr is not None:
+                        if key in prev_modal_corr:
+                            f_corr_prev = prev_modal_corr[key]
+                        else:
+                            # Nearest-timestep match so a 1-step peak shift still receives ESL damping.
+                            prefix = f"{lc.name}:"
+                            best_d = min_sep_match + 1
+                            for pk, pv in prev_modal_corr.items():
+                                if pk.startswith(prefix):
+                                    try:
+                                        ti_p = int(pk.split(":")[-1])
+                                    except ValueError:
+                                        continue
+                                    d_step = abs(int(ti) - ti_p)
+                                    if d_step < best_d:
+                                        best_d = d_step
+                                        f_corr_prev = pv
+                    if f_corr_prev is not None and 0.0 < esl_damping < 1.0:
+                        f_corr = (1.0 - esl_damping) * f_corr_prev + esl_damping * f_corr_new
                     else:
                         f_corr = f_corr_new
                     modal_corr_map[key] = f_corr
@@ -812,6 +894,7 @@ class DesignProblem:
                         "name": esl_label, "kind": "force", "weight": per_esl_w,
                         "f_base": f_base, "f_vec": f_vec, "inertia_kinematics": kin,
                         "spcd_dofs": None, "spcd_vals": None, "arrow_vec": Fc.tolist(),
+                        "arrow_moment": Mc.tolist(),
                     })
                     extracted_records.append({
                         "esl_id": esl_label, "mode": "ESL-Dynamic", "step_idx": int(ti),
@@ -826,8 +909,11 @@ class DesignProblem:
                 ts_preview = {
                     "t_ms": [round(float(v * 1000.0), 2) for v in t_arr[::stride]],
                     "Fx": [round(float(v), 1) for v in F_s[::stride, 0]],
+                    "Fy": [round(float(v), 1) for v in F_s[::stride, 1]],
                     "Fz": [round(float(v), 1) for v in F_s[::stride, 2]],
+                    "Mx_Nm": [round(float(v / 1000.0), 2) for v in M_s[::stride, 0]],
                     "My_Nm": [round(float(v / 1000.0), 2) for v in M_s[::stride, 1]],
+                    "Mz_Nm": [round(float(v / 1000.0), 2) for v in M_s[::stride, 2]],
                     "esl_t_ms": [round(float(t_arr[idx] * 1000.0), 2) for idx in esl_res.esl_indices],
                 }
             else:
@@ -858,6 +944,7 @@ class DesignProblem:
         robust_projection: bool | None = None,
         regularization: RegularizationConfig | None = None,
         outer_esl_iters: int | None = None,
+        inner_esl_iters: int | None = None,
         esl_n_modes: int = 6,
         esl_damping: float = 0.6,
         esl_tol: float = 0.03,
@@ -867,6 +954,8 @@ class DesignProblem:
         max_stress_mpa: float | None = None,
         stress_p_norm: float = 8.0,
         stress_q_relax: float = 0.5,
+        adaptive_stress_scale: bool = False,
+        exclude_non_design_stress: bool = False,
         freq_ks_kappa: float = 12.0,
         freq_n_modes: int = 3,
         nlopt_xtol_rel: float = 1e-4,
@@ -877,6 +966,18 @@ class DesignProblem:
         inn_enhanced: bool = True,
         use_chidenn: bool = False,
         chidenn_p1_finish: bool = False,
+        fast_iter: bool = False,
+        normalize_loadcases: bool = False,
+        mma_obj_scale: float = 10.0,
+        initial_density: float | None = None,
+        process_axis: int | None = None,
+        draw_reverse: bool = False,
+        split_index: int | None = None,
+        cyclic_order: int = 4,
+        cyclic_axis: int = 0,
+        maxdim_mm: float | None = None,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
         dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
         modal_adjoint_config: ModalTransientAdjointConfig | None = None,
         direct_adjoint_config: DirectTransientAdjointConfig | None = None,
@@ -888,21 +989,52 @@ class DesignProblem:
         (`"nlopt_ccsaq"` / `"nlopt_mma"`), Outer ESL (`dynamic_method="esl"`), and
         Beyond-ESL exact discrete transient adjoint optimization
         (`dynamic_method="modal_adjoint"` or `"direct_adjoint"`).
+
+        Args:
+            normalize_loadcases: If True and multiple static/ESL load cases are present,
+                normalize each case's objective and sensitivity contribution by its initial
+                compliance `C_k(x_0)` for the current outer cycle (keeping reported
+                `case_compliances` and `elem_energy_3d` in physical `N*mm` units).
+            mma_obj_scale: Positive scalar factor applied to the normalized NLopt
+                objective and gradient (`f_opt = mma_obj_scale * f / f_0`). General
+                recommended range is 10~100; default `10.0` lifts the normalized
+                objective clear of the O(1e-3~1e-1) volume constraint sensitivity
+                scale without over-weighting the objective.
         """
+        if mma_obj_scale <= 0.0:
+            raise ValueError(f"mma_obj_scale must be positive, got {mma_obj_scale}.")
+        if maxdim_mm is not None and (not np.isfinite(maxdim_mm) or maxdim_mm <= 0.0):
+            raise ValueError(f"maxdim_mm must be finite and > 0, got {maxdim_mm!r}.")
+        if min_freq_hz is not None and (not np.isfinite(min_freq_hz) or min_freq_hz < 0.0):
+            raise ValueError(f"min_freq_hz must be finite and >= 0, got {min_freq_hz!r}.")
+        if max_stress_mpa is not None and (not np.isfinite(max_stress_mpa) or max_stress_mpa <= 0.0):
+            raise ValueError(f"max_stress_mpa must be finite and > 0, got {max_stress_mpa!r}.")
+        if initial_density is not None and (
+            not np.isfinite(initial_density) or initial_density <= 0.0 or initial_density > 1.0
+        ):
+            raise ValueError(f"initial_density must be finite and in (0, 1], got {initial_density!r}.")
         if dynamic_method not in ("esl", "modal_adjoint", "direct_adjoint"):
             raise ValueError(f"Unsupported dynamic_method={dynamic_method!r}")
         has_dynamic = any(isinstance(lc, DynamicMBDLoadCase) for lc in self.loadcases)
         use_beyond_esl = has_dynamic and dynamic_method in ("modal_adjoint", "direct_adjoint")
 
         optimizer_eff: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = optimizer
-        if optimizer_eff == "oc" and (min_freq_hz is not None or max_stress_mpa is not None or use_beyond_esl):
+        if optimizer_eff == "oc" and (
+            min_freq_hz is not None
+            or max_stress_mpa is not None
+            or maxdim_mm is not None
+            or use_beyond_esl
+        ):
             optimizer_eff = "nlopt_ccsaq"
         use_nlopt = optimizer_eff in ("nlopt_ccsaq", "nlopt_mma")
 
         mesh = self.mesh
         sym = self.symmetry if symmetry is None else symmetry
         proc = self.process_constraint if process_constraint is None else process_constraint
-        total_iters = max(1, int(n_iter))
+        if has_dynamic and outer_esl_iters is not None and inner_esl_iters is not None:
+            total_iters = max(1, int(outer_esl_iters)) * max(1, int(inner_esl_iters))
+        else:
+            total_iters = max(1, int(n_iter))
 
         # Optional 2-Stage Beyond-ESL: run fast Outer ESL first to warm-start Stage 2 adjoint optimization.
         stage1_outer_history: list[dict[str, Any]] = []
@@ -946,6 +1078,10 @@ class DesignProblem:
                 inn_enhanced=inn_enhanced,
                 use_chidenn=use_chidenn,
                 chidenn_p1_finish=chidenn_p1_finish,
+                fast_iter=fast_iter,
+                normalize_loadcases=normalize_loadcases,
+                mma_obj_scale=mma_obj_scale,
+                initial_density=initial_density,
                 dynamic_method="esl",
                 two_stage_esl_warmstart=False,
             )
@@ -965,24 +1101,43 @@ class DesignProblem:
         reg = RegularizationConfig(**reg_base)
 
         if use_beyond_esl:
-            if outer_esl_iters is not None:
+            if outer_esl_iters is not None and inner_esl_iters is not None:
+                n_outer = max(1, int(outer_esl_iters))
+                cycle_counts = [max(1, int(inner_esl_iters))] * n_outer
+            elif outer_esl_iters is not None:
                 n_outer = max(1, min(int(outer_esl_iters), total_iters))
+                base_q, rem = divmod(total_iters, n_outer)
+                cycle_counts = [base_q + (1 if c < rem else 0) for c in range(n_outer)]
             elif two_stage_esl_warmstart and stage1_iters_used > 0:
                 n_outer = 1
+                cycle_counts = [total_iters]
             else:
                 n_outer = 2 if total_iters >= 8 else 1
+                base_q, rem = divmod(total_iters, n_outer)
+                cycle_counts = [base_q + (1 if c < rem else 0) for c in range(n_outer)]
         elif not has_dynamic:
-            if use_nlopt and reg.enable_beta_continuation and outer_esl_iters is None and total_iters >= 8:
-                n_outer = 2
+            if use_nlopt and reg.enable_beta_continuation and outer_esl_iters is None:
+                if total_iters >= 16:
+                    n_outer = min(4, max(2, total_iters // 10))
+                elif total_iters >= 8:
+                    n_outer = 2
+                else:
+                    n_outer = 1
             else:
                 n_outer = 1
+            base_q, rem = divmod(total_iters, n_outer)
+            cycle_counts = [base_q + (1 if c < rem else 0) for c in range(n_outer)]
+        elif outer_esl_iters is not None and inner_esl_iters is not None:
+            n_outer = max(1, int(outer_esl_iters))
+            cycle_counts = [max(1, int(inner_esl_iters))] * n_outer
         elif outer_esl_iters is None:
             n_outer = 2 if total_iters >= 4 else 1
+            base_q, rem = divmod(total_iters, n_outer)
+            cycle_counts = [base_q + (1 if c < rem else 0) for c in range(n_outer)]
         else:
             n_outer = max(1, min(int(outer_esl_iters), total_iters))
-
-        base_q, rem = divmod(total_iters, n_outer)
-        cycle_counts = [base_q + (1 if c < rem else 0) for c in range(n_outer)]
+            base_q, rem = divmod(total_iters, n_outer)
+            cycle_counts = [base_q + (1 if c < rem else 0) for c in range(n_outer)]
 
         fixed_dofs = self._resolve_fixed_dofs()
         free_mask = np.ones(mesh.n_dof, dtype=bool)
@@ -995,12 +1150,40 @@ class DesignProblem:
             edofs[:, 3 * a + 1] = 3 * mesh.conn[:, a] + 1
             edofs[:, 3 * a + 2] = 3 * mesh.conn[:, a] + 2
 
-        if warm_start_rho is not None and warm_start_rho.shape == (mesh.nx, mesh.ny, mesh.nz):
-            rho = np.clip(np.asarray(warm_start_rho, dtype=np.float64), 1e-3, 1.0).copy()
+        nonvoid_mask_init = ~self.void_mask
+        nd_nonvoid = int(np.sum(self.non_design_mask & nonvoid_mask_init))
+        n_nonvoid_init = max(int(np.sum(nonvoid_mask_init)), 1)
+        phi_nd = float(nd_nonvoid) / float(n_nonvoid_init)
+        rho_min = 1e-3
+        min_feasible_vf = phi_nd + rho_min * (1.0 - phi_nd)
+        if float(vol_frac) < min_feasible_vf - 1e-6:
+            raise ValueError(
+                f"Target vol_frac={vol_frac:.3f} is infeasible: non-design fraction is {phi_nd:.3f} "
+                f"(minimum achievable vol_frac >= {min_feasible_vf:.3f})."
+            )
+        init_vf = float(vol_frac if initial_density is None else initial_density)
+        warm_start_applied = bool(
+            warm_start_rho is not None and warm_start_rho.shape == (mesh.nx, mesh.ny, mesh.nz)
+        )
+        # initial_density feasibility only gates the uniform cold-start path; when a
+        # warm start is applied it is ignored (reported effective value = warm volume).
+        if not warm_start_applied and init_vf < min_feasible_vf - 1e-6:
+            raise ValueError(
+                f"initial_density={init_vf:.3f} is infeasible: non-design fraction is {phi_nd:.3f} "
+                f"(minimum achievable initial density >= {min_feasible_vf:.3f})."
+            )
+        des_init_val = float(np.clip((init_vf - phi_nd) / max(1.0 - phi_nd, 1e-12), rho_min, 1.0))
+
+        if warm_start_applied:
+            rho = np.clip(np.asarray(warm_start_rho, dtype=np.float64), rho_min, 1.0).copy()
+            rho[self.non_design_mask] = 1.0
+            rho[self.void_mask] = rho_min
+            init_vf_effective = float(np.mean(rho[nonvoid_mask_init]))
         else:
-            rho = np.full((mesh.nx, mesh.ny, mesh.nz), float(vol_frac), dtype=np.float64)
+            rho = np.full((mesh.nx, mesh.ny, mesh.nz), des_init_val, dtype=np.float64)
+            init_vf_effective = init_vf
         rho[self.non_design_mask] = 1.0
-        rho[self.void_mask] = 1e-3
+        rho[self.void_mask] = rho_min
 
         E_min = mesh.e_min_ratio * mesh.E0
         comp_history: list[float] = []
@@ -1018,27 +1201,69 @@ class DesignProblem:
         )
         design_mask = (~self.void_mask) & (~self.non_design_mask)
 
-        def _project_rho_preview(rho_in: np.ndarray, global_it: int) -> np.ndarray:
+        def _default_proc_axis() -> int:
+            if process_axis is not None:
+                return int(process_axis)
+            if proc == "radial_draw":
+                return 0
+            if proc == "extrusion":
+                return 1
+            return 2
+
+        eff_proc_axis = _default_proc_axis()
+
+        def _filter_forward_and_vjp(rho_in: np.ndarray) -> tuple[np.ndarray, Callable[[np.ndarray], np.ndarray]]:
+            """Apply H -> S -> P -> M (MINDIM opening) forward and return exact reverse pullback M^T o P^T o S^T o H^T."""
             rt = helmholtz.forward(rho_in) if reg.enable_helmholtz_filter else rho_in.copy()
             if sym != "none":
-                rt = apply_symmetry_3d(rt, mode=sym)
+                rt = apply_symmetry_3d(rt, mode=sym, cyclic_order=cyclic_order, cyclic_axis=cyclic_axis)
+            proc_vjp: Callable[[np.ndarray], np.ndarray] | None = None
             if proc == "single_draw":
-                rt = apply_single_draw_3d(rt, axis=2)
+                rt, proc_vjp = single_draw_forward_and_vjp(rt, axis=eff_proc_axis, reverse=draw_reverse)
             elif proc == "split_draw":
-                rt = apply_split_draw_3d(rt, axis=2)
+                rt, proc_vjp = split_draw_forward_and_vjp(rt, axis=eff_proc_axis, split_index=split_index)
             elif proc == "radial_draw":
-                rt = apply_radial_draw_3d(rt, axis=0)
+                rt, proc_vjp = radial_draw_forward_and_vjp(rt, axis=eff_proc_axis)
             elif proc == "extrusion":
-                rt = apply_extrusion_3d(rt, axis=1)
+                from wht_hto.optimization.manufacturing_filters import apply_extrusion_3d
+
+                rt = apply_extrusion_3d(rt, axis=eff_proc_axis)
+                proc_vjp = lambda g: apply_extrusion_adjoint_3d(g, axis=eff_proc_axis)
             elif proc == "am_overhang":
-                rt = apply_am_overhang_filter_3d(rt, build_axis=2)
+                rt, proc_vjp = am_overhang_forward_and_vjp(rt, build_axis=eff_proc_axis)
+            mindim_vjp: Callable[[np.ndarray], np.ndarray] | None = None
+            if self.mindim_voxels > 1:
+                rt, mindim_vjp = mindim_opening_forward_and_vjp(rt, self.mindim_voxels)
+
+            def _pullback(grad_tilde: np.ndarray) -> np.ndarray:
+                out = mindim_vjp(grad_tilde) if mindim_vjp is not None else grad_tilde.copy()
+                out = proc_vjp(out) if proc_vjp is not None else out
+                if sym != "none":
+                    out = apply_symmetry_adjoint_3d(out, mode=sym, cyclic_order=cyclic_order, cyclic_axis=cyclic_axis)
+                if reg.enable_helmholtz_filter:
+                    out = helmholtz.adjoint(out)
+                return out
+
+            return rt, _pullback
+
+        def _affine_floor(rp_raw: np.ndarray, drp_raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            """C-infinity affine floor preventing dead-gradient zones at 0 and 1."""
+            rp_out = rho_min + (1.0 - rho_min) * rp_raw
+            drp_out = (1.0 - rho_min) * drp_raw
+            rp_out[self.non_design_mask] = 1.0
+            rp_out[self.void_mask] = rho_min
+            drp_out[self.non_design_mask | self.void_mask] = 0.0
+            return rp_out, drp_out
+
+        def _project_rho_preview(rho_in: np.ndarray, global_it: int) -> np.ndarray:
+            rt, _ = _filter_forward_and_vjp(rho_in)
             beta_p = (
                 beta_continuation_value(global_it, total_iters, beta_min=reg.beta_init, beta_max=reg.beta_max)
                 if reg.enable_beta_continuation
                 else reg.beta_init
             )
             if reg.enable_robust_projection:
-                rp, _ = robust_three_field_projections(
+                rp_raw, drp_raw = robust_three_field_projections(
                     rt,
                     beta=beta_p,
                     eta_eroded=reg.eta_eroded,
@@ -1051,12 +1276,10 @@ class DesignProblem:
                     if reg.enable_volume_preserving_eta
                     else reg.eta_projection
                 )
-                rp, _ = heaviside_project_with_deriv(rt, beta=beta_p, eta=eta_p)
+                rp_raw, drp_raw, _ = heaviside_project_with_eta_deriv(rt, beta=beta_p, eta=eta_p)
             else:
-                rp = rt
-            rp = np.clip(rp, 1e-3, 1.0)
-            rp[self.non_design_mask] = 1.0
-            rp[self.void_mask] = 1e-3
+                rp_raw, drp_raw = rt, np.ones_like(rt)
+            rp, _ = _affine_floor(rp_raw, drp_raw)
             return rp
 
         is_default_x0_fixed = (
@@ -1304,8 +1527,8 @@ class DesignProblem:
                         E_3d,
                         rank_rho=12,
                         max_rank=24,
-                        adaptive_tol=0.05,
-                        n_als_cp=15,
+                        adaptive_tol=0.08 if fast_iter else 0.05,
+                        n_als_cp=8 if fast_iter else 15,
                     )
                     last_cp_rel_err = round(float(op_td.cp_rel_err), 5)
                     last_cp_rank = int(op_td.effective_rank or op_td.R)
@@ -1329,9 +1552,9 @@ class DesignProblem:
                     pgd_sol = td_solver.solve_pure_pgd_als(
                         op_td,
                         f_tot,
-                        max_modes=pgd_n_modes,
-                        n_als=pgd_n_als,
-                        pgd_tol=pgd_tol,
+                        max_modes=min(pgd_n_modes, 8) if fast_iter else pgd_n_modes,
+                        n_als=min(pgd_n_als, 3) if fast_iter else pgd_n_als,
+                        pgd_tol=max(pgd_tol, 1e-3) if fast_iter else pgd_tol,
                         fixed_dofs=None if is_default_x0_fixed else fixed_dofs,
                         inn_enhanced=inn_enhanced,
                     )
@@ -1340,7 +1563,13 @@ class DesignProblem:
                     last_backfit_accepted = int(pgd_sol.backfit_accepted)
                 elif use_hybrid_td and td_solver is not None:
                     u_prev_case = prev_u_cache.get(cspec["name"])
-                    max_it_pcg = (300 if u_prev_case is not None else 500) if active_chidenn else 800
+                    is_final_polish = global_it >= total_iters - 2
+                    if fast_iter and not is_final_polish:
+                        max_it_pcg = 200
+                        pcg_tol_eff = 1e-4
+                    else:
+                        max_it_pcg = (300 if u_prev_case is not None else 500) if active_chidenn else 800
+                        pcg_tol_eff = 1e-6 if (fast_iter and is_final_polish) else (1e-5 if active_chidenn else 1e-6)
                     hyb_sol = td_solver.solve_hybrid_pgd_pcg(
                         E_3d,
                         f_tot,
@@ -1349,7 +1578,7 @@ class DesignProblem:
                         inn_enhanced=inn_enhanced,
                         pgd_modes=min(pgd_n_modes, 6),
                         pgd_als=pgd_n_als,
-                        pcg_tol=1e-5 if active_chidenn else 1e-6,
+                        pcg_tol=pcg_tol_eff,
                         max_pcg_iter=max_it_pcg,
                         u_init=u_prev_case,
                     )
@@ -1371,7 +1600,11 @@ class DesignProblem:
                     ue = u[edofs]
                     ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
                 c_val = float(np.sum(E_el * ce))
-                dc_case = -dE_dr * ce
+                if cspec["kind"] == "spcd":
+                    # Exact compliance derivative for fixed Dirichlet displacement u_p is +dE_dr * u_e^T Ke0 u_e.
+                    dc_case = +dE_dr * ce
+                else:
+                    dc_case = -dE_dr * ce
                 if include_inertia_sensitivity and kin is not None:
                     dc_case = dc_case + 2.0 * compute_dalembert_sensitivity_u_dot_df(
                         mesh, rho_field_3d, u, **kin
@@ -1383,20 +1616,40 @@ class DesignProblem:
                 kin_list.append(kin)
                 cc[cspec["name"]] = c_val
 
-            if aggregation == "ks_minmax" and len(c_l) > 1:
-                c_arr = np.asarray(c_l, dtype=np.float64)
-                c_scale = max(float(np.max(c_arr)), 1e-18)
-                ks_val, ks_w = ks_aggregation_with_grad(c_arr / c_scale, kappa=ks_kappa)
+            if normalize_loadcases and len(c_l) > 1:
+                for cspec_k, c_val_k in zip(solver_cases_cur, c_l):
+                    nm_k = cspec_k["name"]
+                    if nm_k not in case_ref_compliances:
+                        case_ref_compliances[nm_k] = max(float(c_val_k), 1e-12)
+                c_eff_l = [c_k / case_ref_compliances[cspec_k["name"]] for cspec_k, c_k in zip(solver_cases_cur, c_l)]
+                dc_eff_l = [dc_k / case_ref_compliances[cspec_k["name"]] for cspec_k, dc_k in zip(solver_cases_cur, dc_l)]
+            else:
+                c_eff_l = c_l
+                dc_eff_l = dc_l
+
+            if aggregation == "ks_minmax" and len(c_eff_l) > 1:
+                c_arr = np.asarray(c_eff_l, dtype=np.float64)
+                if ks_scale_ref["val"] <= 0.0:
+                    ks_scale_ref["val"] = max(float(np.max(c_arr)), 1e-18)
+                c_scale = ks_scale_ref["val"]
+                ks_val, ks_w = ks_aggregation_with_grad(c_arr / c_scale, kappa=ks_kappa, conservative=True)
                 oc = ks_val * c_scale
-                dcf = sum(float(w_k) * dc_k for w_k, dc_k in zip(ks_w, dc_l))
+                dcf = sum(float(w_k) * dc_k for w_k, dc_k in zip(ks_w, dc_eff_l))
                 eel = sum(float(w_k) * e_k for w_k, e_k in zip(ks_w, e_l))
             else:
                 weights = [c["weight"] / total_w_cur for c in solver_cases_cur]
-                oc = sum(w * c for w, c in zip(weights, c_l))
-                dcf = sum(w * dc for w, dc in zip(weights, dc_l))
+                oc = sum(w * c for w, c in zip(weights, c_eff_l))
+                dcf = sum(w * dc for w, dc in zip(weights, dc_eff_l))
                 eel = sum(w * ek for w, ek in zip(weights, e_l))
             return float(oc), dcf.reshape(mesh.nx, mesh.ny, mesh.nz), eel, md, cc, K_ff_loc, lu_loc, u_list, kin_list
 
+        case_ref_compliances: dict[str, float] = {}
+        ks_scale_ref: dict[str, float] = {"val": 0.0}
+        robust_scale_ref: dict[str, float] = {"val": 0.0}
+        stress_c_k: float = 1.0
+        cancelled_flag: bool = False
+        best_state_track: dict[str, Any] = {"obj": float("inf"), "rho_phys": None, "elem_energy": None}
+        eval_step_counter: int = 0
         outer_esl_history: list[OuterESLCycleRecord] = []
         prev_modal_corr: dict[str, np.ndarray] | None = None
         prev_f_stack: np.ndarray | None = None
@@ -1407,18 +1660,23 @@ class DesignProblem:
         last_freq_g: float | None = None
         last_stress_g: float | None = None
         last_sigma_pn: float | None = None
+        last_maxdim_g: float | None = None
         solver_cases: list[dict[str, Any]] = []
         extracted_records: list[dict[str, Any]] = []
         rbe_err = 0.0
         daf_val = 1.0
-        ts_preview: dict[str, Any] = {"t_ms": [0.0], "Fx": [0.0], "Fz": [0.0], "My_Nm": [0.0], "esl_t_ms": []}
+        ts_preview: dict[str, Any] = {"t_ms": [0.0], "Fx": [0.0], "Fy": [0.0], "Fz": [0.0], "Mx_Nm": [0.0], "My_Nm": [0.0], "Mz_Nm": [0.0], "esl_t_ms": []}
         nonvoid_mask = ~self.void_mask
         n_nonvoid = max(int(np.sum(nonvoid_mask)), 1)
         dg_vol_phys = np.where(nonvoid_mask, 1.0 / n_nonvoid, 0.0).astype(np.float64)
+        stress_active_mask = design_mask if exclude_non_design_stress else nonvoid_mask
 
         for outer_m, n_inner in enumerate(cycle_counts):
             if n_inner <= 0:
                 continue
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled_flag = True
+                break
             rho_cur_phys = _project_rho_preview(rho, global_it)
             if (not use_beyond_esl) or outer_m == 0:
                 solver_cases, extracted_records, rbe_err, daf_val, ts_preview, esl_diag = self._compile_solver_cases(
@@ -1426,10 +1684,15 @@ class DesignProblem:
                     rho_current=rho_cur_phys,
                     penal=penal,
                     esl_n_modes=esl_n_modes,
+                    K_ff=K_final if outer_m >= 1 else None,
+                    lu_ff=lu_final if outer_m >= 1 else None,
                     prev_modal_corr=prev_modal_corr,
                     esl_damping=esl_damping if outer_m >= 1 else 1.0,
                 )
                 prev_modal_corr = esl_diag["modal_corr_map"]
+            case_ref_compliances.clear()
+            ks_scale_ref["val"] = 0.0
+            robust_scale_ref["val"] = 0.0
             total_w = sum(c["weight"] for c in solver_cases)
             eval_fn = _eval_beyond_esl if use_beyond_esl else _eval_field
 
@@ -1452,46 +1715,50 @@ class DesignProblem:
                 )
             prev_rho_phys = rho_cur_phys.copy()
 
+            # Check ESL convergence right after re-extraction on outer_m >= 1 (avoids wasted extra inner cycle).
+            if (
+                has_dynamic
+                and (not use_beyond_esl)
+                and outer_m >= 1
+                and esl_rel_change is not None
+                and rho_rel_change is not None
+                and esl_rel_change < esl_tol
+                and rho_rel_change < esl_tol
+            ):
+                break
+
             cycle_start_it = global_it
             if use_nlopt:
                 if not reg.enable_beta_continuation:
                     beta_stage = reg.beta_init
                 elif n_outer == 1:
-                    if use_beyond_esl and warm_start_rho is not None:
+                    if warm_start_rho is not None and total_iters == 1:
+                        # +1 continuation: keep the previous converged sharpness instead of dropping beta.
+                        beta_stage = float(reg.beta_max)
+                    elif use_beyond_esl and warm_start_rho is not None:
                         beta_stage = float(min(reg.beta_max, 8.0))
                     else:
                         beta_stage = float(min(reg.beta_max, 4.0))
                 else:
-                    beta_hi = float(min(reg.beta_max, 8.0))
+                    # Gentle staged continuation: cap jump per outer stage so beta=1 never leaps straight to 16.
+                    beta_hi = float(min(reg.beta_max, reg.beta_init * (2.0 ** min(4, n_outer))))
                     beta_stage = float(reg.beta_init * ((beta_hi / reg.beta_init) ** (outer_m / max(n_outer - 1, 1))))
 
                 cache: dict[str, Any] = {"key": None, "state": None}
                 c_scale_box: dict[str, float] = {"val": 0.0}
                 des_idx_count = int(np.sum(design_mask))
-                x0 = np.clip(rho[design_mask].astype(np.float64), 1e-3, 1.0)
-                lb = np.full(des_idx_count, 1e-3, dtype=np.float64)
+                x0 = np.clip(rho[design_mask].astype(np.float64), rho_min, 1.0)
+                lb = np.full(des_idx_count, rho_min, dtype=np.float64)
                 ub = np.ones(des_idx_count, dtype=np.float64)
 
                 def _preview_phys_vol(x_vec: np.ndarray, _beta_stage: float = beta_stage) -> float:
-                    rho_tmp = np.full((mesh.nx, mesh.ny, mesh.nz), 1e-3, dtype=np.float64)
-                    rho_tmp[design_mask] = np.clip(x_vec, 1e-3, 1.0)
+                    rho_tmp = np.full((mesh.nx, mesh.ny, mesh.nz), rho_min, dtype=np.float64)
+                    rho_tmp[design_mask] = np.clip(x_vec, rho_min, 1.0)
                     rho_tmp[self.non_design_mask] = 1.0
-                    rho_tmp[self.void_mask] = 1e-3
-                    rt_t = helmholtz.forward(rho_tmp) if reg.enable_helmholtz_filter else rho_tmp
-                    if sym != "none":
-                        rt_t = apply_symmetry_3d(rt_t, mode=sym)
-                    if proc == "single_draw":
-                        rt_t = apply_single_draw_3d(rt_t, axis=2)
-                    elif proc == "split_draw":
-                        rt_t = apply_split_draw_3d(rt_t, axis=2)
-                    elif proc == "radial_draw":
-                        rt_t = apply_radial_draw_3d(rt_t, axis=0)
-                    elif proc == "extrusion":
-                        rt_t = apply_extrusion_3d(rt_t, axis=1)
-                    elif proc == "am_overhang":
-                        rt_t = apply_am_overhang_filter_3d(rt_t, build_axis=2)
+                    rho_tmp[self.void_mask] = rho_min
+                    rt_t, _ = _filter_forward_and_vjp(rho_tmp)
                     if reg.enable_robust_projection:
-                        rp_t, _ = robust_three_field_projections(
+                        rp_raw_t, drp_raw_t = robust_three_field_projections(
                             rt_t,
                             beta=_beta_stage,
                             eta_eroded=reg.eta_eroded,
@@ -1504,18 +1771,16 @@ class DesignProblem:
                             if reg.enable_volume_preserving_eta
                             else reg.eta_projection
                         )
-                        rp_t, _ = heaviside_project_with_deriv(rt_t, beta=_beta_stage, eta=eta_t)
+                        rp_raw_t, drp_raw_t, _ = heaviside_project_with_eta_deriv(rt_t, beta=_beta_stage, eta=eta_t)
                     else:
-                        rp_t = rt_t
-                    rp_t = np.clip(rp_t, 1e-3, 1.0)
-                    rp_t[self.non_design_mask] = 1.0
-                    rp_t[self.void_mask] = 1e-3
+                        rp_raw_t, drp_raw_t = rt_t, np.ones_like(rt_t)
+                    rp_t, _ = _affine_floor(rp_raw_t, drp_raw_t)
                     return float(np.mean(rp_t[nonvoid_mask]))
 
-                # Ensure NLopt starts strictly volume-feasible (especially with large non-design hubs)
+                # Ensure NLopt starts strictly volume-feasible (using lo_s=rho_min and gentle scaling on continuation jumps)
                 if outer_m == 0 and warm_start_rho is None and _preview_phys_vol(x0) > vol_frac - 1e-4:
-                    lo_s, hi_s = 0.02, 0.99
-                    for _ in range(25):
+                    lo_s, hi_s = rho_min, 0.99
+                    for _ in range(28):
                         mid_s = 0.5 * (lo_s + hi_s)
                         if _preview_phys_vol(np.full(des_idx_count, mid_s, dtype=np.float64)) > vol_frac - 1e-4:
                             hi_s = mid_s
@@ -1524,14 +1789,15 @@ class DesignProblem:
                     x0 = np.full(des_idx_count, lo_s, dtype=np.float64)
                     rho[design_mask] = x0
                 elif _preview_phys_vol(x0) > vol_frac - 1e-4:
-                    lo_d, hi_d = 0.0, 0.99
-                    for _ in range(25):
-                        mid_d = 0.5 * (lo_d + hi_d)
-                        if _preview_phys_vol(np.clip(x0 - mid_d, 1e-3, 1.0)) > vol_frac - 1e-4:
-                            lo_d = mid_d
+                    lo_s, hi_s = 0.05, 1.0
+                    for _ in range(24):
+                        mid_s = 0.5 * (lo_s + hi_s)
+                        cand = np.clip(x0 * mid_s, rho_min, 1.0)
+                        if _preview_phys_vol(cand) > vol_frac - 1e-4:
+                            hi_s = mid_s
                         else:
-                            hi_d = mid_d
-                    x0 = np.clip(x0 - hi_d, 1e-3, 1.0)
+                            lo_s = mid_s
+                    x0 = np.clip(x0 * lo_s, rho_min, 1.0)
                     rho[design_mask] = x0
 
                 def _forward_and_eval(
@@ -1544,28 +1810,17 @@ class DesignProblem:
                     _elem_energy_init: np.ndarray = elem_energy,
                 ) -> dict[str, Any]:
                     nonlocal rho_phys, elem_energy, max_disp_mm, case_compliances, K_final, lu_final
-                    key = x_in.tobytes()
+                    key = (x_in + 0.0).tobytes()
                     if _cache["key"] == key and _cache["state"] is not None:
                         return _cache["state"]
 
-                    rho_full = np.full((mesh.nx, mesh.ny, mesh.nz), 1e-3, dtype=np.float64)
-                    rho_full[design_mask] = np.clip(x_in, 1e-3, 1.0)
+                    rho_full = np.full((mesh.nx, mesh.ny, mesh.nz), rho_min, dtype=np.float64)
+                    rho_full[design_mask] = np.clip(x_in, rho_min, 1.0)
                     rho_full[self.non_design_mask] = 1.0
-                    rho_full[self.void_mask] = 1e-3
+                    rho_full[self.void_mask] = rho_min
 
-                    rt = helmholtz.forward(rho_full) if reg.enable_helmholtz_filter else rho_full.copy()
-                    if sym != "none":
-                        rt = apply_symmetry_3d(rt, mode=sym)
-                    if proc == "single_draw":
-                        rt = apply_single_draw_3d(rt, axis=2)
-                    elif proc == "split_draw":
-                        rt = apply_split_draw_3d(rt, axis=2)
-                    elif proc == "radial_draw":
-                        rt = apply_radial_draw_3d(rt, axis=0)
-                    elif proc == "extrusion":
-                        rt = apply_extrusion_3d(rt, axis=1)
-                    elif proc == "am_overhang":
-                        rt = apply_am_overhang_filter_3d(rt, build_axis=2)
+                    rt, filter_vjp = _filter_forward_and_vjp(rho_full)
+                    eta_vp_info: tuple[float, np.ndarray] | None = None
 
                     if reg.enable_robust_projection:
                         fields = robust_three_field_projections(
@@ -1587,12 +1842,8 @@ class DesignProblem:
                         u_l_m: list[np.ndarray] = []
                         kin_l_m: list[dict[str, np.ndarray] | None] = []
                         for fname in ("eroded", "intermediate", "dilated"):
-                            rf_raw, drf_3d = fields[fname]
-                            rf_3d = np.clip(rf_raw, 1e-3, 1.0)
-                            drf_3d[(rf_raw <= 1e-3) | (rf_raw >= 1.0)] = 0.0
-                            rf_3d[self.non_design_mask] = 1.0
-                            rf_3d[self.void_mask] = 1e-3
-                            drf_3d[self.non_design_mask | self.void_mask] = 0.0
+                            rf_raw, drf_raw = fields[fname]
+                            rf_3d, drf_3d = _affine_floor(rf_raw, drf_raw)
                             oc_f, dc_f, eel_f, md_f, cc_f, kff_f, lu_f, ul_f, kl_f = _eval_fn(
                                 rf_3d, _solver_cases, _total_w
                             )
@@ -1603,13 +1854,18 @@ class DesignProblem:
                                 eel_m, md_m, cc_m = eel_f, md_f, cc_f
                                 kff_m, lu_m, u_l_m, kin_l_m = kff_f, lu_f, ul_f, kl_f
                         r_arr = np.asarray(r_objs, dtype=np.float64)
-                        r_scale = max(float(np.max(r_arr)), 1e-18)
-                        ks_r, ks_rw = ks_aggregation_with_grad(r_arr / r_scale, kappa=reg.robust_ks_kappa)
+                        if robust_scale_ref["val"] <= 0.0:
+                            robust_scale_ref["val"] = max(float(np.max(r_arr)), 1e-18)
+                        r_scale = robust_scale_ref["val"]
+                        ks_r, ks_rw = ks_aggregation_with_grad(
+                            r_arr / r_scale, kappa=reg.robust_ks_kappa, conservative=True
+                        )
                         oc_val = float(ks_r * r_scale)
                         dc_t_override = sum(float(w_k) * dc_k for w_k, dc_k in zip(ks_rw, r_dcs_t))
                         st = {
                             "rho_phys": rp_mid, "drho_bar": drp_mid, "obj_c": oc_val,
                             "dc_phys": None, "dc_tilde_override": dc_t_override,
+                            "filter_vjp": filter_vjp, "eta_vp_info": None,
                             "elem_energy": eel_m, "max_disp": md_m, "case_comp": cc_m,
                             "K_ff": kff_m, "lu_ff": lu_m, "u_list": u_l_m, "kin_list": kin_l_m,
                         }
@@ -1619,34 +1875,33 @@ class DesignProblem:
                             if reg.enable_volume_preserving_eta
                             else reg.eta_projection
                         )
-                        rp_raw, drp_3d = heaviside_project_with_deriv(rt, beta=_beta_stage, eta=eta_eff)
-                        rp_3d = np.clip(rp_raw, 1e-3, 1.0)
-                        drp_3d[(rp_raw <= 1e-3) | (rp_raw >= 1.0)] = 0.0
-                        rp_3d[self.non_design_mask] = 1.0
-                        rp_3d[self.void_mask] = 1e-3
-                        drp_3d[self.non_design_mask | self.void_mask] = 0.0
+                        rp_raw, drp_raw, drp_deta_raw = heaviside_project_with_eta_deriv(rt, beta=_beta_stage, eta=eta_eff)
+                        rp_3d, drp_3d = _affine_floor(rp_raw, drp_raw)
+                        if reg.enable_volume_preserving_eta and 0.025 < eta_eff < 0.975:
+                            drp_deta_eff = (1.0 - rho_min) * drp_deta_raw
+                            drp_deta_eff[self.non_design_mask | self.void_mask] = 0.0
+                            sum_deta = float(np.sum(drp_deta_eff[design_mask]))
+                            if abs(sum_deta) > 1e-12:
+                                eta_vp_info = (sum_deta, drp_deta_eff)
                         oc_val, dc_p, eel_v, md_v, cc_v, kff_v, lu_v, ul_v, kl_v = _eval_fn(
                             rp_3d, _solver_cases, _total_w
                         )
                         st = {
                             "rho_phys": rp_3d, "drho_bar": drp_3d, "obj_c": oc_val,
                             "dc_phys": dc_p, "dc_tilde_override": None,
+                            "filter_vjp": filter_vjp, "eta_vp_info": eta_vp_info,
                             "elem_energy": eel_v, "max_disp": md_v, "case_comp": cc_v,
                             "K_ff": kff_v, "lu_ff": lu_v, "u_list": ul_v, "kin_list": kl_v,
                         }
                     else:
-                        rp_3d = np.clip(rt, 1e-3, 1.0)
-                        drp_3d = np.ones_like(rt)
-                        drp_3d[(rt <= 1e-3) | (rt >= 1.0)] = 0.0
-                        rp_3d[self.non_design_mask] = 1.0
-                        rp_3d[self.void_mask] = 1e-3
-                        drp_3d[self.non_design_mask | self.void_mask] = 0.0
+                        rp_3d, drp_3d = _affine_floor(rt, np.ones_like(rt))
                         oc_val, dc_p, eel_v, md_v, cc_v, kff_v, lu_v, ul_v, kl_v = _eval_fn(
                             rp_3d, _solver_cases, _total_w
                         )
                         st = {
                             "rho_phys": rp_3d, "drho_bar": drp_3d, "obj_c": oc_val,
                             "dc_phys": dc_p, "dc_tilde_override": None,
+                            "filter_vjp": filter_vjp, "eta_vp_info": None,
                             "elem_energy": eel_v, "max_disp": md_v, "case_comp": cc_v,
                             "K_ff": kff_v, "lu_ff": lu_v, "u_list": ul_v, "kin_list": kl_v,
                         }
@@ -1655,36 +1910,79 @@ class DesignProblem:
                     _cache["state"] = st
                     return st
 
-                def _pullback_tilde(dg_t: np.ndarray) -> np.ndarray:
-                    out = dg_t.copy()
-                    if sym != "none":
-                        out = apply_symmetry_3d(out, mode=sym)
-                    if proc == "extrusion":
-                        out = apply_extrusion_3d(out, axis=1)
-                    out = helmholtz.adjoint(out) if reg.enable_helmholtz_filter else out
-                    return out[design_mask].astype(np.float64)
+                def _pullback_tilde(dg_t: np.ndarray, filter_vjp_fn: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+                    return filter_vjp_fn(dg_t)[design_mask].astype(np.float64)
 
-                def _pullback_phys(dg_phys: np.ndarray, drho_bar_arr: np.ndarray) -> np.ndarray:
-                    return _pullback_tilde(dg_phys * drho_bar_arr)
+                def _pullback_phys(dg_phys: np.ndarray, st: dict[str, Any]) -> np.ndarray:
+                    dg_t = dg_phys * st["drho_bar"]
+                    vp_info = st.get("eta_vp_info")
+                    if vp_info is not None:
+                        sum_deta, drp_deta_eff = vp_info
+                        # Implicit differentiation rank-1 correction for volume_preserving_eta
+                        num_eta = float(np.sum(dg_phys[design_mask] * drp_deta_eff[design_mask]))
+                        dg_t = dg_t.copy()
+                        dg_t[design_mask] += (num_eta / sum_deta) * (1.0 - st["drho_bar"][design_mask])
+                    return _pullback_tilde(dg_t, st["filter_vjp"])
 
-                def _obj_fn(x_in: np.ndarray, _c_scale_box: dict[str, float] = c_scale_box) -> tuple[float, np.ndarray]:
+                def _obj_fn(x_in: np.ndarray, _c_scale_box: dict[str, float] = c_scale_box, _beta_stage: float = beta_stage, _om: int = outer_m) -> tuple[float, np.ndarray]:
+                    nonlocal eval_step_counter, cancelled_flag
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled_flag = True
+                        import nlopt as _nlopt
+
+                        raise _nlopt.ForcedStop("Cancelled by user")
                     st = _forward_and_eval(x_in)
                     oc_val = float(st["obj_c"])
                     if _c_scale_box["val"] <= 0.0:
                         _c_scale_box["val"] = max(oc_val, 1e-12)
                     comp_history.append(oc_val)
+                    eval_step_counter += 1
+                    vf_cur = float(np.mean(st["rho_phys"][nonvoid_mask]))
+                    is_best = False
+                    if vf_cur <= vol_frac + 1e-3 and oc_val < best_state_track["obj"]:
+                        best_state_track["obj"] = oc_val
+                        best_state_track["rho_phys"] = st["rho_phys"].copy()
+                        best_state_track["elem_energy"] = st["elem_energy"].copy()
+                        is_best = True
+                    if on_step is not None:
+                        on_step({
+                            "outer_cycle": _om,
+                            "eval_idx": eval_step_counter,
+                            "beta": _beta_stage,
+                            "obj": oc_val,
+                            "vf": vf_cur,
+                            "mnd": compute_grayness_mnd(st["rho_phys"], design_mask),
+                            "is_best": is_best,
+                            "rho_phys_flat": st["rho_phys"].ravel().copy(),
+                            "val_flat": st["elem_energy"].copy(),
+                        })
+                    scale_factor = float(mma_obj_scale) / _c_scale_box["val"]
                     if st["dc_tilde_override"] is not None:
-                        g_vec = _pullback_tilde(st["dc_tilde_override"]) / _c_scale_box["val"]
+                        g_vec = _pullback_tilde(st["dc_tilde_override"], st["filter_vjp"]) * scale_factor
                     else:
-                        g_vec = _pullback_phys(st["dc_phys"], st["drho_bar"]) / _c_scale_box["val"]
-                    return oc_val / _c_scale_box["val"], g_vec
+                        g_vec = _pullback_phys(st["dc_phys"], st) * scale_factor
+                    return oc_val * scale_factor, g_vec
 
                 def _vol_fn(x_in: np.ndarray) -> tuple[float, np.ndarray]:
                     st = _forward_and_eval(x_in)
                     g_val = float(np.mean(st["rho_phys"][nonvoid_mask]) - vol_frac)
-                    return g_val, _pullback_phys(dg_vol_phys, st["drho_bar"])
+                    return g_val, _pullback_phys(dg_vol_phys, st)
 
                 ineq_list = [_vol_fn]
+                if maxdim_mm is not None:
+                    max_rad_vox = max(1.0, float(round(float(maxdim_mm) / (2.0 * max(min(mesh.dx, mesh.dy, mesh.dz), 1e-9)))))
+
+                    def _maxdim_fn(x_in: np.ndarray, _r_vox: float = max_rad_vox) -> tuple[float, np.ndarray]:
+                        # Constraint: Guest/Lazarov local-volume penalty <= _MAXDIM_PENALTY_TOL,
+                        # with effective box half-width r_vox = max(1, round(maxdim_mm / (2*min_h))).
+                        st = _forward_and_eval(x_in)
+                        pen_val, pen_grad = compute_maxdim_penalty_with_grad(
+                            st["rho_phys"], max_radius_voxels=_r_vox
+                        )
+                        return float(pen_val - _MAXDIM_PENALTY_TOL), _pullback_phys(pen_grad, st)
+
+                    ineq_list.append(_maxdim_fn)
+
                 if min_freq_hz is not None:
                     def _freq_fn(x_in: np.ndarray) -> tuple[float, np.ndarray]:
                         st = _forward_and_eval(x_in)
@@ -1700,11 +1998,11 @@ class DesignProblem:
                             K_ff=st["K_ff"],
                             lu_ff=st["lu_ff"],
                         )
-                        return gf, _pullback_phys(dgf, st["drho_bar"])
+                        return gf, _pullback_phys(dgf, st)
                     ineq_list.append(_freq_fn)
 
                 if max_stress_mpa is not None:
-                    def _stress_fn(x_in: np.ndarray) -> tuple[float, np.ndarray]:
+                    def _stress_fn(x_in: np.ndarray, _ck: float = stress_c_k) -> tuple[float, np.ndarray]:
                         st = _forward_and_eval(x_in)
                         gs, dgs, _, _ = evaluate_pnorm_stress_constraint(
                             mesh,
@@ -1715,28 +2013,32 @@ class DesignProblem:
                             st["u_list"],
                             st["kin_list"],
                             float(max_stress_mpa),
-                            active_mask=nonvoid_mask,
+                            active_mask=stress_active_mask,
                             penal=penal,
                             p_norm=stress_p_norm,
                             q_relax=stress_q_relax,
                             include_inertia_sensitivity=include_inertia_sensitivity,
+                            stress_scale_factor=_ck,
                         )
-                        return gs, _pullback_phys(dgs, st["drho_bar"])
+                        return gs, _pullback_phys(dgs, st)
                     ineq_list.append(_stress_fn)
 
                 algo_name = "LD_CCSAQ" if optimizer_eff == "nlopt_ccsaq" else "LD_MMA"
+                is_intermediate_stage = outer_m < n_outer - 1
                 opt_nl = NLoptMMAOptimizer(
                     n_vars=des_idx_count,
                     algorithm=algo_name,
                     maxeval=max(1, n_inner),
                     xtol_rel=nlopt_xtol_rel,
-                    ftol_rel=nlopt_ftol_rel,
+                    ftol_rel=0.0 if is_intermediate_stage else nlopt_ftol_rel,
+                    initial_step=0.18 if des_idx_count > 1 else None,
+                    inner_maxeval=3 if algo_name == "LD_CCSAQ" else None,
                 )
                 x_opt = opt_nl.optimize(x0, lb, ub, _obj_fn, ineq_list)
                 nlopt_total_evals += opt_nl.last_eval_count
-                rho[design_mask] = np.clip(x_opt, 1e-3, 1.0)
+                rho[design_mask] = np.clip(x_opt, rho_min, 1.0)
                 rho[self.non_design_mask] = 1.0
-                rho[self.void_mask] = 1e-3
+                rho[self.void_mask] = rho_min
 
                 st_final = _forward_and_eval(rho[design_mask])
                 rho_phys = st_final["rho_phys"]
@@ -1748,6 +2050,10 @@ class DesignProblem:
                 final_obj_c = float(st_final["obj_c"])
                 if not comp_history or abs(comp_history[-1] - final_obj_c) > 1e-9:
                     comp_history.append(final_obj_c)
+                if maxdim_mm is not None:
+                    max_rad_vox = max(1.0, float(round(float(maxdim_mm) / (2.0 * max(min(mesh.dx, mesh.dy, mesh.dz), 1e-9)))))
+                    pen_v_f, _ = compute_maxdim_penalty_with_grad(rho_phys, max_radius_voxels=max_rad_vox)
+                    last_maxdim_g = float(pen_v_f - _MAXDIM_PENALTY_TOL)
                 if min_freq_hz is not None:
                     last_freq_g, _, _, _ = evaluate_eigenfreq_constraint(
                         mesh, rho_phys, free_dofs, edofs, float(min_freq_hz),
@@ -1755,28 +2061,27 @@ class DesignProblem:
                         K_ff=K_final, lu_ff=lu_final,
                     )
                 if max_stress_mpa is not None:
-                    last_stress_g, _, last_sigma_pn, _ = evaluate_pnorm_stress_constraint(
+                    last_stress_g, _, last_sigma_pn, vm_env_3d = evaluate_pnorm_stress_constraint(
                         mesh, rho_phys, free_dofs, edofs, lu_final,
                         st_final["u_list"], st_final["kin_list"], float(max_stress_mpa),
-                        active_mask=nonvoid_mask, penal=penal, p_norm=stress_p_norm, q_relax=stress_q_relax,
+                        active_mask=stress_active_mask, penal=penal, p_norm=stress_p_norm, q_relax=stress_q_relax,
                         include_inertia_sensitivity=include_inertia_sensitivity,
+                        stress_scale_factor=stress_c_k,
                     )
+                    if adaptive_stress_scale and last_sigma_pn is not None and last_sigma_pn > 1e-12:
+                        raw_pn = last_sigma_pn / max(stress_c_k, 1e-12)
+                        vm_max = float(np.max(vm_env_3d[stress_active_mask]))
+                        ratio_c = np.clip(vm_max / max(raw_pn, 1e-12), 0.5, 5.0)
+                        stress_c_k = float(0.6 * ratio_c + 0.4 * stress_c_k)
                 global_it += n_inner
+                if cancelled_flag:
+                    break
             else:
                 for it in range(n_inner):
-                    rho_tilde = helmholtz.forward(rho) if reg.enable_helmholtz_filter else rho.copy()
-                    if sym != "none":
-                        rho_tilde = apply_symmetry_3d(rho_tilde, mode=sym)
-                    if proc == "single_draw":
-                        rho_tilde = apply_single_draw_3d(rho_tilde, axis=2)
-                    elif proc == "split_draw":
-                        rho_tilde = apply_split_draw_3d(rho_tilde, axis=2)
-                    elif proc == "radial_draw":
-                        rho_tilde = apply_radial_draw_3d(rho_tilde, axis=0)
-                    elif proc == "extrusion":
-                        rho_tilde = apply_extrusion_3d(rho_tilde, axis=1)
-                    elif proc == "am_overhang":
-                        rho_tilde = apply_am_overhang_filter_3d(rho_tilde, build_axis=2)
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled_flag = True
+                        break
+                    rho_tilde, filter_vjp_oc = _filter_forward_and_vjp(rho)
 
                     beta = (
                         beta_continuation_value(global_it, total_iters, beta_min=reg.beta_init, beta_max=reg.beta_max)
@@ -1796,11 +2101,8 @@ class DesignProblem:
                         r_dcs_tilde = []
                         drho_bar_vol = np.ones_like(rho_tilde)
                         for fname in ("eroded", "intermediate", "dilated"):
-                            rf_3d, drf_3d = fields[fname]
-                            rf_3d = np.clip(rf_3d, 1e-3, 1.0)
-                            rf_3d[self.non_design_mask] = 1.0
-                            rf_3d[self.void_mask] = 1e-3
-                            drf_3d[self.non_design_mask | self.void_mask] = 0.0
+                            rf_raw, drf_raw = fields[fname]
+                            rf_3d, drf_3d = _affine_floor(rf_raw, drf_raw)
                             oc_f, dc_f, eel_f, md_f, cc_f, kff_f, lu_f, _, _ = _eval_field(
                                 rf_3d, solver_cases, total_w
                             )
@@ -1812,8 +2114,12 @@ class DesignProblem:
                                 elem_energy, max_disp_mm, case_compliances = eel_f, md_f, cc_f
                                 K_final, lu_final = kff_f, lu_f
                         r_arr = np.asarray(r_objs, dtype=np.float64)
-                        r_scale = max(float(np.max(r_arr)), 1e-18)
-                        ks_r, ks_rw = ks_aggregation_with_grad(r_arr / r_scale, kappa=reg.robust_ks_kappa)
+                        if robust_scale_ref["val"] <= 0.0:
+                            robust_scale_ref["val"] = max(float(np.max(r_arr)), 1e-18)
+                        r_scale = robust_scale_ref["val"]
+                        ks_r, ks_rw = ks_aggregation_with_grad(
+                            r_arr / r_scale, kappa=reg.robust_ks_kappa, conservative=True
+                        )
                         obj_c = ks_r * r_scale
                         dc_tilde = sum(float(w_k) * dc_k for w_k, dc_k in zip(ks_rw, r_dcs_tilde))
                         eta_oc = reg.eta_intermediate
@@ -1823,11 +2129,8 @@ class DesignProblem:
                             if reg.enable_volume_preserving_eta
                             else reg.eta_projection
                         )
-                        rho_phys, drho_bar = heaviside_project_with_deriv(rho_tilde, beta=beta, eta=eta_eff)
-                        rho_phys = np.clip(rho_phys, 1e-3, 1.0)
-                        rho_phys[self.non_design_mask] = 1.0
-                        rho_phys[self.void_mask] = 1e-3
-                        drho_bar[self.non_design_mask | self.void_mask] = 0.0
+                        rp_raw, drho_bar_raw, _ = heaviside_project_with_eta_deriv(rho_tilde, beta=beta, eta=eta_eff)
+                        rho_phys, drho_bar = _affine_floor(rp_raw, drho_bar_raw)
                         obj_c, dc_phys, elem_energy, max_disp_mm, case_compliances, K_final, lu_final, _, _ = _eval_field(
                             rho_phys, solver_cases, total_w
                         )
@@ -1835,49 +2138,51 @@ class DesignProblem:
                         drho_bar_vol = drho_bar
                         eta_oc = eta_eff
                     else:
-                        rho_phys = np.clip(rho_tilde, 1e-3, 1.0)
-                        rho_phys[self.non_design_mask] = 1.0
-                        rho_phys[self.void_mask] = 1e-3
+                        rho_phys, drho_bar = _affine_floor(rho_tilde, np.ones_like(rho_tilde))
                         obj_c, dc_phys, elem_energy, max_disp_mm, case_compliances, K_final, lu_final, _, _ = _eval_field(
                             rho_phys, solver_cases, total_w
                         )
-                        dc_tilde = dc_phys
-                        drho_bar_vol = np.ones_like(rho_phys)
+                        dc_tilde = dc_phys * drho_bar
+                        drho_bar_vol = drho_bar
                         eta_oc = reg.eta_projection
 
                     comp_history.append(float(obj_c))
-                    dc_3d = helmholtz.adjoint(dc_tilde) if reg.enable_helmholtz_filter else dc_tilde
+                    eval_step_counter += 1
+                    vf_cur_oc = float(np.mean(rho_phys[nonvoid_mask]))
+                    is_best_oc = False
+                    if obj_c < best_state_track["obj"]:
+                        best_state_track["obj"] = float(obj_c)
+                        best_state_track["rho_phys"] = rho_phys.copy()
+                        best_state_track["elem_energy"] = elem_energy.copy()
+                        is_best_oc = True
+                    if on_step is not None:
+                        on_step({
+                            "outer_cycle": outer_m,
+                            "eval_idx": eval_step_counter,
+                            "beta": beta,
+                            "obj": float(obj_c),
+                            "vf": vf_cur_oc,
+                            "mnd": compute_grayness_mnd(rho_phys, design_mask),
+                            "is_best": is_best_oc,
+                            "rho_phys_flat": rho_phys.ravel().copy(),
+                            "val_flat": elem_energy.copy(),
+                        })
+
+                    # Exact unified pullback H^T o S^T o P^T for OC dc_3d (matches NLopt & dv_3d).
+                    dc_3d = filter_vjp_oc(dc_tilde)
                     dc_3d[self.void_mask] = 0.0
                     if (
                         (reg.enable_heaviside_projection or reg.enable_robust_projection)
                         and (not reg.enable_volume_preserving_eta)
                     ):
                         def _oc_project(cand_rho: np.ndarray, _beta: float = beta, _eta: float = eta_oc) -> np.ndarray:
-                            rt_c = helmholtz.forward(cand_rho) if reg.enable_helmholtz_filter else cand_rho.copy()
-                            if sym != "none":
-                                rt_c = apply_symmetry_3d(rt_c, mode=sym)
-                            if proc == "single_draw":
-                                rt_c = apply_single_draw_3d(rt_c, axis=2)
-                            elif proc == "split_draw":
-                                rt_c = apply_split_draw_3d(rt_c, axis=2)
-                            elif proc == "radial_draw":
-                                rt_c = apply_radial_draw_3d(rt_c, axis=0)
-                            elif proc == "extrusion":
-                                rt_c = apply_extrusion_3d(rt_c, axis=1)
-                            elif proc == "am_overhang":
-                                rt_c = apply_am_overhang_filter_3d(rt_c, build_axis=2)
-                            rp_c, _ = heaviside_project_with_deriv(rt_c, beta=_beta, eta=_eta)
-                            rp_c = np.clip(rp_c, 1e-3, 1.0)
-                            rp_c[self.non_design_mask] = 1.0
-                            rp_c[self.void_mask] = 1e-3
+                            rt_c, _ = _filter_forward_and_vjp(cand_rho)
+                            rp_c_raw, drp_c_raw, _ = heaviside_project_with_eta_deriv(rt_c, beta=_beta, eta=_eta)
+                            rp_c, _ = _affine_floor(rp_c_raw, drp_c_raw)
                             return rp_c
 
                         dv_t = dg_vol_phys * drho_bar_vol
-                        if sym != "none":
-                            dv_t = apply_symmetry_3d(dv_t, mode=sym)
-                        if proc == "extrusion":
-                            dv_t = apply_extrusion_3d(dv_t, axis=1)
-                        dv_3d = helmholtz.adjoint(dv_t) if reg.enable_helmholtz_filter else dv_t
+                        dv_3d = filter_vjp_oc(dv_t)
                         rho = oc_update_projected_step(
                             rho,
                             dc_3d,
@@ -1888,7 +2193,7 @@ class DesignProblem:
                             void_mask=self.void_mask,
                             move=0.18,
                         )
-                        rho[self.void_mask] = 1e-3
+                        rho[self.void_mask] = rho_min
                         if it == n_inner - 1:
                             rho_phys = _oc_project(rho)
                             (
@@ -1904,9 +2209,32 @@ class DesignProblem:
                             ) = _eval_field(rho_phys, solver_cases, total_w)
                             comp_history[-1] = float(obj_c_post)
                     else:
-                        rho = oc_update_step(rho, dc_3d, vol_frac=vol_frac, non_design_mask=self.non_design_mask, move=0.18)
-                        rho[self.void_mask] = 1e-3
+                        rho = oc_update_step(
+                            rho,
+                            dc_3d,
+                            vol_frac=vol_frac,
+                            non_design_mask=self.non_design_mask,
+                            void_mask=self.void_mask,
+                            move=0.18,
+                        )
+                        rho[self.void_mask] = rho_min
+                        if it == n_inner - 1:
+                            rho_phys = _project_rho_preview(rho, global_it)
+                            (
+                                obj_c_post,
+                                _,
+                                elem_energy,
+                                max_disp_mm,
+                                case_compliances,
+                                K_final,
+                                lu_final,
+                                _,
+                                _,
+                            ) = _eval_field(rho_phys, solver_cases, total_w)
+                            comp_history[-1] = float(obj_c_post)
                     global_it += 1
+                if cancelled_flag:
+                    break
 
             if esl_diag["modal_freqs_hz"]:
                 cycle_f1 = float(esl_diag["modal_freqs_hz"][0])
@@ -1940,6 +2268,12 @@ class DesignProblem:
             ):
                 break
 
+        if cancelled_flag and best_state_track["rho_phys"] is not None:
+            rho_phys = best_state_track["rho_phys"]
+            elem_energy = best_state_track["elem_energy"]
+            K_final = None
+            lu_final = None
+
         cp_rel_err: float | None = last_cp_rel_err
         if effective_solver == "hidenn_td" and cp_rel_err is None:
             td = CHiDeNNTDSolver3D(nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz, E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn))
@@ -1954,7 +2288,13 @@ class DesignProblem:
             lu_final = splu(K_final)
 
         m_vec = mesh.lumped_mass_vector(rho_phys)
-        f1_hz = _estimate_f1_hz_rayleigh(K_final, m_vec[free_dofs], lu_final)
+        if free_dofs.size > 4:
+            omegas_fin, _, _ = compute_structural_eigenmodes(
+                mesh, rho_phys, free_dofs, n_modes=2, penal=penal, K_ff=K_final, lu_ff=lu_final
+            )
+            f1_hz = float(omegas_fin[0] / (2.0 * np.pi))
+        else:
+            f1_hz = _estimate_f1_hz_rayleigh(K_final, m_vec[free_dofs], lu_final)
         hub_a_mask = np.any(np.isin(mesh.conn, self.fixed_nodes), axis=1).reshape(mesh.nx, mesh.ny, mesh.nz)
         hub_b_mask = np.any(np.isin(mesh.conn, self.load_nodes), axis=1).reshape(mesh.nx, mesh.ny, mesh.nz)
         conn_rep = check_and_clean_connectivity(
@@ -1979,7 +2319,15 @@ class DesignProblem:
             {"name": "1차 고유진동수 / DAF", "status": "PASS" if f1_hz >= 40.0 else "WARN", "value": f"f1={f1_hz:.1f} Hz · DAF={daf_val:.2f}×", "criterion": "f1 >= 40 Hz"},
             {"name": "이진화도 (Sigmund M_nd)", "status": "PASS" if compute_grayness_mnd(rho_phys, (~self.void_mask) & (~self.non_design_mask)) < 25.0 else "WARN", "value": f"{compute_grayness_mnd(rho_phys, (~self.void_mask) & (~self.non_design_mask)):.1f}%", "criterion": "< 25% (0%=완전 0/1)"},
         ]
-        load_arrows = [{"origin": self.arrow_origin, "force": c["arrow_vec"], "label": c["name"]} for c in solver_cases]
+        load_arrows = [
+            {
+                "origin": self.arrow_origin,
+                "force": c["arrow_vec"],
+                "moment": c.get("arrow_moment", [0.0, 0.0, 0.0]),
+                "label": c["name"],
+            }
+            for c in solver_cases
+        ]
 
         return OptimizationResult(
             mesh=mesh,
@@ -2032,9 +2380,19 @@ class DesignProblem:
                 "time_backend_used": last_time_backend_used,
                 "revolve_recomputations": int(last_revolve_recomp),
                 "revolve_memory_saved_ratio": round(float(last_revolve_mem_saved), 5),
+                "normalize_loadcases": bool(normalize_loadcases),
+                "initial_density": None if initial_density is None else float(initial_density),
+                "initial_density_effective": float(init_vf_effective),
+                "warm_start_applied": warm_start_applied,
+                "case_ref_compliances": {k: round(float(v), 6) for k, v in case_ref_compliances.items()},
                 "outer_esl_history": [rec.to_dict() for rec in outer_esl_history],
+                "cancelled": bool(cancelled_flag),
+                "process_axis": int(eff_proc_axis),
+                "mindim_voxels": int(self.mindim_voxels),
+                "mindim_filter_radius_voxels": 0 if self.mindim_voxels <= 1 else max(1, int(self.mindim_voxels) // 2),
                 "constraints": {
                     "optimizer": optimizer_eff,
+                    "mma_obj_scale": float(mma_obj_scale),
                     "nlopt_evals": int(nlopt_total_evals),
                     "vol_frac_target": float(vol_frac),
                     "vol_frac_actual_pre_clean": round(float(np.mean(rho_phys[nonvoid_mask])), 5),
@@ -2043,10 +2401,15 @@ class DesignProblem:
                     "max_stress_mpa": None if max_stress_mpa is None else float(max_stress_mpa),
                     "sigma_pnorm_mpa": None if last_sigma_pn is None else round(float(last_sigma_pn), 3),
                     "stress_constraint_val": None if last_stress_g is None else round(float(last_stress_g), 5),
+                    "stress_scale_factor": round(float(stress_c_k), 4),
+                    "maxdim_mm": None if maxdim_mm is None else float(maxdim_mm),
+                    "maxdim_penalty_tol": float(_MAXDIM_PENALTY_TOL),
+                    "maxdim_constraint_val": None if last_maxdim_g is None else round(float(last_maxdim_g), 5),
                 },
             },
             fixed_nodes=self.fixed_nodes.copy(),
             load_nodes=self.load_nodes.copy(),
+            non_design_mask=self.non_design_mask.copy(),
         )
 
     def check_gradients(
@@ -2067,8 +2430,21 @@ class DesignProblem:
         dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
         modal_adjoint_config: ModalTransientAdjointConfig | None = None,
         direct_adjoint_config: DirectTransientAdjointConfig | None = None,
+        symmetry: str | None = None,
+        process_constraint: str | None = None,
+        process_axis: int | None = None,
+        draw_reverse: bool = False,
+        split_index: int | None = None,
+        cyclic_order: int = 4,
+        cyclic_axis: int = 0,
     ) -> dict[str, Any]:
-        """Verify analytical sensitivities (compliance or Beyond-ESL dynamic, plus optional constraints) against Central FD."""
+        """Verify analytical sensitivities (compliance or Beyond-ESL dynamic, plus optional constraints) against Central FD.
+
+        The verified chain mirrors ``solve()`` exactly: Helmholtz → symmetry →
+        process (draw/extrusion/AM) → MINDIM opening → Heaviside, with pullback
+        ``M^T ∘ P^T ∘ S^T ∘ H^T``. ``symmetry``/``process_constraint=None`` falls
+        back to the problem's ``set_manufacturing`` state.
+        """
         if dynamic_method not in ("esl", "modal_adjoint", "direct_adjoint"):
             raise ValueError(f"Unsupported dynamic_method={dynamic_method!r}")
         mesh = self.mesh
@@ -2107,16 +2483,47 @@ class DesignProblem:
         n_nonvoid = max(int(np.sum(nonvoid_mask)), 1)
         dg_vol_phys = np.where(nonvoid_mask, 1.0 / n_nonvoid, 0.0).astype(np.float64)
 
+        sym_chk = self.symmetry if symmetry is None else symmetry
+        proc_chk = self.process_constraint if process_constraint is None else process_constraint
+        if process_axis is not None:
+            eff_axis_chk = int(process_axis)
+        elif proc_chk == "radial_draw":
+            eff_axis_chk = 0
+        elif proc_chk == "extrusion":
+            eff_axis_chk = 1
+        else:
+            eff_axis_chk = 2
+
         def _eval_all(rho_in: np.ndarray) -> dict[str, tuple[float, np.ndarray]]:
             rt = helm.forward(rho_in) if reg.enable_helmholtz_filter else rho_in.copy()
+            if sym_chk != "none":
+                rt = apply_symmetry_3d(rt, mode=sym_chk, cyclic_order=cyclic_order, cyclic_axis=cyclic_axis)
+            proc_vjp_chk: Callable[[np.ndarray], np.ndarray] | None = None
+            if proc_chk == "single_draw":
+                rt, proc_vjp_chk = single_draw_forward_and_vjp(rt, axis=eff_axis_chk, reverse=draw_reverse)
+            elif proc_chk == "split_draw":
+                rt, proc_vjp_chk = split_draw_forward_and_vjp(rt, axis=eff_axis_chk, split_index=split_index)
+            elif proc_chk == "radial_draw":
+                rt, proc_vjp_chk = radial_draw_forward_and_vjp(rt, axis=eff_axis_chk)
+            elif proc_chk == "extrusion":
+                from wht_hto.optimization.manufacturing_filters import apply_extrusion_3d
+
+                rt = apply_extrusion_3d(rt, axis=eff_axis_chk)
+                proc_vjp_chk = lambda g: apply_extrusion_adjoint_3d(g, axis=eff_axis_chk)
+            elif proc_chk == "am_overhang":
+                rt, proc_vjp_chk = am_overhang_forward_and_vjp(rt, build_axis=eff_axis_chk)
+            mindim_vjp_chk: Callable[[np.ndarray], np.ndarray] | None = None
+            if self.mindim_voxels > 1:
+                rt, mindim_vjp_chk = mindim_opening_forward_and_vjp(rt, self.mindim_voxels)
             if reg.enable_heaviside_projection:
-                rp_raw, drp = heaviside_project_with_deriv(rt, beta=beta, eta=reg.eta_projection)
+                rp_raw, drp_raw, _ = heaviside_project_with_eta_deriv(rt, beta=beta, eta=reg.eta_projection)
             else:
-                rp_raw, drp = rt.copy(), np.ones_like(rt)
-            rp = np.clip(rp_raw, 1e-3, 1.0)
-            drp[(rp_raw <= 1e-3) | (rp_raw >= 1.0)] = 0.0
+                rp_raw, drp_raw = rt.copy(), np.ones_like(rt)
+            rho_min_chk = 1e-3
+            rp = rho_min_chk + (1.0 - rho_min_chk) * rp_raw
+            drp = (1.0 - rho_min_chk) * drp_raw
             rp[self.non_design_mask] = 1.0
-            rp[self.void_mask] = 1e-3
+            rp[self.void_mask] = rho_min_chk
             drp[self.non_design_mask | self.void_mask] = 0.0
 
             K = mesh.assemble_K(rp, penal=penal)
@@ -2191,6 +2598,12 @@ class DesignProblem:
 
             def _pb(g_p: np.ndarray) -> np.ndarray:
                 gt = g_p * drp
+                if mindim_vjp_chk is not None:
+                    gt = mindim_vjp_chk(gt)
+                if proc_vjp_chk is not None:
+                    gt = proc_vjp_chk(gt)
+                if sym_chk != "none":
+                    gt = apply_symmetry_adjoint_3d(gt, mode=sym_chk, cyclic_order=cyclic_order, cyclic_axis=cyclic_axis)
                 return helm.adjoint(gt) if reg.enable_helmholtz_filter else gt
 
             out: dict[str, tuple[float, np.ndarray]] = {"compliance": (obj, _pb(dc_phys_3d))}

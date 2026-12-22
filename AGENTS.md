@@ -1,6 +1,6 @@
 # AGENTS.md — Antigravity / Local AI Coding Agent Operating Rules
 
-본 저장소에서 작업하는 모든 AI 코딩 에이전트(Antigravity 등)는 코드 작성·수정·테스트 전 반드시 `docs/MASTER_PLAN_PRD_TDD.md` (`v3.5.0`, 설계 기준선 `v1.5.0`)와 아래 규칙을 준수해야 합니다.
+본 저장소에서 작업하는 모든 AI 코딩 에이전트(Antigravity 등)는 코드 작성·수정·테스트 전 반드시 `docs/MASTER_PLAN_PRD_TDD.md` (`v3.7.6`, 설계 기준선 `v1.5.0`)와 아래 규칙을 준수해야 합니다.
 
 ## 1. 최우선 실행 목표 (MVP-1 Vertical Slice)
 1. Windows 10/11 네이티브 + `uv` 환경에서 `device: "cpu" | "cuda" | "auto"` 전환이 동작해야 합니다.
@@ -25,7 +25,7 @@
 - **1D C-HiDeNN 경계 완전성**: 양 끝단(`x=0, L`)에서 단순 Kronecker-delta 절단 대신 3-절점 MLS 패치를 유지해야 합니다 (`tests/test_chidenn_kronecker_equiv.py` 통과 필수).
 - **비음수 CP 분해**: `nonneg_cp_hals.py`의 `fx, fy, fz >= 0` + `E_min` rank-0 바닥 항으로 $\mathbf{K}(\rho) \succ 0$를 보장합니다.
 - **OptiStruct 공정 제약 상호배타**: `Single/Split/Radial Draw`, `Extrusion`, `AM Overhang`은 동일 설계영역에 1개만 허용하며 `Symmetry` 및 `MINDIM/MAXDIM`과 조합 가능합니다 (`config.py` 검증 통과 필수).
-- **솔버 표준명 & 기준 테스트**: `DesignProblem.solve()`의 `solver_mode` 표준 이름은 `"auto"`, `"fem_3d"`, `"hidenn_td"`, `"hidenn_pcg"`이며 구 별칭(`"c_hidenn_td"`, `"hybrid_pgd_pcg"`)은 자동 매핑되고 정규화 결과는 `result.metadata["effective_solver"]`에 기록됩니다. `dynamic_method`는 `"esl"`, `"modal_adjoint"`, `"direct_adjoint"`를 지원합니다. 회귀 기준선은 전체 `148`개 단위·통합 테스트 통과(`1`개 CUDA 전용 skipped) 및 전 저장소 `ruff check src tests examples` `0` errors입니다.
+- **솔버 표준명 & 기준 테스트**: `DesignProblem.solve()`의 `solver_mode` 표준 이름은 `"auto"`, `"fem_3d"`, `"hidenn_td"`, `"hidenn_pcg"`이며 구 별칭(`"c_hidenn_td"`, `"hybrid_pgd_pcg"`)은 자동 매핑되고 정규화 결과는 `result.metadata["effective_solver"]`에 기록됩니다. `dynamic_method`는 `"esl"`, `"modal_adjoint"`, `"direct_adjoint"`를 지원합니다. 회귀 기준선은 전체 `161`개 단위·통합 테스트 통과(`1`개 CUDA 전용 skipped) 및 전 저장소 `ruff check src tests examples app` `0` errors입니다.
 
 ## 5. 표준 검증 명령어
 ```powershell

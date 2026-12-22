@@ -25,7 +25,7 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 148 passed, 1 CUDA skipped)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 161 passed, 1 CUDA skipped)
 uv run pytest
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행
@@ -34,8 +34,9 @@ uv run python examples/quickstart_high_level_api.py
 # 5. 전 17종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 18개 HTML)
 uv run python examples/benchmark_guides.py
 
-# 6. 3D CAE 웹 워크벤치 실행 (브라우저에서 http://127.0.0.1:8000 열기)
-uv run wht-hto-app
+# 6. WHT-HTO Studio v4.0 3D CAE 웹 워크벤치 실행 (브라우저에서 http://127.0.0.1:8000 열기)
+#    (HyperMesh 기본 마우스 · Light/Dark · Outer×Inner ESL · 6축 CSV 업로드/상대 크기 그래프 · 프레임 슬라이더 재생)
+uv run wht-hto-app --reload
 ```
 
 ---
@@ -53,7 +54,7 @@ from wht_hto import (
     MaterialConfig,
 )
 
-# (A) 사용자 박스 모델 또는 대표 프리셋(M01~M07)으로 시작
+# (A) 사용자 박스 모델 또는 대표 프리셋(M01~M08, M08=이중 원통 허브 로봇 링크)으로 시작
 dyn_case = DynamicMBDLoadCase.from_csv(
     "data/profiles/shank_running_70kg.csv",
     name="LC3_Running",
@@ -141,8 +142,9 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 ---
 
 ## 5. 핵심 문서
-- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.5.0`)
+- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 문헌 자기검증 · 변경이력 대장 (`v3.7.6`)
 - `docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` — Beyond-ESL 차세대 동적 수반 최적화 이론적 배경 및 Phase 5A~5C 코드 개발 상세 계획
+- `dev_log/plan_kratos_dynamic_option_20261223.md` — Kratos-native 동적 옵션(`solver_mode="kratos_only"`, `dynamic_method="kratos_implicit"`) Phase K 상세 계획
 - `docs/ADR/` — 핵심 아키텍처 결정 기록 (`ADR-001` 이중 백엔드/FP64/단위계, `ADR-002` 하이브리드/솔버 표준명, `ADR-003` 2-Stage Beyond-ESL)
 - `docs/master_plan_infographic.png` — WHT-HTO 4-Layer 전체 아키텍처 인포그래픽
 - `outputs/index.html` — 전 17종 벤치마크 오프라인 HTML 해설 포털 (총 18개 HTML)

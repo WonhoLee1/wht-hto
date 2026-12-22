@@ -5,11 +5,14 @@ import numpy as np
 import pytest
 
 from wht_hto.optimization.manufacturing_filters import (
+    apply_mindim_filter_3d,
     apply_radial_draw_3d,
     apply_single_draw_3d,
     apply_split_draw_3d,
     apply_symmetry_3d,
+    apply_symmetry_adjoint_3d,
     compute_maxdim_penalty_with_grad,
+    mindim_opening_forward_and_vjp,
 )
 
 
@@ -73,6 +76,58 @@ def test_symmetry_planar_modes_exact() -> None:
             assert err < 1e-15, f"mode={mode}, axis={ax}, err={err}"
 
     assert np.array_equal(rho, orig_copy)
+
+
+def test_cyclic_general_order_and_rect_adjoint_matches_fd() -> None:
+    """Verify cyclic symmetry VJP (transpose) matches directional FD for non-4fold/rectangular grids."""
+    rng = np.random.default_rng(41)
+    for order, shape, axis in (
+        (2, (5, 6, 4), 2),
+        (3, (6, 6, 4), 2),
+        (4, (5, 6, 4), 2),
+        (3, (5, 4, 4), 0),
+    ):
+        rho = rng.uniform(0.1, 0.9, shape)
+        w = rng.standard_normal(shape)
+        direction = rng.standard_normal(shape)
+        adj = apply_symmetry_adjoint_3d(w, mode="cyclic", cyclic_order=order, cyclic_axis=axis)
+        eps = 1e-6
+        p = apply_symmetry_3d(rho + eps * direction, mode="cyclic", cyclic_order=order, cyclic_axis=axis)
+        m = apply_symmetry_3d(rho - eps * direction, mode="cyclic", cyclic_order=order, cyclic_axis=axis)
+        fd = float(np.sum(w * (p - m) / (2.0 * eps)))
+        an = float(np.sum(adj * direction))
+        assert abs(an - fd) / max(abs(fd), 1e-12) < 1e-6
+
+
+def test_mindim_morphological_opening_geometry_and_fd_vjp() -> None:
+    """Verify MINDIM opening removes thin members, preserves thick blocks, and matches FD VJP."""
+    thin = np.zeros((9, 5, 5), dtype=np.float64)
+    thin[4, :, :] = 1.0
+    thin[:, 2, 2] = 1.0
+    opened_thin = apply_mindim_filter_3d(thin, 1, 1, 1)
+    assert int(np.sum(opened_thin > 0.5)) == 0
+    assert int(np.sum(opened_thin > 0.5)) < int(np.sum(thin))
+
+    block = np.zeros((9, 5, 5), dtype=np.float64)
+    block[2:7, 1:4, 1:4] = 1.0
+    opened_block = apply_mindim_filter_3d(block, 1, 1, 1)
+    assert int(np.sum(opened_block > 0.5)) == int(np.sum(block))
+
+    const = np.full((5, 4, 4), 0.37, dtype=np.float64)
+    assert np.allclose(apply_mindim_filter_3d(const, 1, 1, 1), 0.37, atol=1e-12)
+
+    rng = np.random.default_rng(52)
+    rho = rng.uniform(0.08, 0.92, size=(5, 4, 4))
+    direction = rng.standard_normal(rho.shape)
+    w = rng.standard_normal(rho.shape)
+    for m_vox in (2, 4):
+        _, vjp = mindim_opening_forward_and_vjp(rho, m_vox)
+        an = float(np.sum(vjp(w) * direction))
+        eps = 1e-6
+        p, _ = mindim_opening_forward_and_vjp(rho + eps * direction, m_vox)
+        q, _ = mindim_opening_forward_and_vjp(rho - eps * direction, m_vox)
+        fd = float(np.sum(w * (p - q) / (2.0 * eps)))
+        assert abs(an - fd) / max(abs(fd), 1e-12) < 1e-5
 
 
 def test_symmetry_cyclic_4fold_exact_rot90() -> None:

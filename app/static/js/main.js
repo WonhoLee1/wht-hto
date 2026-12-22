@@ -1,0 +1,1505 @@
+// WHT-HTO Studio v4.0 — Main UI Controller (No-Build ES Modules)
+import {
+  cancelOptimizationJob,
+  downloadText,
+  fetchJobFrame,
+  fetchModels,
+  fetchPreview,
+  fetchProfile,
+  getExportUrl,
+  startOptimizationJob,
+  subscribeJobEvents,
+  uploadProfileCsv,
+  verifyJobWithKratos,
+} from "./api.js";
+import {
+  renderConvergenceChart,
+  renderEmptyDynamicNotice,
+  renderThreeAxisChart,
+} from "./charts.js";
+import { CAEViewer3D, decodeUint8Base64 } from "./viewer3d.js";
+
+const $ = (id) => document.getElementById(id);
+
+function showToast(msg, kind = "info", timeoutMs = 4200) {
+  const box = $("toastContainer");
+  if (!box) return;
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transition = "opacity 0.2s";
+    setTimeout(() => el.remove(), 220);
+  }, timeoutMs);
+}
+
+// Application state
+const state = {
+  modelsMap: {},
+  profiles: [],
+  activeModelId: "M01",
+  meshApplied: { nx: 28, ny: 8, nz: 8 },
+  lastResult: null,
+  isPreview: true,
+  currentJobId: null,
+  activeSSE: null,
+  running: false,
+  profileData: null,       // { name, total_rows, has_inertia, t_ms, Fx, Fy, Fz, Mx, My, Mz, esl_t_ms }
+  uploadedProfileName: null,
+  frames: [],              // array of metadata + optional inline rho_u8/val_u8
+  frameCache: new Map(),   // idx -> decoded { rho_u8, val_u8 }
+  activeFlatCoords: null,  // Float32Array [x,y,z,...] matching active_flat_idx
+  activeFrameIdx: -1,
+  playTimer: null,
+  activeChartTab: "conv",
+  axisVisible: { Fx: true, Fy: true, Fz: true, Mx: true, My: true, Mz: true },
+  lcSeq: 1,
+  previewBaseArrows: [],
+  liveArrows: null,
+  activeLoadIdx: 0,
+  rhoInitAuto: true,
+  loadSelected: new Set(),
+  selectionMode: false,
+  regionByElem: new Map(),
+  activeFlatIdx: null,
+};
+
+let viewer = null;
+try {
+  viewer = new CAEViewer3D($("viewport"), $("triadCanvas"));
+} catch (err) {
+  console.error("Viewer init error:", err);
+  $("offlineBanner").classList.add("show");
+  $("offlineBanner").textContent = `3D 뷰어 초기화 실패: ${err.message}`;
+}
+
+// ---------- Theme Persistence ----------
+function applyTheme(theme) {
+  const t = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", t);
+  localStorage.setItem("wht_hto_theme", t);
+  $("btnTheme").textContent = t === "light" ? "🌙 Dark" : "☀ Light";
+  if (viewer) viewer.setTheme(t);
+  refreshAllCharts();
+}
+
+applyTheme(localStorage.getItem("wht_hto_theme") || "dark");
+$("btnTheme").onclick = () => {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  applyTheme(cur === "dark" ? "light" : "dark");
+};
+
+// ---------- Inspector Tabs ----------
+document.querySelectorAll(".itab").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".itab").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    $(btn.dataset.tab).classList.add("active");
+  };
+});
+
+// ---------- ViewTools Collapse ----------
+$("vtToggle").onclick = () => {
+  const body = $("vtBody");
+  const open = body.style.display !== "none";
+  body.style.display = open ? "none" : "flex";
+  $("vtArrow").textContent = open ? "▸" : "▾";
+};
+
+// ---------- Toolbar View Controls ----------
+$("btnViewXY").onclick = () => viewer?.setStandardView("xy");
+$("btnViewYZ").onclick = () => viewer?.setStandardView("yz");
+$("btnViewZX").onclick = () => viewer?.setStandardView("zx");
+$("btnViewIso").onclick = () => viewer?.setStandardView("iso");
+$("btnFit").onclick = () => viewer?.fitToView();
+$("btnProj").onclick = () => {
+  if (!viewer) return;
+  const p = viewer.toggleProjection();
+  $("btnProj").textContent = p === "ortho" ? "Ortho" : "Persp";
+};
+
+const MOUSE_HINTS = {
+  hypermesh: "HyperMesh: 휠버튼 회전 · 우클릭 이동 · 휠 줌",
+  ansys: "Ansys: 휠버튼/좌클릭 회전 · 우클릭 이동 · 휠 줌",
+  orbit: "Orbit: 좌클릭 회전 · 우클릭 이동 · 휠 줌",
+};
+
+$("mousePreset").onchange = (e) => {
+  const p = e.target.value;
+  viewer?.setMousePreset(p);
+  $("mouseHint").textContent = MOUSE_HINTS[p] || "";
+};
+
+// ---------- Helpers ----------
+function clampInt(val, lo, hi, fallback) {
+  const n = Math.round(+val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(lo, Math.min(hi, n));
+}
+
+function getMeshInputs() {
+  const m = state.modelsMap[state.activeModelId];
+  return {
+    nx: clampInt($("meshNx").value, 3, 60, m ? m.nx : 28),
+    ny: clampInt($("meshNy").value, 2, 24, m ? m.ny : 8),
+    nz: clampInt($("meshNz").value, 2, 30, m ? m.nz : 8),
+  };
+}
+
+function getAxisScales() {
+  const num = (id) => {
+    const v = parseFloat($(id).value);
+    return Number.isFinite(v) ? v : 1.0;
+  };
+  return [
+    num("scaleFx"), num("scaleFy"), num("scaleFz"),
+    num("scaleMx"), num("scaleMy"), num("scaleMz"),
+  ];
+}
+
+function getSelectedProcessConstraint() {
+  const checked = document.querySelector(".grp1-chk:checked");
+  return checked ? checked.value : "none";
+}
+
+function getSelectedSymmetry() {
+  if ($("symCyclic").checked) return "cyclic";
+  const sx = $("symX").checked;
+  const sy = $("symY").checked;
+  const sz = $("symZ").checked;
+  const count = (sx ? 1 : 0) + (sy ? 1 : 0) + (sz ? 1 : 0);
+  if (count === 0) return "none";
+  if (count === 3) return "3-pln-xyz";
+  if (sx && sy) return "2-pln-xy";
+  if (sx && sz) return "2-pln-xz";
+  if (sy && sz) return "2-pln-yz";
+  if (sx) return "1-pln-x";
+  if (sy) return "1-pln-y";
+  return "1-pln-z";
+}
+
+function getArrowRefs() {
+  const m = state.modelsMap[state.activeModelId];
+  const f = m?.default_force_N || [0, 0, -1000];
+  const mo = m?.default_moment_Nmm || [0, 0, 0];
+  const fn = Math.hypot(f[0] || 0, f[1] || 0, f[2] || 0);
+  const mn = Math.hypot(mo[0] || 0, mo[1] || 0, mo[2] || 0);
+  return { forceRef: fn > 1e-9 ? fn : 1e-9, momentRef: mn > 1e-9 ? mn : 1e-9 };
+}
+
+function computeSelectionLoadGeometry() {
+  const res = state.lastResult;
+  const m = state.modelsMap[state.activeModelId];
+  if (!res || !m || state.loadSelected.size === 0) return null;
+  const nx = res.model?.nx ?? m.nx;
+  const ny = res.model?.ny ?? m.ny;
+  const nz = res.model?.nz ?? m.nz;
+  const Lx = res.bbox?.[0] ?? m.Lx;
+  const Ly = res.bbox?.[1] ?? m.Ly;
+  const Lz = res.bbox?.[2] ?? m.Lz;
+  const dx = Lx / nx, dy = Ly / ny, dz = Lz / nz;
+  const seen = new Map();
+  for (const raw of state.loadSelected) {
+    const e = parseInt(raw, 10);
+    if (!Number.isFinite(e) || e < 0 || e >= nx * ny * nz) continue;
+    const ii = Math.floor(e / (ny * nz));
+    const rem = e - ii * ny * nz;
+    const jj = Math.floor(rem / nz);
+    const kk = rem - jj * nz;
+    for (const a of [ii, ii + 1]) {
+      for (const b of [jj, jj + 1]) {
+        for (const c of [kk, kk + 1]) {
+          const x = Math.round(a * dx * 100) / 100;
+          const y = Math.round((-0.5 * Ly + b * dy) * 100) / 100;
+          const z = Math.round((-0.5 * Lz + c * dz) * 100) / 100;
+          seen.set(`${x}|${y}|${z}`, [x, y, z]);
+        }
+      }
+    }
+  }
+  const pts = [...seen.values()];
+  if (pts.length === 0) return null;
+  const centroid = [0, 1, 2].map((a) => Math.round((pts.reduce((s, p) => s + p[a], 0) / pts.length) * 100) / 100);
+  return { points: pts, centroid };
+}
+
+function refreshSpiderFromSelection() {
+  const sel = computeSelectionLoadGeometry();
+  if (sel) {
+    viewer?.renderRbeSpider(sel.centroid, sel.points);
+  } else {
+    viewer?.renderRbeSpider(state.lastResult?.rbe_origin, state.lastResult?.load_points || []);
+  }
+  return sel;
+}
+
+function updateLoadSelInfo() {
+  const el = $("loadSelInfo");
+  if (!el) return;
+  const sel = computeSelectionLoadGeometry();
+  if (sel) {
+    el.textContent = `선택 하중 영역: 요소 ${state.loadSelected.size}개 → RBE2 절점 ${sel.points.length}개 (중심 ${sel.centroid.map((v) => v.toFixed(1)).join(", ")})`;
+  } else {
+    el.textContent = "기본 하중면 (+x 끝단면) 사용 중 · 편집 모드에서 요소를 클릭해 영역 조정";
+  }
+}
+
+function clearLoadSelection() {
+  state.loadSelected.clear();
+  viewer?.setSelectedElements([]);
+  refreshSpiderFromSelection();
+  updateLoadSelInfo();
+  refreshLoadVectorDisplay(state.activeLoadIdx);
+}
+
+function getRbeOrigin() {
+  const sel = computeSelectionLoadGeometry();
+  if (sel) return sel.centroid;
+  const res = state.lastResult;
+  if (res?.rbe_origin) return res.rbe_origin;
+  if (res?.load_arrows?.[0]?.origin) return res.load_arrows[0].origin;
+  if (state.previewBaseArrows?.[0]?.origin) return state.previewBaseArrows[0].origin;
+  return [res?.bbox?.[0] ?? 0, 0, 0];
+}
+
+function buildStaticPreviewArrows(origin) {
+  const scale = +(parseFloat($("staticLoadScale").value) || 1.0);
+  return Array.from($("lcContainer").children).map((el, idx) => {
+    const type = el.querySelector(".lc-type")?.value || "force";
+    const label = el.querySelector(".lc-name")?.value || `LC-${idx + 1}`;
+    const v = (sel) => +(parseFloat(el.querySelector(sel)?.value) || 0);
+    if (type === "displacement") {
+      return {
+        origin,
+        label,
+        force: [v(".ux") * scale, v(".uy") * scale, v(".uz") * scale],
+        moment: [v(".rx") * scale, v(".ry") * scale, v(".rz") * scale],
+      };
+    }
+    return {
+      origin,
+      label,
+      force: [v(".fx") * scale, v(".fy") * scale, v(".fz") * scale],
+      moment: [v(".mx") * scale, v(".my") * scale, v(".mz") * scale],
+    };
+  });
+}
+
+function buildDynamicPreviewArrows() {
+  const ls = +(parseFloat($("loadScale").value) || 1.0);
+  const sc = getAxisScales();
+  return (state.previewBaseArrows || []).map((a) => {
+    const f = a.force || [0, 0, 0];
+    const m = a.moment || [0, 0, 0];
+    return {
+      ...a,
+      force: [f[0] * ls * sc[0], f[1] * ls * sc[1], f[2] * ls * sc[2]],
+      moment: [m[0] * ls * sc[3], m[1] * ls * sc[4], m[2] * ls * sc[5]],
+    };
+  });
+}
+
+function refreshLoadVectorDisplay(activeIdx = null) {
+  if (!viewer || !state.lastResult) return;
+  const opts = getArrowRefs();
+  const mode = $("analysisType").value;
+  if (mode === "static") {
+    const arrows = buildStaticPreviewArrows(getRbeOrigin());
+    state.liveArrows = arrows;
+    const idx = activeIdx == null ? (state.activeLoadIdx || 0) : activeIdx;
+    const safeIdx = arrows.length > 0 ? Math.max(0, Math.min(idx, arrows.length - 1)) : 0;
+    viewer.renderLoadArrows(arrows, safeIdx, $("chkAllArrows").checked, opts);
+    return;
+  }
+  if (state.isPreview && state.previewBaseArrows.length > 0) {
+    const arrows = buildDynamicPreviewArrows();
+    state.liveArrows = arrows;
+    viewer.renderLoadArrows(arrows, 0, $("chkAllArrows").checked, opts);
+    return;
+  }
+  const arrows = state.lastResult.load_arrows || [];
+  const idx = activeIdx == null ? (state.activeLoadIdx || 0) : activeIdx;
+  viewer.renderLoadArrows(arrows, idx, $("chkAllArrows").checked, opts);
+}
+
+function syncManufacturingUI() {
+  const proc = getSelectedProcessConstraint();
+  $("procDetailBox").style.display = proc === "none" ? "none" : "grid";
+  $("drawRevBox").style.display = proc === "single_draw" ? "block" : "none";
+  $("splitIdxBox").style.display = proc === "split_draw" ? "block" : "none";
+  $("cyclicBox").style.display = $("symCyclic").checked ? "grid" : "none";
+  $("mindimVoxels").disabled = !$("chkMindim").checked;
+  $("maxdimMm").disabled = !$("chkMaxdim").checked;
+  $("minFreqHz").disabled = !$("chkMinFreq").checked;
+  $("maxStressMpa").disabled = !$("chkMaxStress").checked;
+
+  // Warn on monotonicity conflicts (e.g., Single Draw along axis a + symmetry along same axis a)
+  const axis = parseInt($("processAxis").value, 10);
+  const axisName = ["X", "Y", "Z"][axis] || "Z";
+  const symSame = (axis === 0 && $("symX").checked) || (axis === 1 && $("symY").checked) || (axis === 2 && $("symZ").checked);
+  const warnEl = $("mfgConflictWarn");
+  if ((proc === "single_draw" || proc === "am_overhang") && symSame) {
+    warnEl.textContent = `⚠ ${proc}(${axisName})와 ${axisName} 대칭은 단조성 충돌 가능성이 있습니다. Split Draw(${axisName}) 또는 다른 축 대칭을 권장합니다.`;
+    warnEl.classList.add("show");
+  } else if (proc === "am_overhang" && axis === 2 && $("chkMaxdim").checked) {
+    warnEl.textContent = "";
+    warnEl.classList.remove("show");
+  } else {
+    warnEl.textContent = "";
+    warnEl.classList.remove("show");
+  }
+}
+
+document.querySelectorAll(".grp1-chk").forEach((chk) => {
+  chk.onchange = () => {
+    if (chk.checked) {
+      document.querySelectorAll(".grp1-chk").forEach((other) => {
+        if (other !== chk) other.checked = false;
+      });
+    }
+    syncManufacturingUI();
+  };
+});
+
+$("symCyclic").onchange = () => {
+  if ($("symCyclic").checked) {
+    $("symX").checked = false;
+    $("symY").checked = false;
+    $("symZ").checked = false;
+  }
+  syncManufacturingUI();
+};
+
+["symX", "symY", "symZ"].forEach((id) => {
+  $(id).onchange = () => {
+    if ($(id).checked) $("symCyclic").checked = false;
+    syncManufacturingUI();
+  };
+});
+
+["processAxis", "chkMindim", "chkMaxdim", "chkMinFreq", "chkMaxStress"].forEach((id) => {
+  $(id).onchange = syncManufacturingUI;
+});
+
+function updateTotalIterInfo() {
+  const outer = Math.max(1, parseInt($("outerEslIters").value || "3", 10));
+  const inner = Math.max(1, parseInt($("innerEslIters").value || "20", 10));
+  const total = outer * inner;
+  $("totalIterInfo").innerHTML = `<span>총 반복수: <b>${total.toLocaleString()}</b> (${outer} Outer × ${inner} Inner)</span>`;
+}
+$("outerEslIters").oninput = updateTotalIterInfo;
+$("innerEslIters").oninput = updateTotalIterInfo;
+
+function updateMeshInfoBanner() {
+  const m = state.modelsMap[state.activeModelId];
+  if (!m) return;
+  const { nx, ny, nz } = getMeshInputs();
+  const total = nx * ny * nz;
+  const dx = (m.Lx / nx).toFixed(1);
+  const dy = (m.Ly / ny).toFixed(1);
+  const dz = (m.Lz / nz).toFixed(1);
+  const nNodes = (nx + 1) * (ny + 1) * (nz + 1);
+  const nDof = 3 * nNodes;
+  $("meshInfo").innerHTML = `<span>총 <b>${total.toLocaleString()}</b> 복셀 · ${nDof.toLocaleString()} DoF</span><span>${dx}×${dy}×${dz} mm</span>`;
+  const estMb = ((nDof * 8 * 12) / (1024 * 1024)).toFixed(1);
+  $("meshCost").textContent = `추정 작업 메모리: ~${estMb} MB (FP64) · 인터랙티브 권장 ≤ 20,000 복셀`;
+  const warn = $("meshWarn");
+  if (total > 20000) {
+    warn.textContent = `⚠ 복셀 ${total.toLocaleString()}개가 웹 한도(20,000)를 초과합니다.`;
+    warn.classList.add("show");
+  } else if (total > 5000) {
+    warn.textContent = `참고: ${total.toLocaleString()} 복셀은 CPU 계산 시간이 길어질 수 있습니다. HiDeNN-PCG + 반복 가속 권장.`;
+    warn.classList.add("show");
+  } else {
+    warn.classList.remove("show");
+  }
+}
+
+// ---------- Fallback Client Preview ----------
+function buildClientFallbackPreview(m, nx, ny, nz) {
+  const dx = m.Lx / nx, dy = m.Ly / ny, dz = m.Lz / nz;
+  const cutX = Math.max(1, Math.min(nx - 1, Math.floor(0.45 * nx)));
+  const cutZ = Math.max(1, Math.min(nz - 1, Math.floor(0.45 * nz)));
+  const ro = 0.5 * m.Lz, rb = 0.22 * m.Lz;
+  const rsBase = m.r_sleeve_mm || 0.35 * m.Lz;
+  const rs = Math.min(ro, Math.max(rsBase, rb + 1.05 * Math.max(dx, dz)));
+  const bh = 0.68 * m.Lz, bw = 0.76 * m.Ly;
+  const xA = ro, xB = m.Lx - ro;
+  const voxels = [];
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < ny; j++) {
+      for (let k = 0; k < nz; k++) {
+        const cx = (i + 0.5) * dx;
+        const cy = -0.5 * m.Ly + (j + 0.5) * dy;
+        const cz = -0.5 * m.Lz + (k + 0.5) * dz;
+        let isVoid = false, isND = false;
+        if (m.robot_hub_link) {
+          const rA = Math.hypot(cx - xA, cz), rB = Math.hypot(cx - xB, cz);
+          const inBeam = cx >= xA && cx <= xB && Math.abs(cz) <= 0.5 * bh && Math.abs(cy) <= 0.5 * bw;
+          const inDomain = (rA <= ro || rB <= ro || inBeam) && rA > rb && rB > rb;
+          isVoid = !inDomain;
+          isND = inDomain && (rA <= rs || rB <= rs);
+        } else if (m.l_bracket_cutout) {
+          isVoid = i >= cutX && k >= cutZ;
+          isND = (i < cutX && k === nz - 1) || (i === nx - 1 && k < cutZ);
+        } else {
+          isND = i === 0 || i === nx - 1;
+        }
+        if (!isVoid) {
+          const isLoad = i === nx - 1;
+          const isBc = i === 0;
+          const region = isLoad ? "load" : isBc ? "bc" : isND ? "non_design" : "design";
+          voxels.push({
+            elem_idx: i * ny * nz + j * nz + k, i, j, k,
+            x: cx, y: cy, z: cz, rho: 1.0, val: isND ? 0.85 : 0.25,
+            role: isND ? "non_design" : "design", region, is_load: isLoad, is_bc: isBc,
+          });
+        }
+      }
+    }
+  }
+  const arrowOrigin = m.robot_hub_link ? [xB, 0, 0] : (m.l_bracket_cutout ? [m.Lx, 0, -0.25 * m.Lz] : [m.Lx, 0, 0]);
+  const loadPoints = [];
+  for (let j = 0; j <= ny; j++) {
+    for (let k = 0; k <= nz; k++) {
+      loadPoints.push([m.Lx, -0.5 * m.Ly + j * (m.Ly / ny), -0.5 * m.Lz + k * (m.Lz / nz)]);
+    }
+  }
+  return {
+    preview: true,
+    model: { ...m, nx, ny, nz },
+    bbox: [m.Lx, m.Ly, m.Lz],
+    voxel_size: [dx, dy, dz],
+    voxels,
+    fixed_points: [],
+    rbe_origin: arrowOrigin,
+    load_points: loadPoints,
+    load_arrows: [{ origin: arrowOrigin, force: m.default_force_N, moment: m.default_moment_Nmm, label: "Default Load" }],
+    metrics: { solid_voxels: voxels.length, mass_g: null },
+  };
+}
+
+function getClipState() {
+  return {
+    x: +$("slClipX").value / 100.0,
+    y: +$("slClipY").value / 100.0,
+    z: +$("slClipZ").value / 100.0,
+    flipX: $("flipX").checked,
+    flipY: $("flipY").checked,
+    flipZ: $("flipZ").checked,
+  };
+}
+
+function setExportButtonsEnabled(enabled) {
+  ["btnExportStl", "btnExportVtk", "btnExportKratos", "btnVerifyKratos", "btnExportJson", "btnExportEsl"].forEach((id) => {
+    $(id).disabled = !enabled;
+  });
+}
+
+function resetOptimizationResults() {
+  stopPlayback();
+  state.lastResult = null;
+  state.isPreview = true;
+  state.currentJobId = null;
+  state.loadSelected.clear();
+  viewer?.setSelectedElements([]);
+  if (state.selectionMode) {
+    state.selectionMode = false;
+    viewer?.setSelectionMode(false);
+    const btn = $("btnSelectMode");
+    if (btn) { btn.textContent = "하중 영역 편집"; btn.classList.remove("active", "select-mode"); }
+  }
+  state.frames = [];
+  state.frameCache.clear();
+  state.activeFlatCoords = null;
+  state.activeFrameIdx = -1;
+  $("slFrame").min = "0";
+  $("slFrame").max = "0";
+  $("slFrame").value = "0";
+  $("slFrame").disabled = true;
+  $("btnPlay").disabled = true;
+  $("pbInfo").textContent = "프레임 없음";
+  $("kratosBadge").style.display = "none";
+  $("auditList").innerHTML = `<div class="audit-item"><span>실행 대기 중</span><span class="badge INFO">READY</span></div>`;
+  $("eslTableBody").innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted)">실행 후 로드케이스가 표시됩니다.</td></tr>`;
+  $("outerLogBody").innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted)">동하중 실행 후 Outer ESL 이력이 표시됩니다.</td></tr>`;
+  setExportButtonsEnabled(false);
+  updateContinueState();
+  refreshAllCharts();
+}
+
+function renderCurrentScene(customVoxels = null, frameMeta = null) {
+  if (!viewer || !state.lastResult) return;
+  const res = state.lastResult;
+  const voxels = customVoxels || res.voxels || [];
+  const fieldMode = $("fieldMode").value;
+  const isRegions = fieldMode === "regions";
+  $("regionLegend").style.display = isRegions ? "block" : "none";
+  $("cbBar").style.background = isRegions
+    ? "linear-gradient(90deg,#ef4444 0 25%,#06b6d4 25% 50%,#f59e0b 50% 75%,#60a5fa 75% 100%)"
+    : "";
+  $("cbTitle").textContent = isRegions
+    ? "영역 구분 (Load/BC/비설계/설계)"
+    : state.isPreview
+      ? "초기 설계영역 (파랑=설계, 주황=비설계)"
+      : fieldMode === "density"
+        ? "상대 밀도 ρ (pasteljet)"
+        : "변형 에너지 (정규화 pasteljet)";
+
+  const count = viewer.renderVoxels({
+    voxels,
+    bbox: res.bbox,
+    voxelSize: res.voxel_size,
+    isPreview: state.isPreview,
+    fieldMode,
+    rhoCut: +$("slRho").value,
+    clip: getClipState(),
+    showBBox: $("chkBBox").checked,
+    showGhost: $("chkGhost").checked,
+    showEdges: $("chkEdges").checked,
+  });
+
+  if (state.isPreview) {
+    $("hud").innerHTML =
+      `<b>[${res.model.id}] ${res.model.name} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
+      + ` · [초기 설계영역] 활성 복셀: ${count} (파랑=설계영역, 주황=비설계)`
+      + (res.metrics?.mass_g ? ` · 원질량: ${res.metrics.mass_g} g` : "");
+  } else {
+    const si = res.solver_info;
+    const siTxt = si ? ` · ${si.effective_solver}/${si.optimizer} (${si.elapsed_s}s)` : "";
+    const frTxt = frameMeta
+      ? ` · Frame ${state.activeFrameIdx + 1}/${state.frames.length} (O${(frameMeta.outer_cycle ?? 0) + 1}·E${frameMeta.eval_idx ?? state.activeFrameIdx + 1}, β=${frameMeta.beta ?? "-"}, M_nd=${frameMeta.mnd ?? "-"}%)`
+      : "";
+    $("hud").innerHTML =
+      `<b>[${res.model.id}] ${res.model.name} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
+      + ` · 표시 복셀: ${count} · 질량: ${res.metrics.mass_g} g · f1: ${res.metrics.f1_hz} Hz · 최대변위: ${res.metrics.max_disp_mm} mm${siTxt}${frTxt}`;
+  }
+}
+
+async function loadModelPreview(modelId, forceFit = true) {
+  const m = state.modelsMap[modelId];
+  if (!m) return;
+  const { nx, ny, nz } = getMeshInputs();
+  updateMeshInfoBanner();
+  if (nx * ny * nz > 20000) return;
+
+  let data = null;
+  try {
+    data = await fetchPreview(modelId, nx, ny, nz);
+  } catch {
+    data = buildClientFallbackPreview(m, nx, ny, nz);
+  }
+  state.meshApplied = { nx, ny, nz };
+  state.isPreview = true;
+  state.currentJobId = null;
+  state.lastResult = data;
+  state.regionByElem = new Map((data.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || v.role || "design"]));
+  state.loadSelected.clear();
+  viewer?.setSelectedElements([]);
+  updateContinueState();
+  state.previewBaseArrows = data.load_arrows || [];
+  state.activeLoadIdx = 0;
+  data.rbe_origin = data.rbe_origin || data.load_arrows?.[0]?.origin || [data.bbox?.[0] || 0, 0, 0];
+  data.load_points = data.load_points || [];
+  renderCurrentScene();
+  viewer?.renderSpcCones(data.fixed_points || [], Math.min(...(data.voxel_size || [10])));
+  refreshSpiderFromSelection();
+  updateLoadSelInfo();
+  refreshLoadVectorDisplay(0);
+  if (forceFit) viewer?.fitToView(data.bbox);
+}
+
+function handleVoxelInputChange() {
+  const { nx, ny, nz } = getMeshInputs();
+  updateMeshInfoBanner();
+  if (nx === state.meshApplied.nx && ny === state.meshApplied.ny && nz === state.meshApplied.nz) {
+    return;
+  }
+  // Requirement 3: Confirm before resetting if optimization results/frames exist.
+  if (!state.isPreview && state.lastResult) {
+    const ok = window.confirm(
+      `복셀 크기를 ${state.meshApplied.nx}×${state.meshApplied.ny}×${state.meshApplied.nz} → ${nx}×${ny}×${nz}(으)로 변경하면 현재 최적화 결과와 프레임이 초기화됩니다. 계속하시겠습니까?`,
+    );
+    if (!ok) {
+      $("meshNx").value = String(state.meshApplied.nx);
+      $("meshNy").value = String(state.meshApplied.ny);
+      $("meshNz").value = String(state.meshApplied.nz);
+      updateMeshInfoBanner();
+      return;
+    }
+    resetOptimizationResults();
+    showToast(`복셀 변경(${nx}×${ny}×${nz})으로 결과가 초기화되었습니다.`, "warn");
+  }
+  loadModelPreview(state.activeModelId, true);
+}
+
+// ---------- Static Multi-Load Cases ----------
+function addLoadCase(preset = {}) {
+  const id = state.lcSeq++;
+  const div = document.createElement("div");
+  div.className = "lc-item";
+  const bcType = preset.bc_type || "force";
+  const f = preset.force_N || [0, 0, -1000];
+  const m = preset.moment_Nmm || [0, 0, 0];
+  const d = preset.disp_mm || [0, 0, -1.0];
+  const r = preset.rot_deg || [0, 0, 0];
+  div.innerHTML = `
+    <div class="lc-head">
+      <input class="lc-name" type="text" value="${preset.name || "LC-" + id}" style="width:74px;font-weight:700" />
+      <select class="lc-type" style="width:120px">
+        <option value="force" ${bcType === "force" ? "selected" : ""}>6-DoF 하중(N)</option>
+        <option value="displacement" ${bcType === "displacement" ? "selected" : ""}>6-DoF 변위(SPCD)</option>
+      </select>
+      <input class="lc-w" type="number" step="0.1" min="0.1" value="${preset.weight || 1.0}" style="width:50px" title="가중치" />
+      <button class="del" type="button">×</button>
+    </div>
+    <div class="lc-force-box">
+      <div class="row3">
+        <div><label>Fx(N)</label><input class="fx" type="number" value="${f[0]}" /></div>
+        <div><label>Fy(N)</label><input class="fy" type="number" value="${f[1]}" /></div>
+        <div><label>Fz(N)</label><input class="fz" type="number" value="${f[2]}" /></div>
+      </div>
+      <div class="row3 mt4">
+        <div><label>Mx(Nmm)</label><input class="mx" type="number" value="${m[0]}" /></div>
+        <div><label>My(Nmm)</label><input class="my" type="number" value="${m[1]}" /></div>
+        <div><label>Mz(Nmm)</label><input class="mz" type="number" value="${m[2]}" /></div>
+      </div>
+    </div>
+    <div class="lc-disp-box" style="display:none">
+      <div class="row3">
+        <div><label>ux(mm)</label><input class="ux" type="number" step="0.1" value="${d[0]}" /></div>
+        <div><label>uy(mm)</label><input class="uy" type="number" step="0.1" value="${d[1]}" /></div>
+        <div><label>uz(mm)</label><input class="uz" type="number" step="0.1" value="${d[2]}" /></div>
+      </div>
+      <div class="row3 mt4">
+        <div><label>rx(deg)</label><input class="rx" type="number" step="0.1" value="${r[0]}" /></div>
+        <div><label>ry(deg)</label><input class="ry" type="number" step="0.1" value="${r[1]}" /></div>
+        <div><label>rz(deg)</label><input class="rz" type="number" step="0.1" value="${r[2]}" /></div>
+      </div>
+    </div>`;
+  const selT = div.querySelector(".lc-type");
+  const syncVis = () => {
+    div.querySelector(".lc-force-box").style.display = selT.value === "force" ? "block" : "none";
+    div.querySelector(".lc-disp-box").style.display = selT.value === "displacement" ? "block" : "none";
+  };
+  selT.onchange = syncVis;
+  syncVis();
+  div.querySelector(".del").onclick = () => {
+    if ($("lcContainer").children.length > 1) {
+      div.remove();
+      state.activeLoadIdx = Math.min(state.activeLoadIdx, $("lcContainer").children.length - 1);
+      refreshLoadVectorDisplay(state.activeLoadIdx);
+    }
+  };
+  const onEdit = () => {
+    state.activeLoadIdx = Array.from($("lcContainer").children).indexOf(div);
+    refreshLoadVectorDisplay(state.activeLoadIdx);
+  };
+  div.querySelectorAll("input, select").forEach((el) => {
+    el.addEventListener("input", onEdit);
+    el.addEventListener("change", onEdit);
+  });
+  $("lcContainer").appendChild(div);
+}
+$("btnAddLC").onclick = () => {
+  addLoadCase({ force_N: [0, 500, -500], moment_Nmm: [40000, 0, 0] });
+  state.activeLoadIdx = $("lcContainer").children.length - 1;
+  refreshLoadVectorDisplay(state.activeLoadIdx);
+};
+$("staticLoadScale").oninput = () => refreshLoadVectorDisplay();
+$("loadScale").oninput = () => refreshLoadVectorDisplay();
+
+// ---------- Analysis Mode Toggle & Dynamic Clearing (Req 8 & 10) ----------
+function syncAnalysisModeUI() {
+  const isDyn = $("analysisType").value === "dynamic";
+  $("staticPanel").style.display = isDyn ? "none" : "block";
+  $("dynamicPanel").style.display = isDyn ? "block" : "none";
+  $("staticIterBox").style.display = isDyn ? "none" : "block";
+  $("dynamicIterBox").style.display = isDyn ? "block" : "none";
+
+  if (!isDyn) {
+    // Requirement 10: switching to static clears unrelated dynamic graphs/ESL logs.
+    state.profileData = null;
+    $("profileMeta").textContent = "";
+    $("outerLogBody").innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted)">정하중 모드에서는 동하중 ESL 로그가 표시되지 않습니다.</td></tr>`;
+    renderEmptyDynamicNotice($("forceSvg"), "정하중 모드 (동하중 프로파일 비활성)");
+    renderEmptyDynamicNotice($("momentSvg"), "정하중 모드 (동하중 프로파일 비활성)");
+    if (state.activeChartTab !== "conv") setChartTab("conv");
+  } else {
+    updateTotalIterInfo();
+    const src = $("dynSource").value;
+    if (src && !state.profileData) {
+      loadProfilePreview(src);
+    }
+  }
+  refreshLoadVectorDisplay(0);
+  refreshAllCharts();
+}
+$("analysisType").onchange = syncAnalysisModeUI;
+
+// ---------- 6-Axis CSV Profile Preview & Upload (Req 9 & 11) ----------
+async function loadProfilePreview(name) {
+  if (!name) return;
+  try {
+    const d = await fetchProfile(name, 250);
+    state.profileData = {
+      name: d.name,
+      total_rows: d.total_rows,
+      has_inertia: Boolean(d.has_inertia),
+      t_ms: d.t_ms || [],
+      Fx: d.Fx || [],
+      Fy: d.Fy || [],
+      Fz: d.Fz || [],
+      Mx: d.Mx || [],
+      My: d.My || [],
+      Mz: d.Mz || [],
+      esl_t_ms: [],
+    };
+    const inTag = d.has_inertia ? "관성열 포함 (ax_G..gz)" : "관성열 없음 (외력 전용)";
+    $("profileMeta").textContent = `로드됨: ${d.name} (${d.total_rows}행, 피크보존 ${d.t_ms.length}점 · ${inTag})`;
+    refreshProfileCharts();
+  } catch (err) {
+    showToast(`프로파일 로드 오류: ${err.message}`, "error");
+  }
+}
+
+$("dynSource").onchange = () => {
+  const name = $("dynSource").value;
+  if ($("analysisType").value === "dynamic") {
+    loadProfilePreview(name);
+    setChartTab("profile");
+  }
+};
+
+$("btnTriggerUpload").onclick = () => $("csvFileInput").click();
+$("csvFileInput").onchange = async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const units = $("csvUnits").value;
+    const d = await uploadProfileCsv(file.name, text, units);
+    state.uploadedProfileName = d.name;
+    // Ensure uploaded option appears in dropdown
+    const sel = $("dynSource");
+    let opt = Array.from(sel.options).find((o) => o.value === d.name);
+    if (!opt) {
+      opt = document.createElement("option");
+      opt.value = d.name;
+      opt.textContent = `[업로드] ${d.original_name || d.name}`;
+      sel.appendChild(opt);
+    }
+    sel.value = d.name;
+    state.profileData = {
+      name: d.name,
+      total_rows: d.total_rows,
+      has_inertia: Boolean(d.has_inertia),
+      t_ms: d.t_ms || [],
+      Fx: d.Fx || [],
+      Fy: d.Fy || [],
+      Fz: d.Fz || [],
+      Mx: d.Mx || [],
+      My: d.My || [],
+      Mz: d.Mz || [],
+      esl_t_ms: [],
+    };
+    const inTag = d.has_inertia ? "관성열 감지됨" : "관성열 없음";
+    $("profileMeta").textContent = `업로드 완료: ${d.original_name || d.name} (${d.total_rows}행 · ${inTag} · ${units})`;
+    setChartTab("profile");
+    refreshProfileCharts();
+    showToast(`외부 6축 CSV 업로드 완료 (${d.total_rows}행)`, "success");
+  } catch (err) {
+    showToast(`CSV 업로드 실패: ${err.message}`, "error");
+  } finally {
+    e.target.value = "";
+  }
+};
+
+$("btnResetScales").onclick = () => {
+  ["scaleFx", "scaleFy", "scaleFz", "scaleMx", "scaleMy", "scaleMz"].forEach((id) => {
+    $(id).value = "1.0";
+  });
+  refreshProfileCharts();
+  refreshLoadVectorDisplay();
+};
+
+["scaleFx", "scaleFy", "scaleFz", "scaleMx", "scaleMy", "scaleMz"].forEach((id) => {
+  $(id).oninput = () => {
+    refreshProfileCharts();
+    refreshLoadVectorDisplay();
+  };
+});
+
+document.querySelectorAll(".vis-chk").forEach((chk) => {
+  chk.onchange = () => {
+    state.axisVisible[chk.dataset.k] = chk.checked;
+    refreshProfileCharts();
+  };
+});
+
+// ---------- Charts ----------
+function setChartTab(tab) {
+  state.activeChartTab = tab;
+  $("tabConv").classList.toggle("active", tab === "conv");
+  $("tabProfile").classList.toggle("active", tab === "profile");
+  $("tabOuter").classList.toggle("active", tab === "outer");
+  $("convSvg").style.display = tab === "conv" ? "block" : "none";
+  $("profileChartsBox").style.display = tab === "profile" ? "grid" : "none";
+  $("outerLogBox").style.display = tab === "outer" ? "block" : "none";
+  refreshAllCharts();
+}
+
+$("tabConv").onclick = () => setChartTab("conv");
+$("tabProfile").onclick = () => setChartTab("profile");
+$("tabOuter").onclick = () => setChartTab("outer");
+
+function refreshProfileCharts() {
+  if ($("analysisType").value !== "dynamic" || !state.profileData) {
+    renderEmptyDynamicNotice($("forceSvg"), "정하중 모드 또는 동하중 프로파일 없음");
+    renderEmptyDynamicNotice($("momentSvg"), "정하중 모드 또는 동하중 프로파일 없음");
+    return;
+  }
+  const pd = state.profileData;
+  const scales = getAxisScales();
+  const eslT = (state.lastResult?.timeseries?.esl_t_ms && $("analysisType").value === "dynamic")
+    ? state.lastResult.timeseries.esl_t_ms
+    : pd.esl_t_ms || [];
+
+  renderThreeAxisChart($("forceSvg"), {
+    t_ms: pd.t_ms,
+    series: { Fx: pd.Fx, Fy: pd.Fy, Fz: pd.Fz },
+    keys: ["Fx", "Fy", "Fz"],
+    scales: scales.slice(0, 3),
+    esl_t_ms: eslT,
+    unit: "N",
+    visible: state.axisVisible,
+  });
+  renderThreeAxisChart($("momentSvg"), {
+    t_ms: pd.t_ms,
+    series: { Mx: pd.Mx, My: pd.My, Mz: pd.Mz },
+    keys: ["Mx", "My", "Mz"],
+    scales: scales.slice(3, 6),
+    esl_t_ms: eslT,
+    unit: "N·m",
+    visible: state.axisVisible,
+  });
+}
+
+function refreshAllCharts() {
+  const frames = state.frames || [];
+  let history = [];
+  let vfHistory = [];
+  const outerBoundaries = [];
+  if (frames.length > 0) {
+    history = frames.map((f) => f.obj);
+    vfHistory = frames.map((f) => f.vf);
+    let lastO = -1;
+    frames.forEach((f, i) => {
+      if ((f.outer_cycle ?? 0) !== lastO) {
+        lastO = f.outer_cycle ?? 0;
+        if (i > 0) outerBoundaries.push({ idx: i, outer: lastO + 1 });
+      }
+    });
+  } else if (state.lastResult?.metrics?.compliance_history) {
+    history = state.lastResult.metrics.compliance_history;
+  }
+  const normalized = Boolean(state.lastResult?.solver_info?.normalize_loadcases || $("chkNormLoadcases").checked);
+  renderConvergenceChart($("convSvg"), {
+    history,
+    vfHistory,
+    outerBoundaries,
+    activeIdx: state.activeFrameIdx,
+    normalized,
+    onSelectIndex: (idx) => {
+      if (state.frames.length > 0 && idx >= 0 && idx < state.frames.length) {
+        selectFrame(idx);
+      }
+    },
+  });
+  refreshProfileCharts();
+}
+
+// ---------- Audit / Outer ESL / ESL LoadCases Tables ----------
+function renderAudit(checks) {
+  const box = $("auditList");
+  box.innerHTML = "";
+  (checks || []).forEach((c) => {
+    const div = document.createElement("div");
+    div.className = "audit-item";
+    div.innerHTML = `<div><div style="font-weight:600">${c.name}</div><div class="hint" style="font-size:10px">${c.value}</div></div><span class="badge ${c.status}">${c.status}</span>`;
+    box.appendChild(div);
+  });
+}
+
+function renderOuterLog(records) {
+  const tb = $("outerLogBody");
+  tb.innerHTML = "";
+  if (!records || records.length === 0) {
+    tb.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted)">Outer ESL 이력 없음</td></tr>`;
+    return;
+  }
+  records.forEach((r) => {
+    const tr = document.createElement("tr");
+    const dEsl = r.esl_rel_change == null ? "-" : (r.esl_rel_change * 100).toFixed(2) + "%";
+    const dRho = r.rho_rel_change == null ? "-" : (r.rho_rel_change * 100).toFixed(2) + "%";
+    tr.innerHTML = `<td>O${r.outer_cycle + 1}</td><td>${r.n_inner_iters}</td><td>${r.f1_hz}</td><td>${r.daf}</td><td>${dEsl}</td><td>${dRho}</td><td>${r.final_compliance_Nmm}</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+function renderEslTable(cases, arrows) {
+  const tb = $("eslTableBody");
+  tb.innerHTML = "";
+  if (!cases || cases.length === 0) {
+    tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted)">로드케이스 없음</td></tr>`;
+    return;
+  }
+  cases.forEach((c, idx) => {
+    const tr = document.createElement("tr");
+    tr.className = "esl-row" + (idx === 0 ? " active" : "");
+    const myDisp = c.mode === "SPCD" ? `${c.My_Nmm}°` : `${(c.My_Nmm / 1000).toFixed(1)}`;
+    tr.innerHTML = `<td style="text-align:left"><b>${c.esl_id}</b></td><td>${c.t_ms}</td><td>${c.Fx_N}</td><td>${c.Fz_N}</td><td>${myDisp}</td><td>${c.inertia_norm_N}</td>`;
+    tr.onclick = () => {
+      document.querySelectorAll(".esl-row").forEach((el) => el.classList.remove("active"));
+      tr.classList.add("active");
+      state.activeLoadIdx = idx;
+      if ($("analysisType").value === "static" && state.liveArrows) {
+        viewer?.renderLoadArrows(state.liveArrows, idx, $("chkAllArrows").checked, getArrowRefs());
+      } else {
+        viewer?.renderLoadArrows(arrows, idx, $("chkAllArrows").checked, getArrowRefs());
+      }
+    };
+    tb.appendChild(tr);
+  });
+}
+
+// ---------- Iteration Frame Playback (Compressed uint8 Base64) ----------
+function decodeFrameVoxels(idx, frameObj, rhoU8, valU8) {
+  if (!state.activeFlatCoords || !rhoU8) return null;
+  const n = rhoU8.length;
+  const out = new Array(n);
+  const c = state.activeFlatCoords;
+  for (let i = 0; i < n; i++) {
+    const rho = rhoU8[i] / 255.0;
+    const val = valU8 ? valU8[i] / 255.0 : rho;
+    const elemIdx = state.activeFlatIdx ? state.activeFlatIdx[i] : null;
+    out[i] = {
+      x: c[3 * i], y: c[3 * i + 1], z: c[3 * i + 2], rho, val,
+      elem_idx: elemIdx,
+      region: elemIdx != null ? (state.regionByElem.get(elemIdx) || "design") : "design",
+    };
+  }
+  return out;
+}
+
+async function selectFrame(idx) {
+  if (!state.frames || idx < 0 || idx >= state.frames.length) return;
+  state.activeFrameIdx = idx;
+  $("slFrame").value = String(idx);
+  const fr = state.frames[idx];
+  $("pbInfo").textContent =
+    `${idx + 1}/${state.frames.length} · O${(fr.outer_cycle ?? 0) + 1}·#${fr.eval_idx ?? idx + 1} · β=${fr.beta ?? "-"} · vf=${((fr.vf ?? 0) * 100).toFixed(1)}% · M_nd=${fr.mnd ?? "-"}%`;
+
+  let decoded = state.frameCache.get(idx);
+  if (!decoded) {
+    if (fr.rho_u8) {
+      decoded = { rhoU8: decodeUint8Base64(fr.rho_u8), valU8: decodeUint8Base64(fr.val_u8) };
+      state.frameCache.set(idx, decoded);
+    } else if (state.currentJobId) {
+      try {
+        const fetched = await fetchJobFrame(state.currentJobId, idx);
+        decoded = { rhoU8: decodeUint8Base64(fetched.rho_u8), valU8: decodeUint8Base64(fetched.val_u8) };
+        state.frameCache.set(idx, decoded);
+      } catch (err) {
+        showToast(`프레임 로드 실패: ${err.message}`, "error");
+        return;
+      }
+    }
+  }
+  if (decoded) {
+    const vox = decodeFrameVoxels(idx, fr, decoded.rhoU8, decoded.valU8);
+    if (vox) renderCurrentScene(vox, fr);
+  }
+  refreshAllCharts();
+}
+
+function stopPlayback() {
+  if (state.playTimer) {
+    clearInterval(state.playTimer);
+    state.playTimer = null;
+  }
+  $("btnPlay").textContent = "▶ 재생";
+}
+
+function togglePlayback() {
+  if (!state.frames || state.frames.length < 2) return;
+  if (state.playTimer) {
+    stopPlayback();
+    return;
+  }
+  $("btnPlay").textContent = "⏸ 정지";
+  const delay = parseInt($("playSpeed").value || "220", 10);
+  state.playTimer = setInterval(() => {
+    const next = (state.activeFrameIdx + 1) % state.frames.length;
+    selectFrame(next);
+  }, delay);
+}
+
+$("btnPlay").onclick = togglePlayback;
+$("playSpeed").onchange = () => {
+  if (state.playTimer) {
+    stopPlayback();
+    togglePlayback();
+  }
+};
+$("slFrame").oninput = (e) => {
+  stopPlayback();
+  selectFrame(parseInt(e.target.value, 10));
+};
+
+// ---------- Viewport Filter Listeners ----------
+$("fieldMode").onchange = () => {
+  if (state.activeFrameIdx >= 0 && state.frameCache.has(state.activeFrameIdx)) selectFrame(state.activeFrameIdx);
+  else renderCurrentScene();
+};
+$("slRho").oninput = (e) => {
+  $("lblRho").textContent = (+e.target.value).toFixed(2);
+  if (state.activeFrameIdx >= 0 && state.frameCache.has(state.activeFrameIdx)) selectFrame(state.activeFrameIdx);
+  else renderCurrentScene();
+};
+[["slClipX", "lblClipX"], ["slClipY", "lblClipY"], ["slClipZ", "lblClipZ"]].forEach(([sid, lid]) => {
+  $(sid).oninput = (e) => {
+    $(lid).textContent = `${e.target.value}%`;
+    if (state.activeFrameIdx >= 0 && state.frameCache.has(state.activeFrameIdx)) selectFrame(state.activeFrameIdx);
+    else renderCurrentScene();
+  };
+});
+["flipX", "flipY", "flipZ", "chkBBox", "chkGhost", "chkEdges"].forEach((id) => {
+  $(id).onchange = () => {
+    if (state.activeFrameIdx >= 0 && state.frameCache.has(state.activeFrameIdx)) selectFrame(state.activeFrameIdx);
+    else renderCurrentScene();
+  };
+});
+$("chkAllArrows").onchange = () => {
+  refreshLoadVectorDisplay();
+};
+
+// ---------- Build Job Payload & Run Async SSE Job ----------
+function buildRunPayload() {
+  const mode = $("analysisType").value;
+  const dims = getMeshInputs();
+  const proc = getSelectedProcessConstraint();
+  const sym = getSelectedSymmetry();
+  const splitRaw = $("splitIndex").value.trim();
+
+  let staticLoadcases = null;
+  if (mode === "static") {
+    staticLoadcases = Array.from($("lcContainer").children).map((el) => ({
+      name: el.querySelector(".lc-name").value || "LC",
+      weight: +(el.querySelector(".lc-w").value || 1.0),
+      bc_type: el.querySelector(".lc-type").value,
+      force_N: [+(el.querySelector(".fx").value || 0), +(el.querySelector(".fy").value || 0), +(el.querySelector(".fz").value || 0)],
+      moment_Nmm: [+(el.querySelector(".mx").value || 0), +(el.querySelector(".my").value || 0), +(el.querySelector(".mz").value || 0)],
+      disp_mm: [+(el.querySelector(".ux").value || 0), +(el.querySelector(".uy").value || 0), +(el.querySelector(".uz").value || 0)],
+      rot_deg: [+(el.querySelector(".rx").value || 0), +(el.querySelector(".ry").value || 0), +(el.querySelector(".rz").value || 0)],
+    }));
+  }
+
+  const outerIters = mode === "dynamic" ? Math.max(1, parseInt($("outerEslIters").value || "3", 10)) : null;
+  const innerIters = mode === "dynamic" ? Math.max(1, parseInt($("innerEslIters").value || "20", 10)) : null;
+  const nIter = mode === "dynamic"
+    ? outerIters * innerIters
+    : Math.max(1, parseInt($("nIter").value || "20", 10));
+
+  return {
+    model_id: state.activeModelId,
+    analysis_type: mode,
+    E_mpa: +(parseFloat($("eMpa").value) || 70000),
+    nu: +(parseFloat($("nuVal").value) || 0.33),
+    density_kg_m3: +(parseFloat($("rhoKg").value) || 2700),
+    vol_frac: +(parseFloat($("volFrac").value) || 0.35),
+    n_iter: nIter,
+    outer_esl_iters: outerIters,
+    inner_esl_iters: innerIters,
+    esl_tol: +(parseFloat($("eslTol").value) || 0.03),
+    nx: dims.nx,
+    ny: dims.ny,
+    nz: dims.nz,
+    load_scale: mode === "dynamic"
+      ? +(parseFloat($("loadScale").value) || 1.0)
+      : +(parseFloat($("staticLoadScale").value) || 1.0),
+    axis_scales: mode === "dynamic" ? getAxisScales() : [1, 1, 1, 1, 1, 1],
+    static_loadcases: staticLoadcases,
+    dynamic_source: mode === "dynamic" ? $("dynSource").value : null,
+    aggregation: $("aggregation").value,
+    process_constraint: proc,
+    process_axis: parseInt($("processAxis").value || "2", 10),
+    draw_reverse: $("chkDrawReverse").checked,
+    split_index: proc === "split_draw" && splitRaw !== "" ? parseInt(splitRaw, 10) : null,
+    symmetry: sym,
+    cyclic_order: parseInt($("cyclicOrder").value || "4", 10),
+    cyclic_axis: parseInt($("cyclicAxis").value || "0", 10),
+    mindim_voxels: $("chkMindim").checked ? Math.max(1, parseInt($("mindimVoxels").value || "1", 10)) : 1,
+    maxdim_mm: $("chkMaxdim").checked ? +(parseFloat($("maxdimMm").value) || 60.0) : null,
+    min_freq_hz: $("chkMinFreq").checked ? +(parseFloat($("minFreqHz").value) || 80.0) : null,
+    max_stress_mpa: $("chkMaxStress").checked ? +(parseFloat($("maxStressMpa").value) || 250.0) : null,
+    optimizer: $("optimizer").value,
+    solver_mode: $("solverMode").value,
+    use_chidenn: $("chkChidenn").checked,
+    dynamic_method: mode === "dynamic" ? $("dynamicMethod").value : "esl",
+    fast_iter: $("chkFastIter").checked,
+    include_inertia_sensitivity: $("chkInertiaSens").checked,
+    normalize_loadcases: $("chkNormLoadcases").checked,
+    mma_obj_scale: Math.max(1e-4, parseFloat($("mmaObjScale").value) || 10.0),
+    initial_density: Math.min(0.99, Math.max(0.01,
+      parseFloat($("rhoInit").value) || (parseFloat($("volFrac").value) || 0.35))),
+    load_element_indices: state.loadSelected.size > 0 ? [...state.loadSelected].sort((a, b) => a - b) : null,
+  };
+}
+
+function canContinueOptimization() {
+  return Boolean(state.lastResult && !state.isPreview && state.currentJobId);
+}
+
+function updateContinueState() {
+  $("btnContinue").disabled = state.running || !canContinueOptimization();
+  $("btnReset").disabled = state.running;
+}
+
+function setRunningUI(running) {
+  state.running = running;
+  $("btnRun").disabled = running;
+  $("btnRun").textContent = running ? "계산 중..." : "▶ 위상최적화 실행";
+  $("btnCancel").style.display = running ? "inline-block" : "none";
+  $("progressWrap").classList.toggle("show", running);
+  $("progressText").style.display = running ? "block" : "none";
+  if (!running) $("progressFill").style.width = "0%";
+  updateContinueState();
+}
+
+function applyFinishedResult(jobId, data) {
+  state.currentJobId = jobId;
+  state.lastResult = data;
+  state.isPreview = false;
+  state.meshApplied = { nx: data.model.nx, ny: data.model.ny, nz: data.model.nz };
+  state.frameCache.clear();
+  state.frames = data.frames || [];
+  state.activeFlatCoords = null;
+
+  if (data.active_flat_coords && data.active_flat_coords.length > 0) {
+    state.activeFlatCoords = new Float32Array(data.active_flat_coords);
+  }
+  state.activeFlatIdx = data.active_flat_idx ? new Int32Array(data.active_flat_idx) : null;
+  state.regionByElem = new Map((data.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || v.role || "design"]));
+
+  // Enable playback slider if frames exist
+  if (state.frames.length > 0) {
+    $("slFrame").min = "0";
+    $("slFrame").max = String(state.frames.length - 1);
+    $("slFrame").disabled = false;
+    $("btnPlay").disabled = state.frames.length < 2;
+    selectFrame(state.frames.length - 1);
+  } else {
+    state.activeFrameIdx = -1;
+    $("slFrame").disabled = true;
+    $("btnPlay").disabled = true;
+    $("pbInfo").textContent = "프레임 없음";
+    renderCurrentScene();
+  }
+
+  state.previewBaseArrows = data.load_arrows || [];
+  state.liveArrows = data.load_arrows || [];
+  state.activeLoadIdx = 0;
+  data.rbe_origin = data.rbe_origin || data.load_arrows?.[0]?.origin || [data.bbox?.[0] || 0, 0, 0];
+  data.load_points = data.load_points || [];
+  viewer?.renderSpcCones(data.fixed_points || [], Math.min(...(data.voxel_size || [10])));
+  refreshSpiderFromSelection();
+  updateLoadSelInfo();
+  refreshLoadVectorDisplay(0);
+  renderAudit(data.audit_checks || []);
+  renderEslTable(data.extracted_esl_loadcases || [], data.load_arrows || []);
+  renderOuterLog(data.outer_esl_history || []);
+  if (data.timeseries && $("analysisType").value === "dynamic" && state.profileData) {
+    state.profileData.esl_t_ms = data.timeseries.esl_t_ms || [];
+  }
+  refreshAllCharts();
+  setExportButtonsEnabled(true);
+  $("kratosBadge").style.display = "none";
+
+  updateContinueState();
+  const statusMsg = data.cancelled ? "중지됨 — 현재까지 최적 형상 표시" : `최적화 완료 (${data.solver_info?.elapsed_s ?? "-"}s)`;
+  showToast(statusMsg, data.cancelled ? "warn" : "success");
+}
+
+async function launchOptimizationJob(payload, label = "") {
+  if (state.running) return;
+  stopPlayback();
+  if (payload.nx * payload.ny * payload.nz > 20000) {
+    showToast("복셀 수가 20,000 한도를 초과했습니다.", "error");
+    return;
+  }
+  setRunningUI(true);
+  $("progressText").textContent = label ? `${label} 작업 생성 중...` : "작업 생성 중...";
+  try {
+    const startResp = await startOptimizationJob(payload);
+    const jobId = startResp.job_id;
+    state.currentJobId = jobId;
+    state.activeSSE?.close();
+    state.activeSSE = subscribeJobEvents(jobId, {
+      onProgress: (ev) => {
+        const pct = Math.max(0, Math.min(100, (ev.step / Math.max(ev.total_steps || 1, 1)) * 100));
+        $("progressFill").style.width = `${pct.toFixed(1)}%`;
+        $("progressText").textContent =
+          `${label ? label + " · " : ""}O${(ev.outer_cycle ?? 0) + 1} · ${ev.step}/${ev.total_steps || "?"} · C=${ev.obj ? ev.obj.toExponential(2) : "-"} · vf=${ev.vf != null ? (ev.vf * 100).toFixed(1) + "%" : "-"} · β=${ev.beta ?? "-"}`;
+      },
+      onDone: (ev) => {
+        state.activeSSE = null;
+        setRunningUI(false);
+        applyFinishedResult(jobId, ev.result);
+      },
+      onError: (ev) => {
+        state.activeSSE = null;
+        setRunningUI(false);
+        showToast(`오류: ${ev.detail || "작업 실패"}`, "error", 6000);
+      },
+    });
+  } catch (err) {
+    setRunningUI(false);
+    showToast(`오류: ${err.message}`, "error", 6000);
+  }
+}
+
+$("btnRun").onclick = async () => {
+  await launchOptimizationJob(buildRunPayload());
+};
+
+$("btnContinue").onclick = async () => {
+  if (state.running) return;
+  if (!canContinueOptimization()) {
+    showToast("먼저 위상최적화를 완료해야 +1 반복을 진행할 수 있습니다.", "warn");
+    return;
+  }
+  const payload = buildRunPayload();
+  if (payload.analysis_type === "static") {
+    payload.n_iter = 1;
+    payload.outer_esl_iters = null;
+    payload.inner_esl_iters = null;
+  } else {
+    payload.n_iter = 1;
+    payload.outer_esl_iters = 1;
+    payload.inner_esl_iters = 1;
+  }
+  payload.warm_start_job_id = state.currentJobId;
+  await launchOptimizationJob(payload, "+1 반복");
+};
+
+$("btnReset").onclick = () => {
+  if (state.running) return;
+  stopPlayback();
+  resetOptimizationResults();
+  loadModelPreview(state.activeModelId, false);
+  showToast("최적화 결과를 초기화했습니다.", "info");
+};
+
+$("volFrac").oninput = () => {
+  if (state.rhoInitAuto) $("rhoInit").value = $("volFrac").value;
+};
+$("rhoInit").oninput = () => {
+  const rv = parseFloat($("rhoInit").value);
+  const vf = parseFloat($("volFrac").value);
+  state.rhoInitAuto = Number.isFinite(rv) && Number.isFinite(vf) && Math.abs(rv - vf) < 1e-9;
+};
+
+if (viewer) {
+  viewer.onElementPick = (elemIdx) => {
+    if (state.loadSelected.has(elemIdx)) state.loadSelected.delete(elemIdx);
+    else state.loadSelected.add(elemIdx);
+    viewer.setSelectedElements([...state.loadSelected]);
+    refreshSpiderFromSelection();
+    updateLoadSelInfo();
+    refreshLoadVectorDisplay(state.activeLoadIdx);
+  };
+}
+
+$("btnSelectMode").onclick = () => {
+  if (!viewer) return;
+  state.selectionMode = !state.selectionMode;
+  viewer.setSelectionMode(state.selectionMode);
+  const btn = $("btnSelectMode");
+  btn.textContent = state.selectionMode ? "편집 종료" : "하중 영역 편집";
+  btn.classList.toggle("active", state.selectionMode);
+  btn.classList.toggle("select-mode", state.selectionMode);
+  $("mouseHint").textContent = state.selectionMode
+    ? "하중 영역 편집: 요소를 클릭해 선택/취소 (드래그 회전 비활성)"
+    : "HyperMesh: 휠버튼 회전 · 우클릭 이동 · 휠 줌";
+};
+
+$("btnClearLoadSel").onclick = () => {
+  clearLoadSelection();
+  showToast("기본 하중면으로 복원했습니다.", "info");
+};
+
+$("btnCancel").onclick = async () => {
+  if (!state.currentJobId) return;
+  try {
+    await cancelOptimizationJob(state.currentJobId);
+    $("progressText").textContent = "중지 요청됨 — 현재 반복 종료 후 최적해 저장 중...";
+    showToast("중지 요청을 전달했습니다.", "warn");
+  } catch (err) {
+    showToast(`중지 요청 실패: ${err.message}`, "error");
+  }
+};
+
+// ---------- Exports & Kratos Independent Verification ----------
+$("btnExportStl").onclick = () => { if (state.currentJobId) window.open(getExportUrl(state.currentJobId, "stl"), "_blank"); };
+$("btnExportVtk").onclick = () => { if (state.currentJobId) window.open(getExportUrl(state.currentJobId, "vtk"), "_blank"); };
+$("btnExportKratos").onclick = () => { if (state.currentJobId) window.open(getExportUrl(state.currentJobId, "kratos"), "_blank"); };
+
+$("btnVerifyKratos").onclick = async () => {
+  if (!state.currentJobId) return;
+  const btn = $("btnVerifyKratos");
+  btn.disabled = true;
+  btn.textContent = "검증중";
+  try {
+    const rep = await verifyJobWithKratos(state.currentJobId);
+    const f1Kr = rep.modal?.frequencies_hz?.[0];
+    const gapF = rep.surrogate_gap?.freq_gap_pct;
+    $("kratosBadge").style.display = "inline-block";
+    $("kratosBadge").textContent = `KRATOS f1=${f1Kr}Hz (gap ${gapF}%)`;
+    $("kratosBadge").className = `badge ${gapF <= 10 ? "PASS" : "WARN"}`;
+    showToast(`Kratos 10.4.4 검증 완료: f1=${f1Kr} Hz (오차 ${gapF}%)`, gapF <= 10 ? "success" : "warn", 6000);
+  } catch (err) {
+    showToast(`Kratos 검증 실패: ${err.message}`, "error", 6000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "검증";
+  }
+};
+
+$("btnExportJson").onclick = () => {
+  if (!state.lastResult) return;
+  const summary = {
+    model: state.lastResult.model,
+    metrics: state.lastResult.metrics,
+    solver_info: state.lastResult.solver_info,
+    audit_checks: state.lastResult.audit_checks,
+    outer_esl_history: state.lastResult.outer_esl_history,
+    extracted_esl_loadcases: state.lastResult.extracted_esl_loadcases,
+  };
+  downloadText(`wht_hto_${state.lastResult.model.id}_report.json`, JSON.stringify(summary, null, 2), "application/json");
+};
+
+$("btnExportEsl").onclick = () => {
+  if (!state.lastResult) return;
+  const hdr = "esl_id,mode,t_ms,Fx_N,Fy_N,Fz_N,Mx_Nmm,My_Nmm,Mz_Nmm,inertia_norm_N\n";
+  const rows = (state.lastResult.extracted_esl_loadcases || [])
+    .map((c) => `${c.esl_id},${c.mode},${c.t_ms},${c.Fx_N},${c.Fy_N},${c.Fz_N},${c.Mx_Nmm},${c.My_Nmm},${c.Mz_Nmm},${c.inertia_norm_N}`)
+    .join("\n");
+  downloadText(`wht_hto_${state.lastResult.model.id}_esl.csv`, hdr + rows, "text/csv");
+};
+
+// ---------- Keyboard Shortcuts ----------
+window.addEventListener("keydown", (e) => {
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+  if (e.key === "1") viewer?.setStandardView("xy");
+  else if (e.key === "2") viewer?.setStandardView("yz");
+  else if (e.key === "3") viewer?.setStandardView("zx");
+  else if (e.key === "0") viewer?.setStandardView("iso");
+  else if (e.key.toLowerCase() === "f") viewer?.fitToView();
+  else if (e.key.toLowerCase() === "p") $("btnProj").click();
+  else if (e.key === " ") {
+    e.preventDefault();
+    togglePlayback();
+  }
+});
+
+// ---------- Initialization ----------
+async function init() {
+  try {
+    const data = await fetchModels();
+    const sel = $("modelSelect");
+    sel.innerHTML = "";
+    data.models.forEach((m) => {
+      state.modelsMap[m.id] = m;
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = `[${m.id}] ${m.name} (${m.category === "dynamic" ? "동하중" : "정하중"})`;
+      sel.appendChild(opt);
+    });
+
+    const dsel = $("dynSource");
+    dsel.innerHTML = "";
+    (data.profiles || []).forEach((p) => {
+      const opt = document.createElement("option");
+      opt.value = p;
+      opt.textContent = p;
+      dsel.appendChild(opt);
+    });
+    state.profiles = data.profiles || [];
+
+    // Default model selection while KEEPING analysisType default = "static" (Req 8).
+    sel.value = "M01";
+    state.activeModelId = "M01";
+    const applyModelSelection = (mid, resetAnalysis = false) => {
+      state.activeModelId = mid;
+      const m = state.modelsMap[mid];
+      if (!m) return;
+      $("modelDesc").textContent = m.description;
+      if (resetAnalysis) $("analysisType").value = m.category;
+      $("volFrac").value = m.default_vol_frac;
+      $("rhoInit").value = (+m.default_vol_frac).toFixed(2);
+      state.rhoInitAuto = true;
+      $("meshNx").value = m.nx;
+      $("meshNy").value = m.ny;
+      $("meshNz").value = m.nz;
+
+      // Map preset default symmetry to checkboxes
+      $("symCyclic").checked = m.default_symmetry === "cyclic";
+      $("symX").checked = ["1-pln-x", "2-pln-xy", "2-pln-xz", "3-pln-xyz"].includes(m.default_symmetry);
+      $("symY").checked = ["1-pln-y", "2-pln-xy", "2-pln-yz", "3-pln-xyz"].includes(m.default_symmetry);
+      $("symZ").checked = ["1-pln-z", "2-pln-xz", "2-pln-yz", "3-pln-xyz"].includes(m.default_symmetry);
+      syncManufacturingUI();
+
+      if (m.default_profile && Array.from(dsel.options).some((o) => o.value === m.default_profile)) {
+        dsel.value = m.default_profile;
+      }
+
+      $("lcContainer").innerHTML = "";
+      state.lcSeq = 1;
+      addLoadCase({ name: "LC-1", force_N: m.default_force_N, moment_Nmm: m.default_moment_Nmm });
+      state.profileData = null;
+      syncAnalysisModeUI();
+      loadModelPreview(mid, true);
+    };
+
+    sel.onchange = () => {
+      if (!state.isPreview && state.lastResult) {
+        const ok = window.confirm("모델을 변경하면 현재 최적화 결과가 초기화됩니다. 계속하시겠습니까?");
+        if (!ok) {
+          sel.value = state.activeModelId;
+          return;
+        }
+        resetOptimizationResults();
+      }
+      // Do NOT overwrite user-selected analysis type when switching models (Req 8).
+      applyModelSelection(sel.value, false);
+    };
+
+    ["meshNx", "meshNy", "meshNz"].forEach((id) => {
+      $(id).oninput = updateMeshInfoBanner;
+      $(id).onchange = handleVoxelInputChange;
+    });
+    $("btnApplyMesh").onclick = handleVoxelInputChange;
+
+    // Initial load: representative model M01 with analysisType = "static" default (Req 8)
+    applyModelSelection("M01", false);
+    updateContinueState();
+  } catch (err) {
+    showToast(`초기화 오류: ${err.message}`, "error", 6000);
+  }
+}
+
+init();

@@ -652,6 +652,7 @@ def test_design_problem_modal_adjoint_api_gradients_and_solve() -> None:
         dynamic_method="modal_adjoint",
         modal_adjoint_config=cfg,
         two_stage_esl_warmstart=True,
+        mma_obj_scale=1.0,
     )
     assert res.metadata["dynamic_method"] == "modal_adjoint"
     assert res.metadata["constraints"]["optimizer"] == "nlopt_ccsaq"

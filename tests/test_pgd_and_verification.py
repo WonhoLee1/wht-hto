@@ -236,3 +236,53 @@ def test_kratos_only_runner_and_iou_parity() -> None:
     assert c_rel_diff < 2e-2, f"kratos_only vs fem_3d C diff={c_rel_diff:.3e}"
     assert res_kr.vm_max_mpa > 0.0
     assert res_kr.connectivity.hubs_connected_26 is True
+
+
+@pytest.mark.kratos
+def test_kratos_only_runner_nlopt_mma_maxdim_constraint() -> None:
+    """Verify run_kratos_only_case(optimizer='nlopt_mma') enforces MAXDIM as true inequality."""
+    if not is_kratos_available():
+        pytest.skip("KratosMultiphysics 10.4.4 not installed")
+    from wht_hto.optimization.manufacturing_filters import compute_maxdim_penalty_with_grad
+
+    prob = (
+        DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=180.0, Ly=60.0, Lz=60.0)
+        .add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -1000.0)))
+    )
+    r_vox = max(1.0, float(round(30.0 / (2.0 * 30.0))))
+    res_unc = run_kratos_only_case(prob, vol_frac=0.90, n_iter=16, beta_max=8.0, optimizer="nlopt_mma")
+    res_con = run_kratos_only_case(
+        prob, vol_frac=0.90, n_iter=16, beta_max=8.0, maxdim_mm=30.0, optimizer="nlopt_mma"
+    )
+    pen_unc = float(compute_maxdim_penalty_with_grad(res_unc.rho_3d, max_radius_voxels=r_vox)[0])
+    assert res_con.optimizer == "nlopt_mma"
+    assert res_con.maxdim_penalty is not None
+    assert abs(res_con.maxdim_constraint_val - (res_con.maxdim_penalty - 0.02)) < 1e-12
+    assert pen_unc > 0.02
+    assert res_con.maxdim_penalty <= 0.02 + 5e-3
+    assert res_con.maxdim_penalty < pen_unc
+    # Compliance need not decrease under beta continuation + active MAXDIM constraint.
+    assert res_con.final_compliance_Nmm > 0.0
+    assert res_con.connectivity.hubs_connected_26 is True
+
+
+@pytest.mark.kratos
+def test_kratos_only_runner_maxdim_penalty_reduces_thickness() -> None:
+    """Verify run_kratos_only_case(maxdim_mm) reports penalty and reduces it vs unconstrained."""
+    if not is_kratos_available():
+        pytest.skip("KratosMultiphysics 10.4.4 not installed")
+    from wht_hto.optimization.manufacturing_filters import compute_maxdim_penalty_with_grad
+
+    prob = (
+        DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=180.0, Ly=60.0, Lz=60.0)
+        .add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -1000.0)))
+    )
+    r_vox = max(1.0, float(round(30.0 / (2.0 * 30.0))))
+    res_unc = run_kratos_only_case(prob, vol_frac=0.90, n_iter=12, beta_max=8.0)
+    res_con = run_kratos_only_case(prob, vol_frac=0.90, n_iter=12, beta_max=8.0, maxdim_mm=30.0)
+    pen_unc = float(compute_maxdim_penalty_with_grad(res_unc.rho_3d, max_radius_voxels=r_vox)[0])
+    assert res_con.maxdim_penalty is not None
+    assert res_con.maxdim_constraint_val is not None
+    assert abs(res_con.maxdim_penalty - float(compute_maxdim_penalty_with_grad(res_con.rho_3d, max_radius_voxels=r_vox)[0])) < 1e-12
+    assert pen_unc > 0.02
+    assert res_con.maxdim_penalty < pen_unc

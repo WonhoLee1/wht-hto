@@ -45,7 +45,17 @@ class ManufacturingConfig(BaseModel):
 
     mindim_mm: float | None = Field(default=None, gt=0.0)
     maxdim_mm: float | None = Field(default=None, gt=0.0)
-    symmetry: Literal["none", "1-pln-y", "1-pln-z", "2-pln-yz", "cyclic"] = "none"
+    symmetry: Literal[
+        "none",
+        "1-pln-x",
+        "1-pln-y",
+        "1-pln-z",
+        "2-pln-xy",
+        "2-pln-xz",
+        "2-pln-yz",
+        "3-pln-xyz",
+        "cyclic",
+    ] = "none"
     process_constraint: Literal[
         "none", "single_draw", "split_draw", "radial_draw", "extrusion", "am_overhang"
     ] = "none"

@@ -22,14 +22,23 @@ VON_MISES_MATRIX_3D = np.array(
 )
 
 
-def ks_aggregation(values: np.ndarray, kappa: float = 12.0) -> float:
-    """Smooth Kreisselmeier-Steinhauser upper-bound aggregation (for Min-Max multi-load / multi-motion)."""
-    val, _ = ks_aggregation_with_grad(values, kappa=kappa)
+def ks_aggregation(values: np.ndarray, kappa: float = 12.0, *, conservative: bool = False) -> float:
+    """Smooth Kreisselmeier-Steinhauser aggregation (set ``conservative=True`` for true upper bound)."""
+    val, _ = ks_aggregation_with_grad(values, kappa=kappa, conservative=conservative)
     return val
 
 
-def ks_aggregation_with_grad(values: np.ndarray, kappa: float = 12.0) -> tuple[float, np.ndarray]:
-    """Return `(KS_value, dKS/dv)` using shift-stabilized log-sum-exp in FP64."""
+def ks_aggregation_with_grad(
+    values: np.ndarray,
+    kappa: float = 12.0,
+    *,
+    conservative: bool = False,
+) -> tuple[float, np.ndarray]:
+    """Return ``(KS_value, dKS/dv)`` using shift-stabilized log-sum-exp in FP64.
+
+    When ``conservative=True``, omits the ``1/N`` average factor so
+    ``KS_upper(v) >= max(v)`` strictly (required for inequality constraints).
+    """
     if kappa <= 0.0:
         raise ValueError(f"kappa must be positive, got {kappa}.")
     v = np.asarray(values, dtype=np.float64)
@@ -38,20 +47,28 @@ def ks_aggregation_with_grad(values: np.ndarray, kappa: float = 12.0) -> tuple[f
     vmax = float(np.max(v))
     exp_shifted = np.exp(kappa * (v - vmax))
     sum_exp = float(np.sum(exp_shifted))
-    val = vmax + (1.0 / kappa) * float(np.log(sum_exp / v.size))
+    denom_n = 1.0 if conservative else float(v.size)
+    val = vmax + (1.0 / kappa) * float(np.log(sum_exp / denom_n))
     grad = exp_shifted / sum_exp
     return val, grad
 
 
-def ks_smooth_min(values: np.ndarray, kappa: float = 12.0) -> float:
-    """Smooth KS lower-bound aggregation (for repeated/coalescing eigenfrequencies lambda_1 ~ lambda_2)."""
-    val, _ = ks_smooth_min_with_grad(values, kappa=kappa)
+def ks_smooth_min(values: np.ndarray, kappa: float = 12.0, *, conservative: bool = False) -> float:
+    """Smooth KS lower-bound aggregation (set ``conservative=True`` for true lower bound)."""
+    val, _ = ks_smooth_min_with_grad(values, kappa=kappa, conservative=conservative)
     return val
 
 
-def ks_smooth_min_with_grad(values: np.ndarray, kappa: float = 12.0) -> tuple[float, np.ndarray]:
-    """Return `(KS_min_value, dKS_min/dv)` in FP64."""
-    val_neg, grad_neg = ks_aggregation_with_grad(-np.asarray(values, dtype=np.float64), kappa=kappa)
+def ks_smooth_min_with_grad(
+    values: np.ndarray,
+    kappa: float = 12.0,
+    *,
+    conservative: bool = False,
+) -> tuple[float, np.ndarray]:
+    """Return ``(KS_min_value, dKS_min/dv)`` in FP64."""
+    val_neg, grad_neg = ks_aggregation_with_grad(
+        -np.asarray(values, dtype=np.float64), kappa=kappa, conservative=conservative
+    )
     return -val_neg, grad_neg
 
 
@@ -174,7 +191,7 @@ def evaluate_eigenfreq_constraint(
     evals = omegas**2
     freqs_hz = [float(w / (2.0 * np.pi)) for w in omegas]
     lam_target = (2.0 * np.pi * float(min_freq_hz)) ** 2
-    ks_val, ks_w = ks_smooth_min_with_grad(evals / lam_target, kappa=ks_kappa)
+    ks_val, ks_w = ks_smooth_min_with_grad(evals / lam_target, kappa=ks_kappa, conservative=True)
     g_freq = float(1.0 - ks_val)
 
     E_min = float(mesh.e_min_ratio * mesh.E0)
@@ -213,6 +230,9 @@ def evaluate_pnorm_stress_constraint(
     q_relax: float = 0.5,
     case_ks_kappa: float = 12.0,
     include_inertia_sensitivity: bool = True,
+    stress_scale_factor: float = 1.0,
+    spcd_dofs_list: list[np.ndarray | None] | None = None,
+    K_full: Any | None = None,
 ) -> tuple[float, np.ndarray, float, np.ndarray]:
     """Evaluate normalized qp-relaxed P-norm von Mises stress constraint `g <= 0` with adjoint grad.
 
@@ -260,7 +280,7 @@ def evaluate_pnorm_stress_constraint(
     dg_list: list[np.ndarray] = []
     vm_env = np.zeros(mesh.n_elems, dtype=np.float64)
 
-    for u_k, kin_k in zip(u_list, kin_list):
+    for idx_case, (u_k, kin_k) in enumerate(zip(u_list, kin_list)):
         vm, _, vsig = compute_element_von_mises_3d(mesh, u_k, edofs)
         s_pn_k, dpn_dvm_act, dpn_drho_act = pnorm_stress_qp_with_grad(
             vm[active_idx], rf[active_idx], p_norm=p_norm, q_relax=q_relax
@@ -276,13 +296,21 @@ def evaluate_pnorm_stress_constraint(
         np.add.at(r_adj, edofs.ravel(), r_adj_e.ravel())
 
         lam = np.zeros(mesh.n_dof, dtype=np.float64)
-        lam[free_dofs] = lu_ff.solve(r_adj[free_dofs])
+        spcd_k = spcd_dofs_list[idx_case] if spcd_dofs_list is not None else None
+        if spcd_k is not None and K_full is not None:
+            from scipy.sparse.linalg import splu as _splu
+
+            free_k = np.setdiff1d(free_dofs, np.asarray(spcd_k, dtype=np.int64), assume_unique=False)
+            lu_k = _splu(K_full[free_k][:, free_k].tocsc())
+            lam[free_k] = lu_k.solve(r_adj[free_k])
+        else:
+            lam[free_dofs] = lu_ff.solve(r_adj[free_dofs])
         dg_k = dpn_drho - dE_dr * np.einsum("ij,jk,ik->i", lam[edofs], mesh.Ke_unit, u_k[edofs])
         if include_inertia_sensitivity and kin_k is not None:
             dg_k = dg_k + compute_dalembert_sensitivity_u_dot_df(mesh, rho_phys_3d, lam, **kin_k)
 
-        s_pn_list.append(float(s_pn_k))
-        dg_list.append(dg_k)
+        s_pn_list.append(float(s_pn_k) * float(stress_scale_factor))
+        dg_list.append(dg_k * float(stress_scale_factor))
         vm_env = np.maximum(vm_env, vm * (rf**q_relax))
 
     if len(s_pn_list) == 1:
@@ -290,7 +318,9 @@ def evaluate_pnorm_stress_constraint(
         g_stress = sigma_pn_env / s_allow - 1.0
         dg_stress = dg_list[0] / s_allow
     else:
-        ks_val, ks_w = ks_aggregation_with_grad(np.asarray(s_pn_list, dtype=np.float64) / s_allow, kappa=case_ks_kappa)
+        ks_val, ks_w = ks_aggregation_with_grad(
+            np.asarray(s_pn_list, dtype=np.float64) / s_allow, kappa=case_ks_kappa, conservative=True
+        )
         sigma_pn_env = float(ks_val * s_allow)
         g_stress = float(ks_val - 1.0)
         dg_stress = sum(float(w_k) * dg_k for w_k, dg_k in zip(ks_w, dg_list)) / s_allow
