@@ -112,12 +112,17 @@ def _make_6dof_timeseries(n_t: int = 30, dt: float = 2.0e-4, with_inertia: bool 
 
 
 def _fixed_rayleigh_for(mesh: StructuredHexMesh3D, rho_3d: np.ndarray, zeta: float = 0.04) -> tuple[float, float]:
-    """Compute fixed Rayleigh coefficients from the nominal design for exact FD verification."""
+    """Compute deterministic fixed Rayleigh coefficients from the nominal design for FD checks."""
     fixed_dofs = np.unique(np.concatenate([3 * mesh.axis_A_nodes + d for d in range(3)]))
     free_mask = np.ones(mesh.n_dof, dtype=bool)
     free_mask[fixed_dofs] = False
     free_dofs = np.flatnonzero(free_mask)
-    omegas, _, _ = compute_structural_eigenmodes(mesh, rho_3d, free_dofs, n_modes=2, penal=3.0)
+    rng_state = np.random.get_state()
+    try:
+        np.random.seed(0)
+        omegas, _, _ = compute_structural_eigenmodes(mesh, rho_3d, free_dofs, n_modes=2, penal=3.0)
+    finally:
+        np.random.set_state(rng_state)
     f1 = float(omegas[0] / (2.0 * np.pi))
     f2 = float(omegas[1] / (2.0 * np.pi))
     return compute_rayleigh_damping(f1, f2, zeta=zeta)
@@ -129,14 +134,14 @@ def _verify_central_fd(
     ts: MBDTimeSeries,
     cfg: DirectTransientAdjointConfig,
     *,
-    eps: float = 2e-5,
+    eps: float = 1e-4,
     tol: float = 1e-5,
 ) -> float:
-    """Verify full-field element-wise gradient against central finite differences.
+    """Verify full-field element-wise gradient against 4th-order Richardson central FD.
 
-    Uses `eps=2e-5` by default to balance `O(eps^2)` truncation (especially in the
-    sixth-order Pedersen mass branch at `rho=0.06`) against FP64 roundoff amplified by
-    Newmark `a0 = 4/dt^2` over 24 steps.
+    Combines central differences at ``eps`` and ``2*eps`` via ``(4*D(eps) - D(2*eps)) / 3``
+    so both ``O(eps^2)`` truncation (sixth-order Pedersen mass branch at ``rho=0.06``)
+    and FP64 cancellation noise amplified by Newmark ``a0 = 4/dt^2`` remain well below ``tol``.
     """
     res = evaluate_direct_transient_objective_and_grad(
         mesh, rho_3d, mesh.axis_B_nodes, mesh.axis_A_nodes, ts, config=cfg
@@ -160,20 +165,25 @@ def _verify_central_fd(
     )
 
     grad_ad = res.grad_rho_3d.ravel()
-    grad_fd = np.zeros_like(grad_ad)
     rho_flat = rho_3d.ravel()
-    for e in range(mesh.n_elems):
-        rho_p = rho_flat.copy()
-        rho_m = rho_flat.copy()
-        rho_p[e] += eps
-        rho_m[e] -= eps
-        jp = evaluate_direct_transient_objective_and_grad(
-            mesh, rho_p.reshape(rho_3d.shape), mesh.axis_B_nodes, mesh.axis_A_nodes, ts, config=cfg_eval
-        ).objective_value
-        jm = evaluate_direct_transient_objective_and_grad(
-            mesh, rho_m.reshape(rho_3d.shape), mesh.axis_B_nodes, mesh.axis_A_nodes, ts, config=cfg_eval
-        ).objective_value
-        grad_fd[e] = (jp - jm) / (2.0 * eps)
+
+    def _central_diff(step: float) -> np.ndarray:
+        out = np.zeros_like(grad_ad)
+        for e in range(mesh.n_elems):
+            rho_p = rho_flat.copy()
+            rho_m = rho_flat.copy()
+            rho_p[e] += step
+            rho_m[e] -= step
+            jp = evaluate_direct_transient_objective_and_grad(
+                mesh, rho_p.reshape(rho_3d.shape), mesh.axis_B_nodes, mesh.axis_A_nodes, ts, config=cfg_eval
+            ).objective_value
+            jm = evaluate_direct_transient_objective_and_grad(
+                mesh, rho_m.reshape(rho_3d.shape), mesh.axis_B_nodes, mesh.axis_A_nodes, ts, config=cfg_eval
+            ).objective_value
+            out[e] = (jp - jm) / (2.0 * step)
+        return out
+
+    grad_fd = (4.0 * _central_diff(eps) - _central_diff(2.0 * eps)) / 3.0
 
     denom = np.maximum(np.maximum(np.abs(grad_fd), np.abs(grad_ad)), 1e-12 * float(np.max(np.abs(grad_fd))))
     max_rel_err = float(np.max(np.abs(grad_ad - grad_fd) / denom))
@@ -325,7 +335,7 @@ def test_direct_transient_adjoint_fd_energy_ks_compliance() -> None:
             ks_kappa=12.0,
             ks_scale_ref=scale_ref,
         )
-        _verify_central_fd(mesh, rho_3d, ts, cfg, eps=2e-5, tol=1e-5)
+        _verify_central_fd(mesh, rho_3d, ts, cfg, eps=1e-4, tol=1e-5)
 
 
 def test_direct_transient_adjoint_fd_with_inertia_com_shift() -> None:
@@ -380,7 +390,7 @@ def test_direct_transient_adjoint_fd_with_inertia_com_shift() -> None:
             ks_kappa=12.0,
             ks_scale_ref=scale_ref,
         )
-        _verify_central_fd(mesh, rho_3d, ts, cfg, eps=2e-5, tol=1e-5)
+        _verify_central_fd(mesh, rho_3d, ts, cfg, eps=1e-4, tol=1e-5)
 
 
 def test_direct_transient_auto_rayleigh_and_validation() -> None:
