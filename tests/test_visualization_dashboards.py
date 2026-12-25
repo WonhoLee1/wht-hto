@@ -357,6 +357,7 @@ def test_benchmark_portal_html_assets() -> None:
         repo_root / "outputs" / "stage0" / "h12_lame_cylinder_guide.html",
         repo_root / "outputs" / "stage0" / "h13_locking_guide.html",
         repo_root / "outputs" / "stage0" / "h14_param_2d_5d_guide.html",
+        repo_root / "outputs" / "stage0" / "h15_track_d_sweep_guide.html",
         repo_root / "outputs" / "stage1" / "s01_cantilever_guide.html",
         repo_root / "outputs" / "stage1" / "s02_mbb_guide.html",
         repo_root / "outputs" / "stage1" / "s03_lbracket_guide.html",

@@ -181,3 +181,9 @@
 - `src/wht_hto/api.py`: `DesignProblem(..., elem_vol_frac=...)`, `DesignProblem.from_surface_mesh(...)`, `+ITD` 블렌딩 `elem_vol_frac` 전달(`metadata["has_subcell_vol_frac"]`).
 - `src/wht_hto/examples_catalog.py`, `app/server.py`, `app/static/{index.html,js/api.js,js/main.js}`: `POST /api/cad/upload`, Bounded `_UPLOADED_CADS` (`list_models()` 8종 유지), Studio 업로드 버튼 및 `+ITD` 자동 활성화.
 - `tests/test_cad_stl_itd_pipeline.py` 3건 신설 및 회귀 `26 passed in 156.09s`, `ruff` 0, JS 문법 OK, `CHECKED: 159 BOM_FILES: 0`.
+
+## Turn 50 — 마일스톤 2 (`v3.12.0`): `H15` `Track D` 실전 파라메트릭 스윕 데모 + Studio v4.0 라이브 HTTP 스모크 검증
+- `examples/stage0_hidenn_inference/h15_track_d_hub_parametric_sweep.py` 신설: `16×4×6` (`1,785 DoF`, `0 B 3D K`) 12쿼리(ID 4 / OOD 4 / 비균일 섭동 4) 실측 및 Kratos `10.4.4` 검증(`Q02_ID: 7.32e-11`, `Q09_SIMP: 1.19e-10`).
+- 결과: 즉시 통과 `1/12`건(`Q04_ID_B`, `116.5×`, `0.0001%`), 자동 보정 `11/12`건(`Q08_OOD_B 36.707% → 0.0000%`), 최종 최대 `u_L2 = 0.0001%`, 최대 BC 누설 `5.8e-18 mm`. Dual-Gate 스코어카드: 주력 **`Go 13 · Cond 2 · No-Go 0`**, 극한·대조 **`Go 4 · Cond 4 · No-Go 7`**.
+- `examples/benchmark_guides.py` 재생성: 총 **`33 HTML`**, `tests/test_stage0_fe_benchmarks.py` + `tests/test_visualization_dashboards.py` **`12 passed in 8.28s`**.
+- Studio v4.0 라이브 `uvicorn` HTTP 스모크(`127.0.0.1:8011`): `/`, `/api/models`(8종), `/api/preview/M01`, `/api/cad/upload`(실제 STL), `/api/run`(`use_itd_bc=True`, `nu=0.49`) → **`LIVE SMOKE OK: CAD_1c37c730 leak= 0.0 advisories= ['R01_NEAR_INCOMPRESSIBLE']`**.

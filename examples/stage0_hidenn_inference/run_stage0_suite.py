@@ -44,6 +44,7 @@ _BENCH_SPECS: list[tuple[str, str, str, str]] = [
     ("H12", "h12_lame_3d_cylinder_exact", "Lamé 3D 두꺼운 원통 압력용기", "Exact vs BF vs Track A+ITD"),
     ("H13", "h13_thin_plate_and_incompressible_locking", "박판(L/t=20) & 근비압축성 잠김", "P1 FEM vs p=2 vs Track C"),
     ("H14", "h14_param_2d_inn_vs_5d_apriori", "2D 매개변수(s_x × ν) 사전학습", "Track B (25) vs Track C 5D (0)"),
+    ("H15", "h15_track_d_hub_parametric_sweep", "Track D (Predict-and-Correct +ITD) 12쿼리 스윕", "Track D (B/C + ITD PCG Gate)"),
 ]
 
 
@@ -157,7 +158,8 @@ def run_stage0_suite(output_dir: Path = STAGE0_DEFAULT_OUT, *, skip_existing: bo
     ]
     design_overview = (
         "Stage 0는 **위상최적화(TO) 진입 전에** HiDeNN / C-HiDeNN-TD / INN-TD 및 `+ITD` 직교 레이어가 "
-        "표준 Full 3D FEM 및 `Kratos Multiphysics 10.4.4` 대비 충분한 정확도와 경제성을 가지는지 확인하는 **3단계 사전 검증 스위트(총 14종)**입니다.\n\n"
+        "표준 Full 3D FEM 및 `Kratos Multiphysics 10.4.4` 대비 충분한 정확도와 경제성을 가지는지 확인하는 **3단계 사전 검증 스위트(총 "
+        f"{len(entries)}종)**입니다.\n\n"
         "> **오해 방지 가이드 — 왜 2개의 Gate를 함께 표시하나요?**  \n"
         "> 기존 단일 배지(`worst_gate_status`)는 한 벤치마크 안의 **극한/대조 케이스 1건**이 기준을 넘기면 잘 통과한 **주력 권장 경로**까지 `No-Go`로 보여 기술이 망가진 것처럼 오해될 수 있었습니다.  \n"
         "> 아래 표는 **① `주력 경로 Gate (권장)`**(실제 WHT-HTO에서 기본으로 쓰는 경로)와 **② `극한·대조 Gate (한계)`**(단독 사용 금지·라우팅 경계 확인용 최악 하위 케이스)를 분리해 보여 줍니다.\n\n"
@@ -194,9 +196,10 @@ def run_stage0_suite(output_dir: Path = STAGE0_DEFAULT_OUT, *, skip_existing: bo
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Stage 0 FE inference benchmarks (H01~H10).")
     parser.add_argument("--skip-existing", action="store_true", help="Reuse existing h0X_*.json outputs.")
+    parser.add_argument("--scorecard-only", action="store_true", help="Alias for --skip-existing to rebuild scorecard.")
     parser.add_argument("--output-dir", type=Path, default=STAGE0_DEFAULT_OUT)
     args = parser.parse_args()
-    res = run_stage0_suite(output_dir=args.output_dir, skip_existing=args.skip_existing)
+    res = run_stage0_suite(output_dir=args.output_dir, skip_existing=(args.skip_existing or args.scorecard_only))
     print(f"[Stage 0] overall={res['overall_gate']} counts={res['counts']} -> {res['artifacts']['md']}")
 
 

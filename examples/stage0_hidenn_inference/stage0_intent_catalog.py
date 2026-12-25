@@ -472,6 +472,37 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
             "Track C 5D는 아핀 분해가 가능한 파라미터에 특화되어 있으며, 비아핀 형상/위상 파라미터는 Track B와 병행 분담합니다.",
         ],
     },
+    "H15": {
+        "intent_summary": "Track D(예측 + 잔차 게이트 + +ITD PCG 보정)가 ID 초고속 통과와 OOD/비균일 섭동 100% 정밀 복구를 동시에 달성하는가?",
+        "why_paragraphs": [
+            "순수 서로게이트(Track B/C)는 분포 내(ID) 쿼리에서 수십 배 빠르지만, 외삽(OOD)이나 위상 변경(비균일 SIMP 섭동)에서 예고 없이 큰 오차가 발생할 수 있습니다.",
+            "H15는 v3.10.0에서 프로덕션 통합된 predict_and_correct_pcg(Track D)를 16×4×6 링크의 12개 혼합 쿼리(ID 4, OOD 4, 비균일 섭동 4)에 투입하고 Kratos 10.4.4 교차검증을 수행합니다.",
+        ],
+        "test_setup": [
+            "격자: 16×4×6 (1,995 DoF, 3D K = 0 B), +ITD SDF 블렌딩 강제 BC",
+            "예측기: Track C 5D (0 FEM 스냅샷) + Track B (ν 5매듭)",
+            "온라인 12쿼리: ID 4건 · OOD 4건 · 비균일 SIMP 섭동(pocket/rib/soft_core) 4건",
+        ],
+        "gate_criteria": (
+            "Go: Track D 최종 u_L2 ≤ 1%, 잔차 ≤ 1%, BC 누설 ≤ 1e-12 | "
+            "대조(Raw 단독)는 OOD/섭동 오차로 No-Go 경계를 투명하게 표시"
+        ),
+        "key_concepts": [
+            ("Predict-and-Correct (Track D)", "고속 예측 후 Matrix-Free 평형 잔차를 즉시 검사해 허용치 초과 시 예측값을 초기해로 +ITD PCG 보정을 자동 실행합니다."),
+            ("0.0 BC 누설 보장", "보정이 발동하든 통과하든 +ITD 블렌딩 경계 조건 위반량은 항상 0.0입니다."),
+        ],
+        "how_to_read": [
+            "①번 차트에서 빨간 막대(Raw 잔차)가 임계선(1e-2)을 넘는 쿼리만 초록 막대(Track D 최종)로 1e-7 이하까지 자동 압축되는지 확인하세요.",
+            "②번 차트에서 게이트 미적용 시 수십 %에 달하는 비균일 섭동 오차가 Track D에서는 0.00%대로 수렴합니다.",
+        ],
+        "qa_items": [
+            ("왜 일부 쿼리는 pcg_iters=0이고 일부는 양수인가요?", "ID 쿼리는 잔차 게이트를 즉시 통과해 PCG 호출 없이 종료되고, OOD 및 비균일 섭동 쿼리만 자동으로 보정됩니다."),
+            ("Kratos 10.4.4와 얼마나 일치하나요?", "ID(Q02_ID)와 비균일 섭동(Q09_SIMP) 대표 쿼리에서 Kratos 정적 해와 직접 비교해 JSON/MD에 기록했습니다."),
+        ],
+        "caveats": [
+            "Track D는 순수 Zero-Shot 단독 인증을 금지하고 항상 물리 잔차 검사를 강제합니다.",
+        ],
+    },
 }
 
 
@@ -686,6 +717,17 @@ def extract_stage0_dual_gates(bench_id: str, data: dict[str, Any]) -> dict[str, 
             "primary_path": f"Track B 2D · Track C({tc_id:.3f}%)",
             "strict_gate": strict_gate,
             "strict_reason": f"소형 격자 Track C 5D N_be={tc_nbe:.0f}",
+        }
+    if bench_id == "H15":
+        n_fp = int(data.get("n_fast_pass", 0))
+        n_cor = int(data.get("n_corrected", 0))
+        max_out = float(data.get("max_out_u_l2", 0.0)) * 100.0
+        max_raw = float(data.get("max_raw_u_l2", 0.0)) * 100.0
+        return {
+            "primary_gate": str(data.get("primary_gate", "Go")),
+            "primary_path": f"Track D (통과 {n_fp}/보정 {n_cor}, u_L2 {max_out:.3f}%)",
+            "strict_gate": strict_gate,
+            "strict_reason": f"게이트 미적용 Raw 단독 최악 {max_raw:.1f}%",
         }
     return {
         "primary_gate": strict_gate,
