@@ -2,7 +2,7 @@
 
 > **문서 성격**: 본 문서는 다물체 동역학(MBD) 기반 로봇 프레임의 초고속 동적 위상최적화(Dynamic Topology Optimization) 프레임워크 `WHT-HTO`의 마스터플랜(Master Plan), 제품 요구사항 정의서(PRD), 기술 설계서(TDD), 문헌 자기검증표, 그리고 기능 구현·변경·개선 이력 관리 대장(Living Document)을 통합한 단일 기준 문서(Single Source of Truth)입니다.
 >
-> **문서 버전**: `v3.13.0 (Track E Residual-Driven Greedy RB · H16 · 34 HTML 포털 · 201 passed; 설계 기준선 v1.5.0)` | **기준일**: `2026-12-25` | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
+> **문서 버전**: `v3.13.1 (마스터플랜 전 절 정합화 — H01~H16 · Track D/E · CAD/STL +ITD · 34 HTML · 31개 테스트 모듈 201 passed; 설계 기준선 v1.5.0)` | **기준일**: `2026-12-25` | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
 
 ## 1. 배경, 개발 필요성 및 개발 원칙
 
@@ -105,7 +105,7 @@
 | **FR-13** | **Kratos 10.4.4 동해석 검증·어댑팅** | Kratos `10.4.4`의 **모달 기반 동해석(Eigenvalue + Modal Superposition)**, **Implicit Dynamic(Bossak / Newmark-**$\beta$**)**, 내장 **`OptimizationApplication`** 어댑터 제공. | P0 | Windows `uv` 환경에서 Kratos `10.4.4` 모달·Implicit Dynamic·단독 TO 파이프라인 무오류 실행. | 
 | **FR-14** | **ESL 초월 정밀 동적 수반 최적화 (Beyond-ESL)** | Outer ESL(1단계 고속 탐색)에 더해 `dynamic_method="modal_adjoint"`(Warp/JAX AD 기반 모달 Newmark-$\beta$ 전 구간 역전파 + Mode-Acceleration 정적 보정 모드)을 2단계 정밀 모드로 제공하고, 후속 확장으로 `direct_adjoint`(체크포인팅) 및 `spacetime_pgd`(시공간 분리 PGD/INN-TD) 지원. | P1 | 공진·급충격 문제에서 동적 수반 민감도 FD 상대오차 `< 1e-5` 달성 및 Kratos `10.4.4` Implicit Dynamic 기준 Outer ESL 대비 피크 동적 변형에너지·응력 개선 입증. |
 | **FR-15** | **Kratos-native 동적 해석·최적화 옵션 (Phase K, `Planned`)** | HiDeNN을 경유하지 않고 Kratos `10.4.4`가 직접 수행하는 옵션을 Studio·API에 추가: ① `solver_mode="kratos_only"` (Kratos 단독 정적 SIMP TO, `run_kratos_only_case`), ② `dynamic_method="kratos_implicit"` (Kratos Eigenvalue + Implicit Dynamic Bossak/Newmark-$\beta$로 MBD 과도응답→ESL 추출→멀티 ESL Kratos-only TO Outer 루프). 상세 계획: [`dev_log/plan_kratos_dynamic_option_20261223.md`](../dev_log/plan_kratos_dynamic_option_20261223.md). | P1 | K1: Studio `kratos_only` 실행 + S06~S08 등가성(`IoU=100%`)·서버 계약 테스트; K2: Kratos 변위 스냅샷 피크 정합 `< 1e-10`, ESL 평형 `< 1e-10`, D02/D03 1케이스 실측 재현 + `@pytest.mark.kratos` 통과. |
-| **FR-16** | **HiDeNN/INN-TD 사전학습·FE 추론 검증 스위트 (Stage 0, `Planned`)** | TO 진입 전 10대 대표 FE 벤치마크(`H01~H10`)로 `Track FEM`(기준 정답선) 대비 **`Track A`/`Track A+ITD`**(Direct HiDeNN, 사전학습 0회), **`Track B`/`Track B+ITD`**(Data-Driven 1D C-HiDeNN `INN-TD`), **`Track C`/`Track C+ITD`**(Data-Free `4D A Priori Parametric C-HiDeNN-TD`)의 변위·응력·$\nabla_\rho C$·$f_1$·$N_{\text{be}}$를 검증하고 정량 Go/Conditional-Go/No-Go 스코어카드를 자동 산출. 상세 계획: [`dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md`](../dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md). | P0 | Go 기준: 변위 $L_2\le 1\%$, $C\le 1\%$, $\sigma_{\text{vM}}$ P99 $\le 3\%$, $\cos(\nabla_\rho C)\ge 0.995$, $f_1\le 1\%$, ID $\le 1\%$ / $N_{\text{be}}\le 15$, TO `IoU>=90%` 및 Kratos 최종 검증 게이트 통과. |
+| **FR-16** | **HiDeNN/INN-TD 사전학습·FE 추론 검증 스위트 & 확장 트랙 (Stage 0, `Done`)** | TO 진입 전 16대 대표 FE 벤치마크(`H01~H16`)로 `Track FEM`(기준 정답선) 대비 **`Track A`/`Track A+ITD`**(Direct HiDeNN), **`Track B`/`Track B+ITD`**(Data-Driven 1D/2D `INN-TD`), **`Track C`/`Track C+ITD`**(Data-Free `4D/5D A Priori`), **`Track D`**(`predict_and_correct_pcg`), **`Track E`**(`fit_greedy_rb`)를 검증하고 Dual-Gate 스코어카드(`주력 Go 13 · Cond 3 · No-Go 0` / `극한·대조 Go 4 · Cond 5 · No-Go 7`, `34 HTML`)를 자동 산출. 상세 계획: [`dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md`](../dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md). | P0 | Go 기준: 변위 $L_2\le 1\%$, $C\le 1\%$, $\sigma_{\text{vM}}$ P99 $\le 3\%$, $\cos(\nabla_\rho C)\ge 0.995$, $f_1\le 1\%$, ID $\le 1\%$ / $N_{\text{be}}\le 15$, TO `IoU>=90%` 및 Kratos 최종 검증 게이트 통과. |
 
 ### 2.3 비기능 요구사항 (Non-Functional Requirements)
 
@@ -322,7 +322,7 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 
 프레임워크의 수치적 신뢰성과 가속 효과를 단계적으로 입증하기 위해, **0단계(TO 진입 전 HiDeNN/C-HiDeNN-TD/INN-TD FE 추론 및 1D 매개변수 사전학습 능력 검증)** → 1단계(정적 표준 TO 벤치마크) → 2단계(동적 하중·MBD·ESL 벤치마크)로 이어지는 검증 스위트를 운용합니다. 모든 예제는 **Kratos `10.4.4` / Full 3D FEM 대비 정확도(변위·컴플라이언스·응력·민감도 $\nabla_\rho C$·고유진동수)와 소요 시간(Speedup · $N_{\text{be}}$)** 비교표를 자동 생성합니다.
 
-#### Stage 0: HiDeNN · C-HiDeNN-TD · INN-TD 유한요소(FE) 추론 능력 14대 벤치마크 (`examples/stage0_hidenn_inference/`, `Done` — FR-16, `15 PNG / 15 MD / 15 JSON`, `Go 4 / Conditional-Go 4 / No-Go 6`)
+#### Stage 0: HiDeNN · C-HiDeNN-TD · INN-TD 유한요소(FE) 추론 능력 16대 벤치마크 (`examples/stage0_hidenn_inference/`, `Done` — FR-16, `17 PNG / 17 MD / 17 JSON / 34 HTML`, Dual-Gate 주력 `Go 13 · Cond 3 · No-Go 0` | 극한·대조 `Go 4 · Cond 5 · No-Go 7`)
 
 > 상세 Gap Analysis · `Track FEM` / `Track A`(`+ITD`) / `Track B`(`+ITD`) / `Track C`(`+ITD`) 공정 비교 프로토콜 · 의사결정 트리: [`dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md`](../dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md)
 
@@ -338,6 +338,12 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **`H08`** | **[1D 사전학습 #2] 형상/모핑 ($s_x$, $\xi_m$)** | `24×6×6` (3,675 DoF, `MorphedGrid1D`) | `Track FEM` · `Track A` · **`Track B`/`B+ITD`** · **`Track C`/`C+ITD`** (아핀 $s_x$; $\xi_m$ `N/A`) | Train 7매듭 / ID 8~9 / OOD 2~4 | ID/OOD 오차, $\partial C/\partial\theta$, $r_{\text{rel}}$, $N_{\text{be}}$ |
 | **`H09`** | **[1D 사전학습 #3] 하중 각도/위치 & FRF 주파수 ($\theta_x$, $\omega/\omega_1$)** | `24×6×6` (3,675 DoF) | `Track FEM` · `Track A` · **`Track B`** (`INN-TD`) · **`Track C`** (`4D FRF`) · 대조: `LinearSuperposition` | $\theta_x$ 7/8/2점 · $\theta_\omega$ 11/25/2점 | 공진 피크 진폭·위상, Runge 진동 억제, $N_{\text{be}}$ |
 | **`H10`** | **[1D 사전학습 #4 + TO 게이트] TO 궤적 누적 & Warm-Start** | `24×8×8` / `30×6×10` (6,075~7,161 DoF) | `Track FEM` · `Track A` · **`Track B`** (`INN-TD` Warm-Start + `hidenn_pcg` vs Zero-Shot) | $v_f$ 또는 $F_y/F_z$: 5/2/2점 | 매 반복 $\cos(\nabla_\rho C)$, `IoU`, `C_Kr`, `26-conn`, Speedup, $N_{\text{be}}$ |
+| **`H11`** | **Cook's Membrane & 90° Twisted Beam** (고전 전단·굽힘-비틀림) | `24×1×24` / `48×4×2` | Body-Fitted Hex8(`Kratos`) vs **`Track A+ITD`** | 없음 | Cook `+ITD 0.41% (Go)`, Twisted BF Kratos `9.21e-12` (`+ITD 47.94% No-Go`) |
+| **`H12`** | **Lamé 3D 두꺼운 원통 압력용기 해석해** | BF `16×24×2` vs `+ITD 24×24×2` | 엄밀 해석해($\sigma_r,\sigma_\theta,u_r$) vs Body-Fitted vs **`Track A+ITD`** | 없음 | BF `u_r 0.051% / σ_vM 0.11% / O(h^1.99)` (`Kratos 6.47e-14~1.44e-13`), `+ITD 4.86%` |
+| **`H13`** | **박판(`L/t=20`) 전단 잠김 & 근비압축성(`ν→0.495`) 체적 잠김** | `32×4×4` | P1 H8 FEM vs C-HiDeNN `p=2` vs `Track C 4D` | $\nu$ 스윕 | 박판 `p=2 98.1%`(vs P1 `83.2%`), `ν=0.495` `p=2 88.6%`(vs P1 `62.1%`) |
+| **`H14`** | **[2D 사전학습] $(s_x \times \nu)$ 공간 비교** | `16×4×4` (1,275 DoF) | **`Track B`** (25 snaps) vs **`Track C 5D`** (0 snaps, 6항 아핀) | Train 5×5 / ID 9 / OOD 4 | `Track C 5D` ID `0.008%` / OOD `0.03%` (vs `Track B` `0.538% / 3.10%`) |
+| **`H15`** | **`Track D` (Predict-and-Correct +ITD) 12쿼리 실전 스윕** | `16×4×6` (1,785 DoF, `0 B 3D K`) | **`Track D`** (`Track B/C` + 잔차 게이트 + `+ITD` PCG) vs Raw | ID 4 / OOD 4 / 섭동 4 | 통과 `1/12`(`116.5×`), 보정 `11/12`(`36.7%→0.000%`), Kratos `7.32e-11/1.19e-10` |
+| **`H16`** | **`Track E` (Residual-Driven Greedy RB) vs 균일 `Track B`** | `16×4×4` (1,275 DoF, `0 B 3D K`) | **`Track B`** (Uniform) vs **`Track E`** (`A_q V^T` 캐시) | 1D $\nu$ · 2D $(s_x\times\nu)$ | 2D `Track E(14)` ID `0.0002%`/OOD `0.0067%`/`110.4×` (vs `Track B(25)` `2.77%`) |
 
 * **Stage 0 정량 Go / Conditional-Go / No-Go Exit Gate (요약)**:
   * **Go**: $u_{L2}\le 1\%$, $C\le 1\%$, $\sigma_{\text{vM},P99}\le 3\%$, **$\cos(\nabla_\rho C)\ge 0.995$** (상대 $L_2\le 5\%$), $f_1\le 1\%$/MAC $\ge 0.98$, 과도 에너지 $\le 1\%$, 1D 매개변수 ID $\le 1\%$/OOD(보정) $\le 1\%$/가속 $\ge 20\times$/$N_{\text{be}}\le 15$, TO `IoU >= 90%`·`C_Kr <= 2%`·`26-conn OK`.
@@ -348,7 +354,7 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 
 | 트랙명 | 분류 (사전학습) | 핵심 기능 및 포함 솔버 | `+ITD` 역할 / 제약 | 주요 검증 구간 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`Track FEM`** | 정답 기준선 *(Reference)* | 전통 Full 3D FEM (`fem_3d` / `kratos_only`, `Kratos 10.4.4` Eigenvalue·Bossak) | `N/A` (정답지) | `H01~H10` 전수 |
+| **`Track FEM`** | 정답 기준선 *(Reference)* | 전통 Full 3D FEM (`fem_3d` / `kratos_only`, `Kratos 10.4.4` Eigenvalue·Bossak) | `N/A` (정답지) | `H01~H16` 전수 |
 | **`Track A`** | Direct HiDeNN *(0회, 기본)* | 비정형 Body-fitted `hidenn_fem` (`Tet4`/`Hex8`+JAX `r`-adapt) · `hidenn_td` / `hidenn_pcg` · `modal_1d_td` / `spacetime_pgd` | 기본 미사용 (`hidenn_fem`은 Body-fitted) | `H01~H06`, `H10` (`H07~H09` 대조선) |
 | **`Track A+ITD`** | Direct HiDeNN + ITD *(0회)* | `Track A` 직교 격자(`hidenn_td` / `hidenn_pcg`) + SDF 블렌딩 강제 BC | 페널티·리메싱 없이 비평면·곡면·홀 BC 강제 (`hidenn_fem` 불필요) | `H03`, `H04` |
 | **`Track B`** | Data-Driven 1D *(`INN-TD`, 기본)* | 스냅샷 → POD → **국부 1D C-HiDeNN ($p=2, s=1$)** 보간 (전역 Lagrange 대조), `< 1 ms` 추론 | 기본 미사용 (비아핀 $\theta_x, \xi_m, \rho_0$ 강점) | `H07~H10` |
@@ -356,7 +362,7 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **`Track C`** | Data-Free 1D *(`4D A Priori`, 기본)* | 스냅샷 0회, 아핀 4D $(x,y,z,\theta)$ 약형식 1D 교대 ALS ($X\to Y\to Z\to \Theta$), `3D K` `0 B` | 기본 미사용 (**아핀 $\nu, E_2/E_1, s_x, \omega/\omega_1$ 전용**; 비아핀 `N/A`) | `H07~H09` |
 | **`Track C+ITD`** | Data-Free 1D + ITD | 스냅샷 0회 `Track C` + SDF 블렌딩 | 리메싱·스냅샷 없이 곡면·홀·아핀 형상 4D 사전학습·추론 | `H04`, `H08`($s_x$) |
 
-  - **향후 고려 대상 (`Track D~H`, `Deferred`)** — 상세 평가: [`dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md`](../dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md) §3.3:
+  - **확장 트랙 현황 (`Track D~E Done` / `Track F~H Deferred`)** — 상세 평가: [`dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md`](../dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md) §3.3:
 
 | Track | 성격 | 가치 | 타당성 | 논리성 | 가능성 | 착수 우선순위 / 조건 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
@@ -380,8 +386,9 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **`S06`** | **3D True Half-MBB Beam** (6종 솔버 vs Kratos) | `30×6×10` (`10 mm`, `1,800` el, `7,161` DoF), `x=0` `ux=0` + 우하단 `uz=0` 분리 롤러 BC, OC 35회 | **6/6 통과** (`hidenn_pcg C0 8.6s err=0.00% IoU=100.0%`, `kratos_only 28.4s 0.00%/100.0%`, `hidenn_td ON 2.33%/90.7%` vs `OFF 3.01%/88.5%`, `pcg C1 0.07%/91.6%`) | 
 | **`S07`** | **3D Arch Bridge** (6종 솔버 · 분리 컬러바) | `30×6×10` (`10 mm`, `1,800` el), 상판 `Fz=-2000 N`, `Pinned-Pinned` vs `Pinned-Roller` 분리 핀선 BC, 독립 MPa 컬러바 | `pcg C0`·`kratos_only` **`0.00%/100.0%`**, `PP td ON 1.30%/87.6%` (`OFF 23.83%/73.9%`), `PR td ON 91.61%/56.6%` (`OFF 340.31%/51.3%`), `pcg C1 PP 149.45%/88.2%`·`PR 57.52%/84.4%` | 
 | **`S08`** | **3D Pure Torsion & Michell** (6종 솔버 · 독립 컬러바) | 순수 비틀림 `20×8×8` (`Mx=100 N·m, vf=0.46`) + Michell 외팔보 `24×6×12` (`Fz=-1000 N, vf=0.30`), 독립 MPa 컬러바 | 비틀림 **6/6 통과** (`pcg C0 2.6s 0.00%/100.0%`, `pcg C1 0.02%/98.6%`, `td ON 0.41%/97.7%`); Michell `pcg C0 7.3s 0.00%/100.0%`, `pcg C1 0.12%/85.3%`, `td ON 7.81%/79.7%` (`OFF 17.83%/76.3%`) | 
+| **`S09`** | **이중 원통 허브 로봇 링크** (`CAD STL + Kratos Polish`) | `40×8×12` (`14,391 DoF`, `from_robot_hub_link`), `hidenn_pcg` + `Kratos Polish` + 수밀 STL + Track B | `hidenn_pcg IoU=100.0%`, `Kratos Polish C 355.7→303.6`, 수밀 STL `3,600 tris / ΔV 0.56%`, Track B `dC/dX 2.27e-10` |
 
-* **빠른 시작 및 오프라인 HTML 해설 포털**: `examples/quickstart_high_level_api.py` (`12×6×6`, `outputs/quickstart/`)와 전 13종 예제(`QS` + `S01~S08` + `D01~D04`)의 PNG 대시보드·친절한 해설을 묶은 오프라인 포털(`examples/benchmark_guides.py` → `outputs/index.html`, 총 14개 HTML)이 자동 생성됩니다.
+* **빠른 시작 및 오프라인 HTML 해설 포털**: `examples/quickstart_high_level_api.py` (`18×8×8`, `outputs/quickstart/`)와 **전 33종 예제(`QS` + `H01~H16` + `S01~S09` + `D01~D07`)**의 PNG 대시보드·친절한 해설을 묶은 오프라인 포털(`examples/benchmark_guides.py` → `outputs/index.html`, **총 34개 HTML**)이 자동 생성됩니다.
 
 #### Stage 2: 동적 하중 · MBD · ESL 벤치마크 스위트 (`examples/stage2_dynamic/`)
 
@@ -391,7 +398,9 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **`D02`** | **과도 충격·사인파 하중 ESL TO** | 반사인(Half-sine) 충격파 및 공진 근접 사인파 시변 하중 + Outer ESL 재추출 루프 | **Kratos Implicit Dynamic(Bossak/Newmark-**$\beta$**)** 전 구간 최대 동적 변위·응력 교차검증 | 
 | **`D03`** | **로봇 프레임 MBD 6-DoF + 관성력 실증** | `data/profiles/*.csv` 5종(70 kgf 보행·주행·착지) 개별 로드 + D'Alembert 관성력 + $f_1 \ge f_{\min}$ | **5종 프로파일별** 단일 정적 피크 TO vs 동적 ESL TO의 Kratos Implicit Dynamic 실 응력·변위·DAF 교차검증 | 
 | **`D04`** | **다중 동작 통합 & 모션 변경 초고속 재최적화** | `data/profiles/` 5종 중 복수 동작 통합 TO(보행+주행+착지) + 미학습(OOD) 신규 프로파일 입력 시 Warm-Start 재최적화 | 프로파일 전환 시 Cold Kratos 단독 TO 대비 가속 배수(`>= 10×`) 및 전 프로파일 Kratos 검증 게이트 통과율 | 
-| **`D05`** | **ESL 초월 모달 과도 수반법 공정 Ablation (`Done`)** | `18×6×6`, `1-pln-y` 대칭, 공통 S1 ESL(20회) → `+18회 nlopt_mma, beta=8.0` 비교: Case 1 공진 근접 235 Hz(`f1>=283 Hz`) & Case 2 `leg_jump_landing_70kg.csv`(15 ms·11g) | **4/4 `Conn=OK`** · Kratos `10.4.4` Bossak 검증: Case 1 **`U_mean +1.51%`, `U_peak +2.03%`, `f1 327.8→330.3 Hz`, `Kr P99 +0.47%`, `DAF 1.060→1.055`**(`Kr u -0.70%`), `4.19s vs 8.22s`; Case 2 **`U_mean +0.04%`, `f1 266.8→267.6 Hz`, `Kr u +0.13%`, `Kr P99 +0.11%`, `DAF 1.0292→1.0290`**, `2.09s vs 7.67s` |
+| **`D05`** | **ESL 초월 모달 과도 수반법 공정 Ablation (`Done`)** | `32×8×12` 이중 원통 허브, `1-pln-y` 대칭, 공통 S1 ESL → `nlopt_ccsaq` 비교: Case 1 공진 근접 & Case 2 `leg_jump_landing_70kg.csv` | **4/4 `Conn=OK`** · Kratos `10.4.4` Bossak 검증: C1 `f1 444.3→454.1 Hz / P99 +0.60%`, C2 `U_mean +0.28% / P99 +0.59% / u +0.29%` |
+| **`D06`** | **4D Space-Time PGD / CMS / 1D-TD 고유모드 실증 (`Done`)** | `16×6×6` + `20×6×6` Phase 5C ST-PGD · 4-Slab 충격 · `10,001` 스텝 압축 · CB CMS | ST-PGD `6.13e-04`, 4-Slab 경계 점프 `4.17e-15`, `10,001` 스텝 `64.2×` 압축, CB CMS `14.79×`, 1D-TD `f1 err=0.126%` |
+| **`D07`** | **이중 원통 허브 70 kgf 점프 착지 3-Way 실증 (`Done`)** | `36×8×12` 허브, `leg_jump_landing_70kg.csv`(15 ms, 3.2 BW), 정적 피크 vs ESL vs Beyond-ESL + Kratos Bossak + STL | **`3/3 Conn=OK`**, `DAF=1.0005`, ESL `u=0.1979 mm / f1=436.5 Hz`, Beyond-ESL `min_freq_hz` 가드레일 필요성 실증 |
 
 #### Stage 2 기본 제공 70 kgf 휴머노이드 하체 링크 MBD 프로파일 (`data/profiles/`)
 
@@ -479,9 +488,9 @@ wht-hto/
 │       ├── ADR-001-windows-warp-jax-backend.md
 │       ├── ADR-002-kratos-10-4-4-hybrid-gate.md
 │       └── ADR-003-optistruct-manufacturing-filters.md
-├── app/                                 # 경량 3D CAE 웹 앱 (FastAPI + No-Build Three.js 60fps)
-│   ├── server.py                        # REST API (/api/models, /api/profile, /api/run)
-│   └── static/index.html                # Three.js InstancedMesh 3D 복셀·하중 테이블·ESL 차트 UI
+├── app/                                 # WHT-HTO Studio v4.0 (FastAPI + No-Build Three.js ES 모듈, 비동기 SSE + CAD 업로드)
+│   ├── server.py                        # REST/SSE API (/api/models, /api/cad/upload, /api/profile/upload, /api/jobs, /api/run, /verify/kratos)
+│   └── static/                          # 분리형 ES 모듈 UI (index.html, style.css, js/{api,charts,viewer3d,main}.js: +ITD, 6대 안전 배너, CAD 업로드)
 ├── data/
 │   └── profiles/                        # 70 kgf 하체 링크 MBD 기본 프로파일 5종 (mm-N-s, 1000 Hz)
 │       ├── README.md
@@ -502,7 +511,7 @@ wht-hto/
 │       ├── api.py                       # DesignProblem / OptimizationResult (solver_mode 통일, NLopt, Outer ESL)
 │       ├── cli.py                       # wht-hto-info / wht-hto-app CLI 진입점
 │       ├── config.py                    # Pydantic 스키마 (단위계, device, 공정제약 상호배타 검증)
-│       ├── examples_catalog.py          # 대표 위상최적화 모델 7종 (M01~M07) 프리셋 카탈로그
+│       ├── examples_catalog.py          # 대표 모델 8종 (M01~M08, M08=이중 원통 허브) + Bounded `_UPLOADED_CADS` 레지스트리
 │       ├── loadcases.py                 # ForceLoadCase / EnforcedMotionLoadCase / DynamicMBDLoadCase / LoadCaseSet
 │       ├── backends/                    # Windows CPU / GPU 이중 가속 추상화 계층
 │       │   ├── device_manager.py        # `cpu` / `cuda` / `auto` 감지 및 백엔드 라우터
@@ -512,6 +521,7 @@ wht-hto/
 │       │   ├── mesh_model.py            # StructuredHexMesh3D (정형 H8, S0_centroid, 집중 질량)
 │       │   ├── unstructured_mesh.py     # UnstructuredMesh3D (Tet4/Hex8 `.mdpa`/`.vtk`/Gmsh v2.2 `.msh` 파서·무손실 `.mdpa` 라이터)
 │       │   ├── mpc_coupling.py          # RBE2 / RBE3 다점 구속 및 6-DoF 축면 분산기
+│       │   ├── surface_mesh_io.py       # [v3.11.0] 순수 NumPy Binary/ASCII STL · OBJ · meshio 폴백 & 경계 대역 서브-셀 분율
 │       │   └── voxel_sdf.py             # SDF / 비정형 메시 / 닫힌 삼각형 표면 복셀화 & Void Padding 라우터
 │       ├── mbd/
 │       │   ├── base_adapter.py          # BaseMBDAdapter (하중/변위/모션 통합 인터페이스)
@@ -526,23 +536,26 @@ wht-hto/
 │       │   ├── esl_extractor.py         # 동적 변형에너지 피크·엔벨로프·멀티모션 시점 추출 및 ESL 조립
 │       │   ├── modal_transient_adjoint.py  # [Phase 5A Done] Warp/JAX/Analytic FP64 모달 과도 수반법 + 18기저 Mode-Accel + Daleckii-Krein
 │       │   ├── direct_transient_adjoint.py # [Phase 5B Done] Revolve Binomial Checkpointing 직접 3D 과도 수반법
-│       │   └── spacetime_pgd_solver.py     # [Phase 5C 계획] 시공간(x,y,z,t) 1D 분리 PGD / INN-TD 솔버
+│       │   └── spacetime_pgd_solver.py     # [Phase 5C Done] 시공간(x,y,z,t) 1D 분리 PGD / Time-Slab / INN-TD 솔버
 │       ├── solvers/
 │       │   ├── base_solver.py           # BasePhysicsSolver 공통 인터페이스
 │       │   ├── chidenn_1d_basis.py      # 1D C-HiDeNN (p, s, a) 형상함수 (경계 MLS 완전성 보장)
 │       │   ├── nonneg_cp_hals.py        # 비음수 HALS CP 분해기 (SPD 보장, Warp/JAX 가속)
 │       │   ├── chidenn_td_solver.py     # Data-Free 1D 분리 PGD-ALS (`hidenn_td`) / 행렬-프리 PCG (`hidenn_pcg`) / 3축 C-HiDeNN
 │       │   ├── node_morphing_td.py      # 비균일 1D 노드 모핑 격자(`MorphedGrid1D`) 분리 PGD 연산자
-│       │   ├── parametric_chidenn_td.py # [Phase H0 Done] Track C: 4D A Priori Parametric C-HiDeNN-TD (X→Y→Z→Θ ALS + 3M×3M 갤러킨 재투영)
-│       │   ├── itd_sdf_blending.py      # [Phase H0 Done] +ITD 직교 레이어 (SDF 블렌딩 강제 BC)
-│       │   ├── hidenn_fem_solver.py     # Warp/JAX 기반 미분가능 3D HiDeNN-FEM 인터페이스 (후속 확장 scaffold)
-│       │   └── rom_inn_surrogate.py     # 선형중첩 기저 / INN-TD / POD 파라메트릭 가속기
+│       │   ├── parametric_chidenn_td.py # [Phase H0+ Done] Track C: 4D/5D A Priori Parametric C-HiDeNN-TD (아핀 ALS + 3M×3M 갤러킨 재투영)
+│       │   ├── itd_sdf_blending.py      # [Phase H0 Done] +ITD 직교 레이어 (SDF 블렌딩 강제 BC & 서브-셀)
+│       │   ├── predict_and_correct.py   # [v3.10.0 Done] Track D: Track B/C 예측 + Matrix-Free 잔차 게이트 + PCG/+ITD 자동 보정
+│       │   ├── greedy_rb_surrogate.py   # [v3.13.0 Done] Track E: A_q V^T 캐시 기반 Residual-Driven Greedy RB 대리모델
+│       │   ├── hidenn_fem_solver.py     # [Done] 비정형 Tet4/Hex8 + JAX FP64 dC/dX r-adaptivity HiDeNN-FEM 솔버
+│       │   └── rom_inn_surrogate.py     # Track B: 선형중첩 기저 / INN-TD / POD 파라메트릭 가속기
 │       ├── kratos_adapter/              # Kratos Multiphysics 10.4.4 공식 통합 어댑터
 │       │   ├── mdpa_bridge.py           # MeshModel ↔ Kratos .mdpa / ModelPart 양방향 변환기
 │       │   ├── modal_dynamic.py         # Kratos Eigenvalue + Modal Superposition 동해석 실행기
 │       │   ├── implicit_dynamic.py      # Kratos Implicit Dynamic (Bossak / Newmark-β) 시간적분 실행기
 │       │   ├── kratos_opt_runner.py     # Kratos OptimizationApplication 단독 최적화 및 1-step Polish
-│       │   └── kratos_dynamic_esl.py    # [Phase K2 Planned] Kratos Implicit Dynamic 기반 네이티브 Outer ESL
+│       │   ├── apply_esl_nodal_load_process.py # [v3.7.7 Done] ESL 절점하중 주입 Kratos 프로세스
+│       │   └── kratos_dynamic_esl.py    # [Phase K2 On Hold] Kratos Implicit Dynamic 기반 네이티브 Outer ESL
 │       ├── optimization/
 │       │   ├── responses.py             # OptiStruct 급 응답·목적함수 (Compliance, Mass, f1, FRF, Stress, Disp)
 │       │   ├── manufacturing_filters.py # MINDIM/MAXDIM, Draw(Single/Split/Radial), Extrusion, AM Overhang, Symmetry
@@ -550,6 +563,7 @@ wht-hto/
 │       │   ├── ipopt_optimizer.py       # CyIPOPT (IPOPT) 대규모 다중 비선형 제약 선택 백엔드
 │       │   ├── native_oc_mma.py         # Warp/JAX GPU 상주 OC 및 커스텀 Svanberg MMA
 │       │   ├── warm_start_bank.py       # 모션 특징 벡터 기반 기저 형상 뱅크 & Warm-Start 시드
+│       │   ├── eslm_outer_loop.py       # [v3.7.8 Done] 독립 ESLM 외부 루프 모듈
 │       │   └── esl_to_pipeline.py       # Outer ESL + Inner TO + Kratos Hybrid Gate 오케스트레이터
 │       ├── verification/
 │       │   ├── full_transient_audit.py  # Kratos Modal/Implicit Dynamic 기반 초기 vs 최적 전 구간 재검토
@@ -564,9 +578,9 @@ wht-hto/
 │           └── vtk_stl_exporter.py      # ParaView VTK(밀도·변위·σ_vM·ε_eq) 및 CAD STL 내보내기
 ├── examples/
 │   ├── quickstart_high_level_api.py     # 최상위 API 빠른 시작 (`18×8×8` 영구 대시보드 PNG/JSON)
-│   ├── benchmark_guides.py              # 전 31종 예제 오프라인 HTML 해설 및 outputs/index.html (32 HTML) 생성기
+│   ├── benchmark_guides.py              # 전 33종 예제 오프라인 HTML 해설 및 outputs/index.html (34 HTML) 생성기
 │   ├── pgd_accuracy_limit_demo.py       # 저모드 분리 PGD 정확도 한계 진단 데모 스크립트
-│   ├── stage0_hidenn_inference/         # [0단계 Done] H01~H14 HiDeNN/INN-TD FE 추론 & 1D/2D 사전학습 검증 스위트 (`stage0_intent_catalog.py`, `common_fe_bench.py`, `run_stage0_suite.py`, 15 PNG/MD/JSON)
+│   ├── stage0_hidenn_inference/         # [0단계 Done] H01~H16 HiDeNN/INN-TD/Track D·E FE 추론 검증 스위트 (`stage0_intent_catalog.py`, `common_fe_bench.py`, `run_stage0_suite.py`, 17 PNG/MD/JSON)
 │   ├── stage1_static/                   # [1단계] C-HiDeNN-TD-TO 정적 표준 벤치마크 & Kratos 시간/정확도 비교
 │   │   ├── s01_3d_cantilever_scaling.py # 3D Cantilever (`16×8×8`·`48×12×12`·`24×8×8` TO PGD vs FEM)
 │   │   ├── s02_3d_mbb_symmetry.py       # 3D MBB Beam (`28×8×10` 대칭 BC, MINDIM, NLopt LD_CCSAQ/MMA vs OC)
@@ -585,20 +599,24 @@ wht-hto/
 │       ├── d05_beyond_esl_modal_adjoint.py # [Phase 5A Done] 이중 원통 허브(`32×8×12`) Outer ESL vs Modal Adjoint (`nlopt_ccsaq`)
 │       ├── d06_spacetime_pgd_and_cms_proof.py # [Phase 5C Done] 4D Space-Time PGD/4-Slab 충격 · 10k 압축 · CB CMS · 1D-TD 고유모드
 │       └── d07_robot_hub_frame_mbd_proof.py # 이중 원통 허브(`36×8×12`) 70 kgf 점프 착지 3-Way + Kratos Bossak + STL
-└── tests/                               # 전체 28개 테스트 모듈 (191 passed + 1 flaky FD 단독 통과, 2 CUDA deselected: CPU + Kratos 10.4.4)
+└── tests/                               # 전체 31개 테스트 모듈 (201 passed, 2 CUDA deselected: CPU + Kratos 10.4.4)
     ├── conftest.py
     ├── test_advanced_theory.py
     ├── test_app_and_7models.py
     ├── test_benchmarks_and_warmstart.py
+    ├── test_cad_stl_itd_pipeline.py     # [v3.11.0 Done] STL/OBJ 파싱·서브-셀 +ITD·Studio CAD 업로드 (3건)
     ├── test_chidenn_kronecker_equiv.py  # 1D 분리 연산자 vs 3D FEM 에너지 오차 < 1e-12 검증
     ├── test_code_review_hardening.py
     ├── test_config_and_backends.py      # CPU/GPU 백엔드 전환 및 스키마 검증
+    ├── test_direct_transient_adjoint.py # [Phase 5B Done] Revolve DP·체크포인팅·FD·Modal 교차검증 (12건)
+    ├── test_esl_nodal_load_process.py   # [v3.7.7 Done] Kratos ESL 절점하중 주입 프로세스 (6건)
+    ├── test_eslm_outer_loop.py          # [v3.7.8 Done] 독립 ESLM 외부 루프·요소별 Properties (4건)
     ├── test_extended_manufacturing.py   # 3-pln-xyz / cyclic(전차수·비정사각 adjoint FD) / MINDIM opening FD / split·radial draw / MAXDIM FD 검증 (13건)
+    ├── test_greedy_rb_surrogate.py      # [v3.13.0 Done] Track E Greedy RB 2D 아핀 정직교·OOD·Track D 연계 (1건)
     ├── test_inertia_relief.py           # Free-Free Inertia Relief 자가평형·3-2-1 불변성 검증 (5건)
     ├── test_kratos_10_4_4_adapter.py    # Kratos 10.4.4 모달·Implicit Dynamic 연동 테스트
     ├── test_library_api.py              # 패키지 메타데이터(3.0.0)·API·설정 검증
     ├── test_manufacturing_filters.py    # 기본 공정 필터·민감도(FD) 검증
-    ├── test_direct_transient_adjoint.py # [Phase 5B Done] Revolve DP·체크포인팅·FD·Modal 교차검증 (12건)
     ├── test_mbd_inertia_spcd.py         # 로컬↔글로벌 변환, D'Alembert 관성력, SPCD 반력 검증
     ├── test_modal_transient_adjoint.py  # [Phase 5A Done] 3백엔드 패리티·Daleckii-Krein·API 통합 (12+1 CUDA)
     ├── test_nlopt_multiconstraint.py    # NLopt LD_CCSAQ/LD_MMA 다중 제약 4종 FD 검증
@@ -608,10 +626,12 @@ wht-hto/
     ├── test_pgd_matrix_free_solver.py   # Matrix-Free PGD/ALS, MorphedGrid1D, SeparatedPenaltyBC
     ├── test_phase3_extensions.py        # [Track A/B Done] Block-Jacobi/p1-finish & 확장 5모듈 검증 (6건)
     ├── test_spacetime_pgd.py            # [Phase 5C Done] 4D Space-Time PGD / Time-Slab / 10,001 step (5건)
-    ├── test_stage0_fe_benchmarks.py     # [Phase H3+ Done] Stage 0 공통 지표·Exit Gate·15 PNG/MD/JSON·H01 Kratos 정합 (3건)
+    ├── test_stage0_fe_benchmarks.py     # [Phase H3+ Done] Stage 0 공통 지표·Exit Gate·17 PNG/MD/JSON·H01 Kratos 정합 (3건)
     ├── test_stl_and_kratos_polish.py    # CAD STL(binary/ASCII/Taubin) & Kratos 1-step Polish 폐루프 (2건)
+    ├── test_studio_v4_and_to_fixes.py   # [v3.6.0+ Done] Studio v4.0 API·TO P0/P1 VJP·프레임 압축 (11건)
+    ├── test_track_d_and_itd_integration.py # [v3.10.0 Done] Track D ID/OOD·+ITD roller/SPCD·R01~R06·Studio API (5건)
     ├── test_unstructured_mesh_and_sdf.py # Tet4/Hex8 파서·.mdpa/.vtk 왕복·SDF/표면 복셀화 검증 (10건)
-    └── test_visualization_dashboards.py # 대시보드 PNG(공유/분리 컬러바)·오프라인 HTML 포털 검증
+    └── test_visualization_dashboards.py # 대시보드 PNG(공유/분리 컬러바)·34 HTML 오프라인 포털 검증 (9건)
 
 
 
@@ -624,22 +644,23 @@ wht-hto/
 
 | 단계 | 마일스톤 명칭 | 핵심 구현 모듈 | 완료 기준 (Exit Gate) | 예상 기간 | 
 | ----- | ----- | ----- | ----- | ----- | 
-| **MVP-1** | **수직 슬라이스 End-to-End 관통 (최우선)** | `backends/`(FP64 계약), `mbd/`(전처리·6-DoF·관성력), `chidenn_td_solver.py`, `nlopt_optimizer.py`, `kratos_adapter/`(검증), `connectivity_gate.py` | Windows `uv sync` 후 `S01`(정적 외팔보) 및 `D03`(로봇 프레임 1모션 MBD 정적 vs 동적 실증)을 Kratos `10.4.4` 교차검증까지 무오류 완주. | 2주 | 
-| **Phase 0** | **공통 인프라 고도화 & 비정형 메시 기반** | `pyproject.toml`, `backends/` (Warp CPU/GPU + JAX), `geometry/`, `kratos_adapter/mdpa_bridge.py`, `solid_voxel_plot.py` | Windows `uv sync` 완료, \`device="cpu" | "cuda"`전환 테스트 통과, Kratos`10.4.4\` 정적/모달/Implicit Dynamic 기본 실행 및 솔리드 육면체 렌더링 확인. | 
-| **Phase 1** | **MBD 어댑터 & OptiStruct 급 BC/하중** | `mbd/` (로컬↔글로벌, 6-DoF RBE2/3, SPCD 변위 프로파일, D'Alembert 관성력, Inertia Relief) | 강체 자유낙하/회전 평형 오차 `< 1e-10`, SPCD 반력 및 관성력이 Kratos `10.4.4` 기준해와 일치. | 1.5주 | 
-| **Phase 2** | **C-HiDeNN-TD + 동적 ESL + OptiStruct 급 목적/공정 제약** | `solvers/chidenn_td_solver.py`, `dynamics/`, `optimization/responses.py`, `manufacturing_filters.py`, `mma_optimizer.py` | 1D 분리 vs 3D FEM 오차 `< 1e-12`, 공정 제약(Draw/Extrusion/Overhang/Symmetry/MINDIM) 민감도 FD 검증 통과, Kratos `10.4.4` 독립 검증에서 $f_1 \ge f_{\min}$ 및 안전율 충족. | 3주 | 
-| **Phase 3** | **Kratos 단독·하이브리드 어댑터 & 초고속 재최적화** | `kratos_adapter/kratos_opt_runner.py`, `warm_start_bank.py`, `rom_inn_surrogate.py`, `hidenn_fem_solver.py` | `kratos_only` vs `hidenn_kratos_hybrid` 1:1 벤치마크 완료, 다중 동작 통합 구조 도출, 신규 모션 변경 시 Kratos 단독 대비 `>= 10×` 가속 + 괴리율 `< 10%`. | 2.5주 | 
-| **Phase 4** | **정적 vs 동적 Kratos Implicit Dynamic 실증 & 패키징** | `verification/static_vs_dynamic.py`, `full_transient_audit.py`, `vtk_stl_exporter.py`, `examples/` | 단일 정적 피크 TO 대비 동적 ESL TO의 Kratos Implicit Dynamic 전 구간 응력·변형률 우월성 자동 리포트 완성. | 1.5주 | 
-| **Phase 5A** | **Beyond-ESL 모달 과도 수반법 (`M5A-1~M5A-4`, 최우선 권장)** | `dynamics/modal_transient_adjoint.py`, `api.py` (`dynamic_method="modal_adjoint"`), `d05_beyond_esl_modal_adjoint.py` ([상세 계획](BEYOND_ESL_THEORY_AND_DEV_PLAN.md)) | 3종 백엔드(`analytic`/`jax`/`warp`) `< 1e-12`, 절단 고유공간·중복 고유치 FD `< 1e-5`, 기존 `108 passed` 무손상, `D05` Kratos `10.4.4` Implicit Dynamic 기준 Outer ESL 대비 개선 입증. | 2주 | 
-| **Phase 5B** | **직접 3D 과도 수반법 (`M5B-1`, 고정밀 기준선·비선형 확장)** | `dynamics/direct_transient_adjoint.py` (Binomial Checkpointing / Revolve, [상세 계획](BEYOND_ESL_THEORY_AND_DEV_PLAN.md)) | 소·중규모 3D 과도 방정식 FD `< 1e-5`, `Revolve` vs 전체 저장 `< 1e-12` 및 `M5A` 모드 절단 오차 교차검증. | 2주 | 
-| **Phase 5C** | **시공간 분리 Space-Time PGD / INN-TD (`M5C-1`)** | `dynamics/spacetime_pgd_solver.py`, `solvers/rom_inn_surrogate.py` (`Time-Slab PGD`, [상세 계획](BEYOND_ESL_THEORY_AND_DEV_PLAN.md)) | 공간 $(x,y,z)$ + 시간 $t$ 1D 모드 $T_m(t)$ 분리 및 `Time-Slab PGD`로 장시간(`>= 10,000` step) 초저메모리 과도 해석·최적화 검증. | 3주 |
-| **Phase K1** | **Studio Kratos 단독 정적 최적화 옵션** | `app/server.py`, `app/static/index.html`, `examples_catalog.py`, `kratos_adapter/kratos_opt_runner.py` ([계획](../dev_log/plan_kratos_dynamic_option_20261223.md)) | Studio에서 `solver_mode="kratos_only"` 실행, S06~S08 `IoU=100%` 등가, SSE 진행·취소·프레임·내보내기 동작, 서버 계약 테스트 + 전체 회귀 무손상. | 1주 |
-| **Phase K2** | **Kratos-native 동적 옵션 (`dynamic_method="kratos_implicit"`)** | `kratos_adapter/implicit_dynamic.py`, `kratos_adapter/kratos_dynamic_esl.py`(신규), `api.py`, `examples_catalog.py`, `app/` | Kratos 변위 스냅샷 피크 정합 `< 1e-10`, ESL 합력 평형 `< 1e-10`, D02/D03 1케이스 실측 재현, Studio 동적 옵션 실행, `@pytest.mark.kratos` 통과. | 2.5주 |
-| **Phase K3** | **Kratos OptApp 완전 동적 최적화 (장기 R&D)** | `kratos_adapter/kratos_opt_runner.py` 확장 | Kratos `10.4.4` 내부 동적 민감도/유한차분 정합 확보 후 착수(현재 단독 동적 TO 미지원 전제). | TBD |
-| **Phase H0** | **Stage 0 공통 기반 & 4D A Priori / 1D C-HiDeNN / `+ITD` 코어** | `chidenn_1d_basis.py`, `rom_inn_surrogate.py`, `parametric_chidenn_td.py`, `itd_sdf_blending.py`, `hidenn_fem_solver.py`, `common_fe_bench.py` ([계획](../dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md)) | `eval_chidenn_1d_weights`, 1D C-HiDeNN 보간+잔차 PCG 보정, 4D A Priori PGD, `+ITD` SDF 블렌딩, $r$-adaptivity 루프, `test_parametric_chidenn_td.py` 통과 + `ruff` 0. | 1주 |
-| **Phase H1** | **Stage 0 Data-Free FE 추론 6대 검증 (`H01~H06`)** | `examples/stage0_hidenn_inference/h01~h06_*.py` | **`Track FEM` vs `Track A` / `Track A+ITD`**: 6개 JSON·PNG(`pasteljet`, 3D 실비율), `H01` 56k DoF `0 B` 실측, `H02` $\nabla_\rho C$ $\cos\theta_g$, `H05/H06` Kratos 교차검증 (CPU 2~4 min). | 1주 |
-| **Phase H2** | **Stage 0 1D 매개변수 사전학습 4대 검증 (`H07~H10`)** | `examples/stage0_hidenn_inference/h07~h10_*.py`, `run_stage0_suite.py` | **`Track FEM` vs `Track A` vs `Track B`/`B+ITD` vs `Track C`/`C+ITD`**, ID/OOD 누수 방지, $N_{\text{be}}$ 산출, `H10` TO 루프 게이트 및 `stage0_scorecard.json` Go/No-Go 판정 (CPU 3~5 min). | 1.5주 |
-| **Phase H3** | **Stage 0 HTML 포털 연동 · 회귀 통합 · GPU 준비** | `benchmark_guides.py` (`18→28 HTML`), `tests/test_stage0_fe_benchmarks.py` | `pytest -m "not cuda"` 전수 통과, `ruff` 0, HTML 링크/BOM 0, `@pytest.mark.cuda` 패리티 템플릿 완비. | 0.5주 |
+| **MVP-1 (`Done`)** | **수직 슬라이스 End-to-End 관통 (최우선)** | `backends/`(FP64 계약), `mbd/`(전처리·6-DoF·관성력), `chidenn_td_solver.py`, `nlopt_optimizer.py`, `kratos_adapter/`(검증), `connectivity_gate.py` | Windows `uv sync` 후 `S01`(정적 외팔보) 및 `D03`(로봇 프레임 1모션 MBD 정적 vs 동적 실증)을 Kratos `10.4.4` 교차검증까지 무오류 완주. | 2주 | 
+| **Phase 0 (`Done`)** | **공통 인프라 고도화 & 비정형 메시 기반** | `pyproject.toml`, `backends/` (Warp CPU/GPU + JAX), `geometry/`, `kratos_adapter/mdpa_bridge.py`, `solid_voxel_plot.py` | Windows `uv sync` 완료, \`device="cpu" | "cuda"`전환 테스트 통과, Kratos`10.4.4\` 정적/모달/Implicit Dynamic 기본 실행 및 솔리드 육면체 렌더링 확인. | 
+| **Phase 1 (`Done`)** | **MBD 어댑터 & OptiStruct 급 BC/하중** | `mbd/` (로컬↔글로벌, 6-DoF RBE2/3, SPCD 변위 프로파일, D'Alembert 관성력, Inertia Relief) | 강체 자유낙하/회전 평형 오차 `< 1e-10`, SPCD 반력 및 관성력이 Kratos `10.4.4` 기준해와 일치. | 1.5주 | 
+| **Phase 2 (`Done`)** | **C-HiDeNN-TD + 동적 ESL + OptiStruct 급 목적/공정 제약** | `solvers/chidenn_td_solver.py`, `dynamics/`, `optimization/responses.py`, `manufacturing_filters.py`, `mma_optimizer.py` | 1D 분리 vs 3D FEM 오차 `< 1e-12`, 공정 제약(Draw/Extrusion/Overhang/Symmetry/MINDIM) 민감도 FD 검증 통과, Kratos `10.4.4` 독립 검증에서 $f_1 \ge f_{\min}$ 및 안전율 충족. | 3주 | 
+| **Phase 3 (`Done`)** | **Kratos 단독·하이브리드 어댑터 & 초고속 재최적화** | `kratos_adapter/kratos_opt_runner.py`, `warm_start_bank.py`, `rom_inn_surrogate.py`, `hidenn_fem_solver.py` | `kratos_only` vs `hidenn_kratos_hybrid` 1:1 벤치마크 완료, 다중 동작 통합 구조 도출, 신규 모션 변경 시 Kratos 단독 대비 `>= 10×` 가속 + 괴리율 `< 10%`. | 2.5주 | 
+| **Phase 4 (`Done`)** | **정적 vs 동적 Kratos Implicit Dynamic 실증 & 패키징** | `verification/static_vs_dynamic.py`, `full_transient_audit.py`, `vtk_stl_exporter.py`, `examples/` | 단일 정적 피크 TO 대비 동적 ESL TO의 Kratos Implicit Dynamic 전 구간 응력·변형률 우월성 자동 리포트 완성. | 1.5주 | 
+| **Phase 5A (`Done`)** | **Beyond-ESL 모달 과도 수반법 (`M5A-1~M5A-4`, 최우선 권장)** | `dynamics/modal_transient_adjoint.py`, `api.py` (`dynamic_method="modal_adjoint"`), `d05_beyond_esl_modal_adjoint.py` ([상세 계획](BEYOND_ESL_THEORY_AND_DEV_PLAN.md)) | 3종 백엔드(`analytic`/`jax`/`warp`) `< 1e-12`, 절단 고유공간·중복 고유치 FD `< 1e-5`, 기존 `108 passed` 무손상, `D05` Kratos `10.4.4` Implicit Dynamic 기준 Outer ESL 대비 개선 입증. | 2주 | 
+| **Phase 5B (`Done`)** | **직접 3D 과도 수반법 (`M5B-1`, 고정밀 기준선·비선형 확장)** | `dynamics/direct_transient_adjoint.py` (Binomial Checkpointing / Revolve, [상세 계획](BEYOND_ESL_THEORY_AND_DEV_PLAN.md)) | 소·중규모 3D 과도 방정식 FD `< 1e-5`, `Revolve` vs 전체 저장 `< 1e-12` 및 `M5A` 모드 절단 오차 교차검증. | 2주 | 
+| **Phase 5C (`Done`)** | **시공간 분리 Space-Time PGD / INN-TD (`M5C-1`)** | `dynamics/spacetime_pgd_solver.py`, `solvers/rom_inn_surrogate.py` (`Time-Slab PGD`, [상세 계획](BEYOND_ESL_THEORY_AND_DEV_PLAN.md)) | 공간 $(x,y,z)$ + 시간 $t$ 1D 모드 $T_m(t)$ 분리 및 `Time-Slab PGD`로 장시간(`>= 10,000` step) 초저메모리 과도 해석·최적화 검증. | 3주 |
+| **Phase K1 (`On Hold`)** | **Studio Kratos 단독 정적 최적화 옵션** | `app/server.py`, `app/static/index.html`, `examples_catalog.py`, `kratos_adapter/kratos_opt_runner.py` ([계획](../dev_log/plan_kratos_dynamic_option_20261223.md)) | Studio에서 `solver_mode="kratos_only"` 실행, S06~S08 `IoU=100%` 등가, SSE 진행·취소·프레임·내보내기 동작, 서버 계약 테스트 + 전체 회귀 무손상. | 1주 |
+| **Phase K2 (`On Hold`)** | **Kratos-native 동적 옵션 (`dynamic_method="kratos_implicit"`)** | `kratos_adapter/implicit_dynamic.py`, `kratos_adapter/kratos_dynamic_esl.py`(신규), `api.py`, `examples_catalog.py`, `app/` | Kratos 변위 스냅샷 피크 정합 `< 1e-10`, ESL 합력 평형 `< 1e-10`, D02/D03 1케이스 실측 재현, Studio 동적 옵션 실행, `@pytest.mark.kratos` 통과. | 2.5주 |
+| **Phase K3 (`On Hold`)** | **Kratos OptApp 완전 동적 최적화 (장기 R&D)** | `kratos_adapter/kratos_opt_runner.py` 확장 | Kratos `10.4.4` 내부 동적 민감도/유한차분 정합 확보 후 착수(현재 단독 동적 TO 미지원 전제). | TBD |
+| **Phase H0 (`Done`)** | **Stage 0 공통 기반 & 4D/5D A Priori / 1D C-HiDeNN / `+ITD` 코어** | `chidenn_1d_basis.py`, `rom_inn_surrogate.py`, `parametric_chidenn_td.py`, `itd_sdf_blending.py`, `hidenn_fem_solver.py`, `common_fe_bench.py` ([계획](../dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md)) | `eval_chidenn_1d_weights`, 1D C-HiDeNN 보간+잔차 PCG 보정, 4D/5D A Priori PGD, `+ITD` SDF 블렌딩, $r$-adaptivity 루프, `test_parametric_chidenn_td.py` 통과 + `ruff` 0. | 1주 |
+| **Phase H1 (`Done`)** | **Stage 0 Data-Free FE 추론 6대 검증 (`H01~H06`)** | `examples/stage0_hidenn_inference/h01~h06_*.py` | **`Track FEM` vs `Track A` / `Track A+ITD`**: 6개 JSON·PNG(`pasteljet`, 3D 실비율), `H01` 56k DoF `0 B` 실측, `H02` $\nabla_\rho C$ $\cos\theta_g$, `H05/H06` Kratos 교차검증 (CPU 2~4 min). | 1주 |
+| **Phase H2 (`Done`)** | **Stage 0 1D/2D 매개변수 사전학습 & 고전 FEM 검증 (`H07~H14`)** | `examples/stage0_hidenn_inference/h07~h14_*.py`, `run_stage0_suite.py` | **`Track FEM` vs `Track A` vs `Track B`/`B+ITD` vs `Track C`/`C+ITD`**, ID/OOD 누수 방지, $N_{\text{be}}$ 산출, `H10` TO 루프 게이트, `H11~H14` 고전 FEM 및 Dual-Gate 스코어카드. | 1.5주 |
+| **Phase H3 (`Done`)** | **Stage 0 HTML 포털 연동 · 회귀 통합 · GPU 준비** | `benchmark_guides.py` (`18→34 HTML`), `tests/test_stage0_fe_benchmarks.py` | `pytest -m "not cuda"` 전수 통과, `ruff` 0, HTML 링크/BOM 0, `@pytest.mark.cuda` 패리티 템플릿 완비. | 0.5주 |
+| **Phase H4 (`Done — v3.10.0~v3.13.0`)** | **`Track D` · `Track E` · `+ITD` · 외부 CAD/STL 업로드 · 6대 안전 라우터 통합** | `predict_and_correct.py`, `greedy_rb_surrogate.py`, `surface_mesh_io.py`, `api.py`, `examples_catalog.py`, `app/`, `h15~h16_*.py` | `from_surface_mesh()`, `POST /api/cad/upload`, `use_itd_bc=True`(`0.0` 누설), `R01~R06`, `H15/H16`, Studio v4.0 라이브 HTTP 스모크, **`201 passed, 2 CUDA deselected`**. | 완료 |
 
 ## 7. 이론·기술별 참고 문헌 및 자기 검증 매트릭스 (Anti-Hallucination Audit)
 
@@ -684,7 +705,7 @@ wht-hto/
 | Feature ID | 기능 명칭 | 목표 단계 | 현재 상태 | 담당 모듈 | 검증 결과 / 비고 | 
 | ----- | ----- | ----- | ----- | ----- | ----- | 
 | **F-01** | Windows `uv` 환경 + Warp/JAX CPU·GPU 이중 백엔드 | Phase 0 | `Done` | `backends/` | Windows `uv` + Python `3.12.13` + Warp `1.20.1` `cpu`/`cuda`/`auto` 이중 백엔드 CPU 실검증 완료(`@pytest.mark.cuda` 유지) | 
-| **F-02** | 정형 H8 / 비정형 메시 로더 & Kratos `.mdpa` 브릿지 | Phase 0 | `Done` | `geometry/unstructured_mesh.py`, `voxel_sdf.py`, `kratos_adapter/mdpa_bridge.py` | 정형 H8·비정형 Tet4/Hex8 `.mdpa`/`.vtk`/Gmsh v2.2 `.msh` 파서·무손실 `.mdpa` 왕복(`0.0`), SDF/비정형 메시/삼각형 표면 복셀화(Box SDF 오차 `0.0`, `10 passed`) 완료 | 
+| **F-02** | 정형 H8 / 비정형 메시 로더 · 외부 CAD/STL 업로드 · Kratos `.mdpa` 브릿지 | Phase 0 / H4 | `Done` | `geometry/unstructured_mesh.py`, `surface_mesh_io.py`, `voxel_sdf.py`, `kratos_adapter/mdpa_bridge.py`, `app/server.py` | 정형 H8·비정형 Tet4/Hex8 `.mdpa`/`.vtk`/Gmsh v2.2 `.msh` 파서·무손실 `.mdpa` 왕복(`0.0`), SDF/표면 복셀화, 순수 NumPy Binary/ASCII STL·OBJ 파서, `DesignProblem.from_surface_mesh()` + 서브-셀 `+ITD` 및 Studio `POST /api/cad/upload` 완료 (`10 + 3 passed`) | 
 | **F-03** | MuJoCo/CSV 6-DoF 하중·모션 & 로컬↔글로벌 변환 | Phase 1 | `Done` | `mbd/csv_mujoco_adapter.py` | 70 kgf 5종 CSV·경계 단위 변환(`mujoco_si`↔`mm_N_s`)·SO(3) 회전·RBE 합력/모멘트 평형 `< 1e-10` 완료 | 
 | **F-04** | 변위 프로파일(SPCD) & D'Alembert 관성력 / Inertia Relief | Phase 1 | `Done` | `mbd/enforced_motion.py`, `inertia_loads.py` | SPCD·관성력·설계 의존 정확 민감도(FD `2.38e-6`)·Free-Free Inertia Relief(6-DoF 자가평형 `3.32e-16/1.26e-16`, 3-2-1 불변성 `1.57e-14`, `5 passed`) 완료 |
 | **F-05** | Data-Free C-HiDeNN-TD (비음수 HALS CP + PGD, 고랭크) | Phase 2 | `Done` | `solvers/chidenn_td_solver.py`, `node_morphing_td.py`, `nonneg_cp_hals.py` | 솔버 표준명(`hidenn_td`/`hidenn_pcg` + 별칭), `3×3` Nodal Block-Jacobi PCG, `chidenn_p1_finish`(`p=2→1`), `inn_enhanced` 2-pass Top-6 Back-Fitting(18×3×6 `PP` `IoU=94.9%/err=10.26%`, `PR` `IoU=78.7%/err=17.62%`), 3축 C-HiDeNN 항등식 `< 1e-12` 완료 |
@@ -767,3 +788,4 @@ wht-hto/
 | `v3.11.0` | 2026-12-25 | **외부 CAD/STL/OBJ 업로드 → `+ITD` 서브-셀 자동 복셀화 원스톱 파이프라인** 및 Studio v4.0 통합 | ① `geometry/surface_mesh_io.py` 신설: 순수 NumPy Binary/ASCII STL · Wavefront OBJ(사각형 팬 삼각분할, `i/t/n`/음수 인덱스) · `meshio` 폴백(`.ply`/`.off`/`.msh`), 정점 중복 제거, 경계 대역 고속 서브-셀 분율 `compute_surface_subcell_volume_fractions()`. ② `api.py`: `DesignProblem(..., elem_vol_frac=...)`, `DesignProblem.from_surface_mesh()`, `+ITD` `build_itd_blending_from_fixed_dofs(..., elem_vol_frac=...)` 연동(`metadata["has_subcell_vol_frac"]`). ③ `examples_catalog.py`·`app/server.py`·`app/static/{index.html,js/api.js,js/main.js}`: `POST /api/cad/upload`(Base64 JSON, 10 MB 제한), Bounded `_UPLOADED_CADS` 레지스트리(기본 8종 `MODEL_CATALOG` 불변), 업로드 후 `+ITD` 자동 체크 및 즉시 3D 프리뷰. ④ `tests/test_cad_stl_itd_pipeline.py` 3건 신설. | `test_cad_stl_itd_pipeline.py` + `test_app_and_7models.py` + `test_studio_v4_and_to_fixes.py` **`26 passed in 156.09s`**, `ruff`: **`All checks passed!`**, `node --check` (`api.js`, `main.js`) OK, **`CHECKED: 159 BOM_FILES: 0`**. |
 | `v3.12.0` | 2026-12-25 | **`H15` `Track D` 실전 파라메트릭 스윕 데모(`33 HTML`) + Studio v4.0 라이브 HTTP 스모크 검증** | ① `h15_track_d_hub_parametric_sweep.py` 신설: `16×4×6` (`1,785 DoF`, `3D K = 0 B`) `Track C 5D`/`Track B` + `+ITD` `predict_and_correct_pcg` 12쿼리(ID 4, OOD 4, 비균일 SIMP 섭동 4) 및 Kratos `10.4.4` 교차검증. ② `stage0_intent_catalog.py`·`run_stage0_suite.py`·`benchmark_guides.py` 확장(`32 → 33 HTML`). ③ `uvicorn` 라이브 서버(`127.0.0.1:8011`) HTTP 스모크(`/`, `/api/models`, `/api/preview/M01`, `/api/cad/upload`, `/api/run` `use_itd_bc=True` + `nu=0.49`). | **`H15`**: 주력 **`Go`**(통과 `1`건 `116.5×` 가속, 보정 `11`건, 최종 최대 `u_L2 = 0.0001%`, 최대 BC 누설 `5.8e-18 mm`, Kratos `7.32e-11 / 1.19e-10`) vs 대조 Raw 단독 `No-Go` (`36.71%`). Dual-Gate: 주력 **`Go 13 · Cond 2 · No-Go 0`**. Studio 라이브 스모크 **`LIVE SMOKE OK`**(`CAD_1c37c730, leak=0.0, ['R01_NEAR_INCOMPRESSIBLE']`). `12 passed in 8.28s`, `ruff` 0. |
 | `v3.13.0` | 2026-12-25 | **`Track E` Residual-Driven Greedy RB(`greedy_rb_surrogate.py`) 구현 및 `H16` 실증 (`34 HTML`)** | ① `solvers/greedy_rb_surrogate.py` 신설(`GreedyRBHistoryEntry`, `GreedyRBSurrogate`, `fit_greedy_rb`): Matrix-Free 아핀 연산자 캐시(`A_q V^T`) 기반 고속 잔차 인증 + 이중 Modified Gram-Schmidt 정직교화(`||VV^T-I|| < 1e-14`), `solvers/__init__.py`·`__init__.py` export. ② `h16_track_e_greedy_rb_vs_uniform.py` 신설: `1D ν` 및 `2D (s_x×ν)` 균일 `Track B` vs `Track E` 1:1 비교(Vandermonde 6항 정확 아핀 분리 `E=2.5/2.0` 스케일 보정 포함). ③ `stage0_intent_catalog.py`·`run_stage0_suite.py`·`benchmark_guides.py` 확장(`33 → 34 HTML`). ④ `tests/test_greedy_rb_surrogate.py` 신설. | **1D `ν`**: `Track B(5)` OOD `2.645%` vs **`Track E(7)`** OOD **`0.0008%`** (`110.4×`, `N_be=7`, 정직교 `1.48e-15`). **2D `(s_x×ν)`**: `Track B(25)` ID `0.203%`/OOD `2.767%`/`33.0×` vs **`Track E(14)`** ID **`0.0002%`**/OOD **`0.0067%`**/**`110.4×`**(`44%` 적은 스냅샷, `N_be=22`, 정직교 `1.64e-15`). 전체 회귀: **`201 passed, 2 CUDA deselected in 285.53s`**, `ruff` 0, **`CHECKED: 163 BOM_FILES: 0`**. |
+| `v3.13.1` | 2026-12-25 | **마스터플랜 전 절(`FR-16`, §4.5, §5, §6, §8.1) + `AGENTS.md` + `README.md` 정합화** | ① `FR-16`: `Planned → Done` (`H01~H16`, `Track D/E`, Dual-Gate `34 HTML`). ② §4.5: `H11~H16`, `S09`, `D06~D07` 표 행 보강 및 포털 `33종 예제 / 34 HTML` 동기화. ③ §5: `surface_mesh_io.py`, `predict_and_correct.py`, `greedy_rb_surrogate.py`, `apply_esl_nodal_load_process.py`, `eslm_outer_loop.py`, Studio v4.0 분리형 UI, 전체 `31개` 테스트 모듈(`201 passed, 2 CUDA deselected`) 최신화. ④ §6: `MVP-1`·`Phase 0~5C`·`H0~H3` `Done`, `K1~K3` `On Hold`, `Phase H4` 추가. ⑤ `F-02` CAD/STL/`from_surface_mesh` 반영 및 `AGENTS.md`·`README.md` 동기화. | 문서-코드 불일치(구 `10종`/`14종`/`18 HTML`/`28 모듈`/`161 passed`) 전수 해소. `ruff` 0, `BOM_FILES: 0`. |

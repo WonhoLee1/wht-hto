@@ -1,7 +1,7 @@
 # WHT-HTO (`v3.0.0`)
 
 다물체 동역학(MBD: MuJoCo 등) 기반 로봇 프레임의 **초고속 3D 정적·동적 위상최적화(Static & Dynamic Topology Optimization)** 프레임워크 및 경량 3D CAE 웹 워크벤치입니다.
-통일된 솔버 인터페이스(`auto`, `fem_3d`, `hidenn_td`, `hidenn_pcg` + 구 별칭 `c_hidenn_td`/`hybrid_pgd_pcg`), **3축 C-HiDeNN 합성곱 패치 민감도(`use_chidenn=True`, 에너지 항등식 `< 1e-12`)**, **실시간 Kratos Multiphysics `10.4.4` 단독 최적화(`run_kratos_only_case`) 및 과도 감사(`run_full_transient_audit`)**, **Free-Free Inertia Relief**, **확장 제조 공정 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/`MAXDIM`)**, **비정형 Tet4/Hex8 메시 로더 & SDF/표면 복셀화**, **이중 원통 허브 로봇 링크 빌더(`DesignProblem.from_robot_hub_link`)**, **전역 `pasteljet` 컬러맵 & 3D 실제 물리 축 길이비(`set_box_aspect`)**, 그리고 **17종 예제 오프라인 HTML 해설 포털(총 18개 HTML)**을 통합합니다.
+통일된 솔버 인터페이스(`auto`, `fem_3d`, `hidenn_td`, `hidenn_pcg` + 구 별칭 `c_hidenn_td`/`hybrid_pgd_pcg`), **`+ITD` 강제 BC (`use_itd_bc=True`, 누설 `0.0`)**, **`Track D` (`predict_and_correct_pcg`) · `Track E` (`fit_greedy_rb`)**, **외부 CAD/STL/OBJ 업로드 → 서브-셀 자동 복셀화 (`DesignProblem.from_surface_mesh`, Studio `POST /api/cad/upload`)**, **Stage 0 6대 안전 라우터 (`R01~R06`)**, **3축 C-HiDeNN 합성곱 패치 민감도(`use_chidenn=True`, 에너지 항등식 `< 1e-12`)**, **실시간 Kratos Multiphysics `10.4.4` 단독 최적화(`run_kratos_only_case`) 및 과도 감사(`run_full_transient_audit`)**, **Free-Free Inertia Relief**, **확장 제조 공정 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/`MAXDIM`)**, **비정형 Tet4/Hex8 메시 로더 & SDF/표면 복셀화**, **이중 원통 허브 로봇 링크 빌더(`DesignProblem.from_robot_hub_link`)**, **전역 `pasteljet` 컬러맵 & 3D 실제 물리 축 길이비(`set_box_aspect`)**, 그리고 **33종 예제(`QS` + `H01~H16` + `S01~S09` + `D01~D07`) 오프라인 HTML 해설 포털(총 34개 HTML)**을 통합합니다.
 
 > **내부 단위계 고정**: 모든 내부 솔버는 **`mm - N - s - MPa - tonne`** 단위를 사용합니다. 사용자 입력 밀도(`density_kg_m3`)는 자동 환산(`×1e-12 tonne/mm³`)되며, MuJoCo SI CSV는 `input_units="mujoco_si"` 경계 변환을 지원합니다.
 
@@ -19,19 +19,19 @@ uv sync --extra app --extra dev
 # (선택) Kratos Multiphysics 10.4.4 교차검증 백엔드 포함 설치
 uv sync --extra app --extra kratos --extra dev
 
-# 2. 환경 진단 확인 (Python, CPU/GPU 백엔드, Kratos 가용성, 프리셋 7종)
+# 2. 환경 진단 확인 (Python, CPU/GPU 백엔드, Kratos 가용성, 프리셋 8종 + 외부 CAD 업로드)
 uv run wht-hto-info
 
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 161 passed, 1 CUDA skipped)
-uv run pytest
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 201 passed, 2 CUDA deselected / 31개 모듈)
+uv run pytest -m "not cuda"
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행
 uv run python examples/quickstart_high_level_api.py
 
-# 5. 전 17종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 18개 HTML)
+# 5. 전 33종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 34개 HTML)
 uv run python examples/benchmark_guides.py
 
 # 6. WHT-HTO Studio v4.0 3D CAE 웹 워크벤치 실행 (브라우저에서 http://127.0.0.1:8000 열기)

@@ -196,3 +196,7 @@
   - 2D `(s_x×ν)`: `Track B(25)` ID `0.203%` / OOD `2.767%` / `33.0×` vs `Track E(14)` ID **`0.0002%`** / OOD **`0.0067%`** / **`110.4×`** (`44%` 스냅샷 절감, `N_be=22`, 정직교 `1.64e-15`).
 - `examples/benchmark_guides.py` 재생성: 총 **`34 HTML`**.
 - 검증: `tests/test_greedy_rb_surrogate.py` 통과, 전체 비-CUDA 회귀 **`201 passed, 2 deselected in 285.53s`**, `ruff check src tests examples app`: `All checks passed!`, `CHECKED: 163 BOM_FILES: 0`.
+
+## Turn 52 — 마스터플랜 전 절 정합화 (`v3.13.1`) 및 `AGENTS.md`·`README.md` 동기화
+- `docs/MASTER_PLAN_PRD_TDD.md` (`v3.13.1`): `FR-16`(`Planned → Done`, `H01~H16`, `Track D/E`, `34 HTML`), §4.5(`H11~H16`, `S09`, `D06~D07`, Dual-Gate `Go 13 / Cond 3 / No-Go 0`), §5(신규 모듈 5종, Studio v4.0 분리 UI, `31`개 테스트 모듈 `201 passed, 2 CUDA deselected`), §6(`MVP-1`/`Phase 0~5C`/`H0~H3` `Done`, `K1~K3` `On Hold`, `Phase H4` 추가), §8.1(`F-02` CAD/STL/`from_surface_mesh`), §8.2 `v3.13.1` 행 반영.
+- `AGENTS.md`, `README.md`: 기준 버전(`v3.13.1`), 회귀 기준선(`201 passed, 2 CUDA deselected`, `31`개 모듈), 포털(`33종 예제 / 34 HTML`), `Track D/E`·`+ITD`·`from_surface_mesh()`·`R01~R06` 동기화.
