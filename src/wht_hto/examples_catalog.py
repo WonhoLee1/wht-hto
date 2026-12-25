@@ -180,7 +180,7 @@ def preview_model_geometry(
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
     use_chidenn: bool = False,
-    dynamic_method: Literal["esl", "modal_adjoint"] = "esl",
+    dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
     fast_iter: bool = False,
 ) -> dict[str, Any]:
     """Return initial active voxel geometry (design vs non-design) for instant 3D preview."""
@@ -386,7 +386,7 @@ def run_interactive_to_job(
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
     use_chidenn: bool = False,
     use_itd_bc: bool = False,
-    dynamic_method: Literal["esl", "modal_adjoint"] = "esl",
+    dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
     fast_iter: bool = False,
     include_inertia_sensitivity: bool = True,
     normalize_loadcases: bool = False,
@@ -502,7 +502,7 @@ def run_interactive_to_job(
         on_step=on_step,
         cancel_event=cancel_event,
         dynamic_method=dynamic_method,
-        two_stage_esl_warmstart=(dynamic_method == "modal_adjoint" and n_iter >= 6),
+        two_stage_esl_warmstart=(dynamic_method in ("modal_adjoint", "direct_adjoint") and n_iter >= 6),
     )
     elapsed_s = time.perf_counter() - t0
     payload = result.to_web_payload(asdict(preset), analysis_type=analysis_type)

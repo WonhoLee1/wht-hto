@@ -8,6 +8,7 @@ import json
 import re
 import tempfile
 import threading
+import time
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -28,12 +29,19 @@ from wht_hto.examples_catalog import (
     register_uploaded_cad,
     run_interactive_to_job,
 )
+from wht_hto.geometry.mesh_model import StructuredHexMesh3D
 from wht_hto.geometry.surface_mesh_io import parse_surface_mesh_bytes
 from wht_hto.geometry.voxel_sdf import voxelize_surface_triangles
 from wht_hto.mbd.csv_mujoco_adapter import load_mbd_csv
+from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
+from wht_hto.solvers.greedy_rb_surrogate import fit_greedy_rb
+from wht_hto.solvers.itd_sdf_blending import build_itd_blending_from_fixed_dofs
+from wht_hto.solvers.predict_and_correct import predict_and_correct_pcg
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_DIR = REPO_ROOT / "data" / "profiles"
+OUTPUTS_DIR = REPO_ROOT / "outputs"
+OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR = Path(tempfile.gettempdir()) / "wht_hto_studio_uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -44,6 +52,7 @@ _INLINE_FRAME_LIMIT = 150
 
 app = FastAPI(title="WHT-HTO Studio v4.0 — Interactive CAE Static & Dynamic TO", version="4.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/portal", StaticFiles(directory=str(OUTPUTS_DIR), html=True), name="portal")
 
 
 class StaticLoadCase(BaseModel):
@@ -106,7 +115,7 @@ class RunJobRequest(BaseModel):
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto"
     use_chidenn: bool = False
     use_itd_bc: bool = False
-    dynamic_method: Literal["esl", "modal_adjoint"] = "esl"
+    dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl"
     fast_iter: bool = False
     include_inertia_sensitivity: bool = True
     normalize_loadcases: bool = False
@@ -129,6 +138,19 @@ class UploadCadRequest(BaseModel):
     ny: int = Field(default=8, ge=2, le=24)
     nz: int = Field(default=8, ge=2, le=30)
     n_sub: int = Field(default=2, ge=1, le=4)
+
+
+class ParametricSweepRequest(BaseModel):
+    method: Literal["track_d", "track_e"] = "track_e"
+    nx: int = Field(default=10, ge=4, le=20)
+    ny: int = Field(default=3, ge=2, le=8)
+    nz: int = Field(default=3, ge=2, le=8)
+    nu_min: float = Field(default=0.18, ge=0.05, lt=0.45)
+    nu_max: float = Field(default=0.42, gt=0.10, lt=0.48)
+    sx_query: float = Field(default=1.0, ge=0.5, le=2.0)
+    nu_query: float = Field(default=0.33, ge=0.05, lt=0.48)
+    residual_tol: float = Field(default=1e-3, gt=0.0, le=0.5)
+    perturb_stiffness: bool = False
 
 
 def _resolve_profile_file(name: str) -> Path:
@@ -759,6 +781,153 @@ def verify_job_kratos(job_id: str) -> dict[str, Any]:
         return rep.to_dict()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/portal/summary")
+def get_portal_summary() -> dict[str, Any]:
+    """Return offline HTML verification portal availability and Stage 0 Dual-Gate counts."""
+    index_path = OUTPUTS_DIR / "index.html"
+    n_html = sum(1 for _ in OUTPUTS_DIR.rglob("*.html")) if OUTPUTS_DIR.exists() else 0
+    scorecard_path = OUTPUTS_DIR / "stage0" / "stage0_scorecard.json"
+    primary_counts = None
+    strict_counts = None
+    n_stage0 = 0
+    if scorecard_path.exists():
+        sc = json.loads(scorecard_path.read_text(encoding="utf-8"))
+        primary_counts = sc.get("primary_counts")
+        strict_counts = sc.get("counts")
+        n_stage0 = len(sc.get("benchmarks", []))
+    return {
+        "available": bool(index_path.exists()),
+        "index_url": "/portal/index.html",
+        "n_html": int(n_html),
+        "stage0_primary_counts": primary_counts,
+        "stage0_strict_counts": strict_counts,
+        "n_stage0_benchmarks": int(n_stage0),
+    }
+
+
+@app.post("/api/parametric/sweep")
+def run_parametric_sweep(req: ParametricSweepRequest) -> dict[str, Any]:
+    """Execute live Track E (Greedy RB) or Track D (Predict-and-Correct +ITD) inference."""
+    from scipy.sparse.linalg import spsolve
+
+    if req.nu_min >= req.nu_max:
+        raise HTTPException(status_code=400, detail="nu_min must be strictly less than nu_max.")
+
+    nx, ny, nz = int(req.nx), int(req.ny), int(req.nz)
+    lx0, ly0, lz0, e0 = 120.0, 30.0, 30.0, 70_000.0
+    m0 = StructuredHexMesh3D(nx=nx, ny=ny, nz=nz, Lx=lx0, Ly=ly0, Lz=lz0, E0=e0, nu=0.30)
+    x0_nodes = np.flatnonzero(np.isclose(m0.coords[:, 0], 0.0))
+    fd = np.sort(np.concatenate([3 * x0_nodes + c for c in range(3)]))
+    fixed_mask = np.zeros(m0.n_dof, dtype=bool)
+    fixed_mask[fd] = True
+    free_dofs = np.flatnonzero(~fixed_mask)
+    tip_nodes = np.flatnonzero(np.isclose(m0.coords[:, 0], lx0))
+    f_tip = np.zeros(m0.n_dof, dtype=np.float64)
+    f_tip[3 * tip_nodes + 2] = -1000.0 / float(tip_nodes.size)
+    rho_one = np.ones((nx, ny, nz), dtype=np.float64)
+
+    def _solve_fem_case(sx: float, nu_v: float, rho_3d: np.ndarray) -> tuple[np.ndarray, float]:
+        mp = StructuredHexMesh3D(nx=nx, ny=ny, nz=nz, Lx=lx0 * sx, Ly=ly0, Lz=lz0, E0=e0, nu=nu_v)
+        t0 = time.perf_counter()
+        K_ff = mp.assemble_K(rho_3d, penal=3.0)[free_dofs][:, free_dofs].tocsc()
+        u_out = np.zeros(mp.n_dof, dtype=np.float64)
+        u_out[free_dofs] = spsolve(K_ff, f_tip[free_dofs])
+        return u_out, float(time.perf_counter() - t0)
+
+    # Exact 2-term Lamé Matrix-Free decomposition (pass E_3d=2.0 and 2.5 matching E0!)
+    s_mu = CHiDeNNTDSolver3D(nx=nx, ny=ny, nz=nz, Lx=lx0, Ly=ly0, Lz=lz0, E0=2.0, nu=0.0, use_chidenn=False)
+    s_lm = CHiDeNNTDSolver3D(nx=nx, ny=ny, nz=nz, Lx=lx0, Ly=ly0, Lz=lz0, E0=2.5, nu=0.25, use_chidenn=False)
+    e_20 = np.full((nx, ny, nz), 2.0, dtype=np.float64)
+    e_25 = np.full((nx, ny, nz), 2.5, dtype=np.float64)
+
+    def _mv_lam(v: np.ndarray) -> np.ndarray:
+        return s_lm.matvec(e_25, v).ravel() - s_mu.matvec(e_20, v).ravel()
+
+    def _mv_mu(v: np.ndarray) -> np.ndarray:
+        return s_mu.matvec(e_20, v).ravel()
+
+    nu_cands = np.linspace(req.nu_min, req.nu_max, 21)[:, None]
+    rb = fit_greedy_rb(
+        nu_cands,
+        matvec_terms=[_mv_lam, _mv_mu],
+        coeff_k_fns=[
+            lambda mu: e0 * float(mu[0]) / ((1.0 + float(mu[0])) * (1.0 - 2.0 * float(mu[0]))),
+            lambda mu: e0 / (2.0 * (1.0 + float(mu[0]))),
+        ],
+        f_terms=[f_tip],
+        coeff_f_fns=[lambda _mu: 1.0],
+        truth_solver=lambda mu: _solve_fem_case(1.0, float(mu[0]), rho_one)[0],
+        fixed_mask=fixed_mask,
+        max_basis=8,
+        residual_tol=req.residual_tol,
+    )
+
+    if req.method == "track_e":
+        u_ref, t_fem = _solve_fem_case(1.0, req.nu_query, rho_one)
+        t_on0 = time.perf_counter()
+        u_pred = rb.predict([req.nu_query])
+        t_on = float(time.perf_counter() - t_on0)
+        u_err = float(np.linalg.norm(u_pred - u_ref) / max(np.linalg.norm(u_ref), 1e-30))
+        return {
+            "method": "track_e",
+            "n_dof": int(m0.n_dof),
+            "n_basis": int(rb.n_basis),
+            "orthonormality_err": float(rb.orthonormality_err),
+            "residual_history": [float(h.max_rel_residual) for h in rb.history],
+            "u_rel_l2": u_err,
+            "compliance_Nmm": float(f_tip @ u_pred),
+            "offline_ms": round(float(rb.offline_elapsed_s * 1000.0), 2),
+            "online_ms": round(float(t_on * 1000.0), 4),
+            "fem_ms": round(float(t_fem * 1000.0), 2),
+            "speedup": round(float(t_fem / max(t_on, 1e-12)), 1),
+            "gate_passed": True,
+            "portal_url": "/portal/stage0/h16_greedy_rb_guide.html",
+        }
+
+    # Track D: Predict-and-Correct +ITD on target (sx_query, nu_query) and optional SIMP pocket
+    rho_q = np.ones((nx, ny, nz), dtype=np.float64)
+    if req.perturb_stiffness:
+        i0, i1 = nx // 3, max(nx // 3 + 1, (2 * nx) // 3)
+        rho_q[i0:i1, :, :] = 0.35
+    u_ref, t_fem = _solve_fem_case(req.sx_query, req.nu_query, rho_q)
+    mq = StructuredHexMesh3D(nx=nx, ny=ny, nz=nz, Lx=lx0 * req.sx_query, Ly=ly0, Lz=lz0, E0=e0, nu=req.nu_query)
+    e_q = e0 * (mq.e_min_ratio + (rho_q**3) * (1.0 - mq.e_min_ratio))
+    td_q = CHiDeNNTDSolver3D(nx=nx, ny=ny, nz=nz, Lx=lx0 * req.sx_query, Ly=ly0, Lz=lz0, E0=e0, nu=req.nu_query, use_chidenn=False)
+    blending_q = build_itd_blending_from_fixed_dofs(
+        fd, mq.nnx, mq.nny, mq.nnz, mq.coords, delta_mm=max(mq.dx, mq.dy, mq.dz), profile="tanh"
+    )
+    pc = predict_and_correct_pcg(
+        rb.predict,
+        [req.nu_query],
+        td_q,
+        e_q,
+        f_tip,
+        blending=blending_q,
+        residual_tol=req.residual_tol,
+        pcg_tol=1e-7,
+        max_pcg_iter=800,
+    )
+    u_ref_norm = max(float(np.linalg.norm(u_ref)), 1e-30)
+    return {
+        "method": "track_d",
+        "n_dof": int(m0.n_dof),
+        "n_basis": int(rb.n_basis),
+        "gate_passed": bool(pc.gate_passed),
+        "corrected": bool(pc.corrected),
+        "pcg_iters": int(pc.pcg_iters),
+        "rel_res_before": float(pc.rel_res_before),
+        "rel_res_after": float(pc.rel_res_after),
+        "bc_leakage_after": float(pc.bc_leakage_after),
+        "u_rel_l2_before": float(np.linalg.norm(pc.u_pred_glob - u_ref) / u_ref_norm),
+        "u_rel_l2_after": float(np.linalg.norm(pc.u_out_glob - u_ref) / u_ref_norm),
+        "compliance_Nmm": float(pc.compliance_Nmm),
+        "elapsed_ms": round(float(pc.total_elapsed_s * 1000.0), 3),
+        "fem_ms": round(float(t_fem * 1000.0), 2),
+        "speedup": round(float(t_fem / max(pc.total_elapsed_s, 1e-12)), 1),
+        "portal_url": "/portal/stage0/h15_track_d_sweep_guide.html",
+    }
 
 
 @app.post("/api/run")

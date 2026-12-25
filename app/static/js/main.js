@@ -4,9 +4,11 @@ import {
   downloadText,
   fetchJobFrame,
   fetchModels,
+  fetchPortalSummary,
   fetchPreview,
   fetchProfile,
   getExportUrl,
+  runParametricSweep,
   startOptimizationJob,
   subscribeJobEvents,
   uploadCadMesh,
@@ -1573,6 +1575,56 @@ async function init() {
     // Initial load: representative model M01 with analysisType = "static" default (Req 8)
     applyModelSelection("M01", false);
     updateContinueState();
+
+    // Non-blocking verification portal badge update
+    fetchPortalSummary()
+      .then((ps) => {
+        const btn = $("btnPortal");
+        if (btn && ps?.available) {
+          btn.textContent = `📊 검증 포털 (${ps.n_html})`;
+          const pc = ps.stage0_primary_counts;
+          if (pc) {
+            btn.title = `전 ${ps.n_html} HTML 포털 · Stage 0 주력 Go ${pc.Go} / Cond ${pc["Conditional-Go"]} / No-Go ${pc["No-Go"]}`;
+          }
+        }
+      })
+      .catch(() => {});
+
+    const btnParam = $("btnRunParamSweep");
+    if (btnParam) {
+      btnParam.onclick = async () => {
+        const box = $("paramSweepResult");
+        btnParam.disabled = true;
+        if (box) box.textContent = "추론 실행 중...";
+        try {
+          const r = await runParametricSweep({
+            method: $("paramMethod").value,
+            nu_query: parseFloat($("paramNu").value) || 0.33,
+            sx_query: parseFloat($("paramSx").value) || 1.0,
+            perturb_stiffness: $("chkParamPerturb").checked,
+          });
+          if (r.method === "track_e") {
+            box.innerHTML =
+              `<b>Track E (Greedy RB)</b>: 기저 <b>${r.n_basis}</b>개 · 정직교 <code>${r.orthonormality_err.toExponential(1)}</code><br>`
+              + `u_L2: <b>${(r.u_rel_l2 * 100).toFixed(4)}%</b> · 가속: <b>${r.speedup}×</b> (${r.online_ms} ms vs ${r.fem_ms} ms)<br>`
+              + `<a href="${r.portal_url}" target="_blank" style="color:var(--accent)">→ H16 상세 리포트 열기</a>`;
+          } else {
+            const modeTxt = r.corrected ? `자동 보정 (${r.pcg_iters} PCG)` : "게이트 즉시 통과 (0 PCG)";
+            box.innerHTML =
+              `<b>Track D (+ITD)</b>: <b>${modeTxt}</b> · BC 누설 <code>${r.bc_leakage_after.toExponential(1)}</code><br>`
+              + `잔차: <code>${r.rel_res_before.toExponential(1)} → ${r.rel_res_after.toExponential(1)}</code><br>`
+              + `u_L2: <b>${(r.u_rel_l2_before * 100).toFixed(3)}% → ${(r.u_rel_l2_after * 100).toFixed(4)}%</b> · 가속 <b>${r.speedup}×</b><br>`
+              + `<a href="${r.portal_url}" target="_blank" style="color:var(--accent)">→ H15 상세 리포트 열기</a>`;
+          }
+          showToast(`파라메트릭 추론 완료 (${r.method.toUpperCase()})`, "success");
+        } catch (err) {
+          if (box) box.textContent = `오류: ${err.message}`;
+          showToast(`파라메트릭 추론 실패: ${err.message}`, "error");
+        } finally {
+          btnParam.disabled = false;
+        }
+      };
+    }
   } catch (err) {
     showToast(`초기화 오류: ${err.message}`, "error", 6000);
   }

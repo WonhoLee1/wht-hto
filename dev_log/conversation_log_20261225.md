@@ -200,3 +200,11 @@
 ## Turn 52 — 마스터플랜 전 절 정합화 (`v3.13.1`) 및 `AGENTS.md`·`README.md` 동기화
 - `docs/MASTER_PLAN_PRD_TDD.md` (`v3.13.1`): `FR-16`(`Planned → Done`, `H01~H16`, `Track D/E`, `34 HTML`), §4.5(`H11~H16`, `S09`, `D06~D07`, Dual-Gate `Go 13 / Cond 3 / No-Go 0`), §5(신규 모듈 5종, Studio v4.0 분리 UI, `31`개 테스트 모듈 `201 passed, 2 CUDA deselected`), §6(`MVP-1`/`Phase 0~5C`/`H0~H3` `Done`, `K1~K3` `On Hold`, `Phase H4` 추가), §8.1(`F-02` CAD/STL/`from_surface_mesh`), §8.2 `v3.13.1` 행 반영.
 - `AGENTS.md`, `README.md`: 기준 버전(`v3.13.1`), 회귀 기준선(`201 passed, 2 CUDA deselected`, `31`개 모듈), 포털(`33종 예제 / 34 HTML`), `Track D/E`·`+ITD`·`from_surface_mesh()`·`R01~R06` 동기화.
+
+## Turn 53 — Studio v4.0 All-in-One 통합 워크벤치 (`v3.14.0`)
+- `src/wht_hto/examples_catalog.py`: `dynamic_method`에 `"direct_adjoint"` 지원 확대 및 `two_stage_esl_warmstart` 연동.
+- `app/server.py`: `OUTPUTS_DIR` 정적 마운트(`/portal`), `GET /api/portal/summary`, `POST /api/parametric/sweep`(실시간 `Track E` Greedy RB & `Track D` Predict-and-Correct `+ITD`, 정확한 `e_20`/`e_25` 2항 Lamé 연산자), `RunJobRequest.dynamic_method` 확장.
+- `app/static/{index.html,js/api.js,js/main.js}`: 상단 `📊 검증 포털` 버튼(`/portal/index.html`), `#dynamicMethod` `direct_adjoint` 옵션, 탭 4 `⚡ 파라메트릭 추론 (Track D / Track E)` 패널 추가.
+- `tests/test_studio_all_in_one.py` 3건 신설(`3 passed in 3.60s`).
+- 검증: `node --check` (`api.js`, `main.js`) OK, `ruff check src tests examples app` `0` errors, `BOM_FILES: 0`, 라이브 `uvicorn` HTTP 스모크 `ALL-IN-ONE SMOKE OK: n_html=34 track_e_basis=6 track_e_err=1.38e-07 track_d_pcg=70 leak=0.0`, 전체 비-CUDA 회귀 **`204 passed, 2 deselected in 262.42s`** (`32개` 모듈).
+- `docs/MASTER_PLAN_PRD_TDD.md` (`v3.14.0`), `AGENTS.md`, `README.md` 동기화 완료.

@@ -28,6 +28,7 @@
         <option value="orbit">Orbit</option>
       </select>
       <span class="toolbar-sep"></span>
+      <a class="tb-btn" id="btnPortal" href="/portal/index.html" target="_blank" style="text-decoration:none" title="전 33종 벤치마크 오프라인 해설 포털 (34 HTML)">📊 검증 포털</a>
       <button class="tb-btn" id="btnTheme" type="button" title="라이트/다크 테마 전환">☀ Light</button>
     </div>
   </header>
@@ -129,6 +130,7 @@
                 <select id="dynamicMethod">
                   <option value="esl" selected>Outer ESL (OptiStruct)</option>
                   <option value="modal_adjoint">Beyond-ESL (Modal Adjoint)</option>
+                  <option value="direct_adjoint">Beyond-ESL (Direct Adjoint · Revolve)</option>
                 </select>
               </div>
             </div>
@@ -327,6 +329,34 @@
               <div class="hint" style="padding-top:4px">권장 10~100 · 기본 10.0</div>
             </div>
           </div>
+        </div>
+
+        <div class="card">
+          <h2>⚡ 파라메트릭 추론 (Track D / Track E)</h2>
+          <div class="row2">
+            <div>
+              <label>추론 기법</label>
+              <select id="paramMethod">
+                <option value="track_e" selected>Track E (Greedy RB)</option>
+                <option value="track_d">Track D (Predict+Correct +ITD)</option>
+              </select>
+            </div>
+            <div>
+              <label>포아송비 쿼리 ν</label>
+              <input id="paramNu" type="number" step="0.01" min="0.05" max="0.47" value="0.33" />
+            </div>
+          </div>
+          <div class="row2 mt6">
+            <div>
+              <label>길이 스케일 s_x (Track D)</label>
+              <input id="paramSx" type="number" step="0.05" min="0.5" max="2.0" value="1.00" />
+            </div>
+            <div style="display:flex;align-items:flex-end;padding-bottom:4px">
+              <label class="chk-row"><input id="chkParamPerturb" type="checkbox" /> 비균일 SIMP 섭동</label>
+            </div>
+          </div>
+          <button class="ghost mt6" id="btnRunParamSweep" type="button">▶ 파라메트릭 추론 실행</button>
+          <div id="paramSweepResult" class="hint mt6"></div>
         </div>
 
         <div class="card">

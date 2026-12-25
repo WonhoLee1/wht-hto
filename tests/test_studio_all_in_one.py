@@ -1,0 +1,83 @@
+"""Tests for Studio v4.0 All-in-One features: /portal mount, Direct Adjoint, and Track D/E runner."""
+from __future__ import annotations
+
+from app.server import (
+    ParametricSweepRequest,
+    RunJobRequest,
+    _execute_request_core,
+    app,
+    get_portal_summary,
+    run_parametric_sweep,
+)
+
+
+def test_portal_summary_and_static_mount() -> None:
+    """Studio mounts outputs/ at /portal and exposes live portal summary metadata."""
+    route_paths = {getattr(r, "path", "") for r in app.routes}
+    assert "/portal" in route_paths
+
+    summary = get_portal_summary()
+    assert summary["index_url"] == "/portal/index.html"
+    assert isinstance(summary["n_html"], int)
+    if summary["available"]:
+        assert summary["n_html"] >= 34
+        assert summary["n_stage0_benchmarks"] >= 16
+
+
+def test_studio_direct_adjoint_dynamic_method() -> None:
+    """Studio accepts dynamic_method='direct_adjoint' and preserves len(audit_checks) == 5."""
+    short_table = [
+        {"t": float(k) * 0.002, "Fx": -200.0 * (k / 10.0), "Fy": 0.0, "Fz": -500.0 * (k / 10.0), "Mx": 0.0, "My": 0.0, "Mz": 0.0}
+        for k in range(11)
+    ]
+    req = RunJobRequest(
+        model_id="M05",
+        analysis_type="dynamic",
+        custom_table=short_table,
+        nx=6,
+        ny=2,
+        nz=2,
+        n_iter=2,
+        outer_esl_iters=1,
+        inner_esl_iters=2,
+        vol_frac=0.45,
+        optimizer="nlopt_ccsaq",
+        dynamic_method="direct_adjoint",
+        mma_obj_scale=1.0,
+    )
+    payload, res_obj, _ = _execute_request_core(req)
+    assert payload["solver_info"]["dynamic_method"] == "direct_adjoint"
+    assert res_obj.metadata["dynamic_method"] == "direct_adjoint"
+    assert len(payload["audit_checks"]) == 5
+
+
+def test_studio_parametric_sweep_track_e_and_track_d() -> None:
+    """POST /api/parametric/sweep executes real Track E (Greedy RB) and Track D (+ITD) inference."""
+    res_e = run_parametric_sweep(
+        ParametricSweepRequest(method="track_e", nx=10, ny=3, nz=3, nu_query=0.33, residual_tol=1e-3)
+    )
+    assert res_e["method"] == "track_e"
+    assert res_e["orthonormality_err"] < 1e-13
+    assert res_e["u_rel_l2"] < 1e-3
+    assert res_e["n_basis"] >= 2
+    assert res_e["portal_url"].endswith("h16_greedy_rb_guide.html")
+
+    res_d = run_parametric_sweep(
+        ParametricSweepRequest(
+            method="track_d",
+            nx=10,
+            ny=3,
+            nz=3,
+            sx_query=1.1,
+            nu_query=0.36,
+            residual_tol=1e-3,
+            perturb_stiffness=True,
+        )
+    )
+    assert res_d["method"] == "track_d"
+    assert res_d["corrected"] is True
+    assert res_d["pcg_iters"] > 0
+    assert res_d["rel_res_after"] < 1e-6
+    assert res_d["bc_leakage_after"] == 0.0
+    assert res_d["u_rel_l2_after"] < 1e-4
+    assert res_d["portal_url"].endswith("h15_track_d_sweep_guide.html")

@@ -25,7 +25,7 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 201 passed, 2 CUDA deselected / 31개 모듈)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 204 passed, 2 CUDA deselected / 32개 모듈)
 uv run pytest -m "not cuda"
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행
@@ -34,8 +34,8 @@ uv run python examples/quickstart_high_level_api.py
 # 5. 전 33종 예제 오프라인 HTML 해설 포털 재생성 (outputs/index.html, 총 34개 HTML)
 uv run python examples/benchmark_guides.py
 
-# 6. WHT-HTO Studio v4.0 3D CAE 웹 워크벤치 실행 (브라우저에서 http://127.0.0.1:8000 열기)
-#    (HyperMesh 기본 마우스 · Light/Dark · Outer×Inner ESL · 6축 CSV 업로드/상대 크기 그래프 · 프레임 슬라이더 재생)
+# 6. WHT-HTO Studio v4.0 All-in-One 3D CAE 웹 워크벤치 실행 (브라우저에서 http://127.0.0.1:8000 열기)
+#    (📊 검증 포털 /portal · direct_adjoint 선택기 · 라이브 Track D/E 파라메트릭 추론 · HyperMesh 마우스 · Light/Dark · Outer×Inner ESL · 6축 CSV · 프레임 슬라이더)
 uv run wht-hto-app --reload
 ```
 

@@ -79,6 +79,23 @@ export function getExportUrl(jobId, fmt) {
   return `/api/jobs/${encodeURIComponent(jobId)}/export/${encodeURIComponent(fmt)}`;
 }
 
+export async function fetchPortalSummary() {
+  const res = await fetch("/api/portal/summary");
+  if (!res.ok) throw new Error(`포털 요약 조회 실패 (${res.status})`);
+  return res.json();
+}
+
+export async function runParametricSweep(payload) {
+  const res = await fetch("/api/parametric/sweep", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `파라메트릭 추론 실패 (${res.status})`);
+  return data;
+}
+
 export function subscribeJobEvents(jobId, handlers) {
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   es.addEventListener("progress", (ev) => {
