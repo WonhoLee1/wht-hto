@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -92,6 +93,21 @@ def _hex8_unit_stiffness(xe: np.ndarray, d_unit: np.ndarray) -> np.ndarray:
                     B[5, 3 * a + 2] = dN_dx[0, a]
                 ke += (B.T @ d_unit @ B) * abs(det_j)
     return 0.5 * (ke + ke.T)
+
+
+@dataclass
+class RAdaptivityResult:
+    """Result container for iterative Jacobian-guarded ``r``-adaptivity node relocation."""
+
+    initial_compliance_Nmm: float
+    final_compliance_Nmm: float
+    compliance_history: list[float]
+    min_det_j_history: list[float]
+    step_sizes_accepted: list[float]
+    n_steps_accepted: int
+    final_coords: np.ndarray
+    final_u_glob: np.ndarray
+    elapsed_s: float
 
 
 class HiDeNNFEMSolver3D(BasePhysicsSolver):
@@ -272,3 +288,244 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
 
         grad_x = -jax.grad(_total_energy)(coords_j)
         return np.asarray(grad_x, dtype=np.float64)
+
+    def _compute_min_det_j(self, coords: np.ndarray) -> float:
+        """Return minimum signed Jacobian determinant across all elements (positive iff uninverted)."""
+        if self.mesh.cell_type == "tet4":
+            min_det = float("inf")
+            ones = np.ones((4, 1), dtype=np.float64)
+            for e in range(self.n_elems):
+                xe = coords[self.mesh.conn[e]]
+                det_v = float(np.linalg.det(np.hstack([ones, xe]))) / 6.0
+                min_det = min(min_det, det_v)
+            return min_det
+
+        gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
+        dn_gp = []
+        for xi in gp:
+            for et in gp:
+                for zt in gp:
+                    dn_gp.append(
+                        np.vstack(
+                            [
+                                0.125 * _HEX_XI_N * (1.0 + _HEX_ET_N * et) * (1.0 + _HEX_ZT_N * zt),
+                                0.125 * (1.0 + _HEX_XI_N * xi) * _HEX_ET_N * (1.0 + _HEX_ZT_N * zt),
+                                0.125 * (1.0 + _HEX_XI_N * xi) * (1.0 + _HEX_ET_N * et) * _HEX_ZT_N,
+                            ]
+                        )
+                    )
+        min_det = float("inf")
+        for e in range(self.n_elems):
+            xe = coords[self.mesh.conn[e]]
+            for dn_dxi in dn_gp:
+                det_j = float(np.linalg.det(dn_dxi @ xe))
+                min_det = min(min_det, det_j)
+        return min_det
+
+    def rebuild_stiffness_from_coords(self, new_coords: np.ndarray) -> float:
+        """Rebuild unit element stiffness matrices after verifying strictly positive Jacobians.
+
+        If any element becomes inverted/degenerate (``det(J) <= 0``), leaves solver state intact
+        and returns the non-positive minimum determinant.
+        """
+        c_arr = np.asarray(new_coords, dtype=np.float64)
+        if c_arr.shape != self.mesh.coords.shape:
+            raise ValueError(f"Expected coords shape {self.mesh.coords.shape}, got {c_arr.shape}.")
+        min_det_j = self._compute_min_det_j(c_arr)
+        if not np.isfinite(min_det_j) or min_det_j <= 0.0:
+            return float(min_det_j)
+        new_ke = np.empty_like(self.Ke_unit_list)
+        for e in range(self.n_elems):
+            xe = c_arr[self.mesh.conn[e]]
+            if self.mesh.cell_type == "tet4":
+                new_ke[e] = _tet4_unit_stiffness(xe, self.d_unit)
+            else:
+                new_ke[e] = _hex8_unit_stiffness(xe, self.d_unit)
+        self.mesh = UnstructuredMesh3D(
+            coords=c_arr.copy(),
+            conn=self.mesh.conn,
+            cell_type=self.mesh.cell_type,
+            E0=self.mesh.E0,
+            nu=self.mesh.nu,
+            rho_mat=self.mesh.rho_mat,
+        )
+        self.Ke_unit_list = new_ke
+        return float(min_det_j)
+
+    def _default_movable_mask(self, f_glob: np.ndarray) -> np.ndarray:
+        """Default interior-node mask excluding bbox faces, constrained nodes, and loaded nodes."""
+        c = self.mesh.coords
+        bmin = np.min(c, axis=0)
+        bmax = np.max(c, axis=0)
+        span = np.maximum(bmax - bmin, 1e-12)
+        tol = 1e-6 * span
+        on_bbox = np.any((c <= bmin[None, :] + tol[None, :]) | (c >= bmax[None, :] - tol[None, :]), axis=1)
+        movable = ~on_bbox
+        if self.fixed_dofs.size > 0:
+            movable[np.unique(self.fixed_dofs // 3)] = False
+        f_mat = np.asarray(f_glob, dtype=np.float64).reshape(self.n_nodes, 3)
+        loaded = np.linalg.norm(f_mat, axis=1) > 1e-15
+        movable[loaded] = False
+        return movable
+
+    def run_r_adaptivity_steps(
+        self,
+        rho_field: np.ndarray,
+        f_glob: np.ndarray,
+        *,
+        movable_node_mask: np.ndarray | None = None,
+        n_steps: int = 5,
+        step_scale: float = 0.15,
+        max_backtrack: int = 8,
+        min_det_j_ratio: float = 0.25,
+    ) -> RAdaptivityResult:
+        """Run iterative ``r``-adaptivity minimizing total potential energy ``Pi(X) = -0.5 C(X)``.
+
+        Moves movable nodes strictly along the **+dC/dX ascending compliance direction** with
+        backtracking line search enforcing positive Jacobians (``min det(J) >= ratio * init``)
+        and strict potential energy decrease (``C_try > C_cur``).
+        """
+        t0 = time.perf_counter()
+        f_vec = np.asarray(f_glob, dtype=np.float64).ravel()
+        rf = np.asarray(rho_field, dtype=np.float64).ravel()
+        if movable_node_mask is None:
+            movable = self._default_movable_mask(f_vec)
+        else:
+            movable = np.asarray(movable_node_mask, dtype=bool).ravel()
+            if movable.size != self.n_nodes:
+                raise ValueError(f"movable_node_mask must have length {self.n_nodes}, got {movable.size}.")
+
+        # Estimate characteristic element edge length from first element bounding box
+        xe0 = self.mesh.coords[self.mesh.conn[0]]
+        h_char = max(float(np.mean(np.max(xe0, axis=0) - np.min(xe0, axis=0))), 1e-9)
+        if h_char <= 1e-8:
+            span = np.max(self.mesh.coords, axis=0) - np.min(self.mesh.coords, axis=0)
+            h_char = float(np.linalg.norm(span)) / max(float(self.n_elems) ** (1.0 / 3.0), 1.0)
+
+        init_det_j = self._compute_min_det_j(self.mesh.coords)
+        det_j_floor = max(float(min_det_j_ratio) * init_det_j, 1e-18)
+
+        cur_sol = self.solve_static(rf, f_vec)
+        c_init = float(cur_sol["compliance_Nmm"])
+        c_cur = c_init
+        u_cur = np.asarray(cur_sol["u_glob"], dtype=np.float64)
+        det_cur = init_det_j
+        c_hist = [c_cur]
+        det_hist = [det_cur]
+        step_hist: list[float] = []
+        accepted = 0
+
+        if np.any(movable) and n_steps > 0:
+            for _ in range(int(n_steps)):
+                grad_x = self.compute_node_coordinate_sensitivity(rf, u_cur).copy()
+                grad_x[~movable, :] = 0.0
+                norms = np.linalg.norm(grad_x, axis=1)
+                g_max = float(np.max(norms))
+                if not np.isfinite(g_max) or g_max <= 1e-30:
+                    break
+                # Ascent direction for compliance C(X) == descent direction for potential energy Pi(X)
+                direction = grad_x / g_max
+                base_disp = float(step_scale) * h_char
+                old_coords = self.mesh.coords.copy()
+                old_ke = self.Ke_unit_list.copy()
+
+                step_ok = False
+                for bt in range(max(1, int(max_backtrack))):
+                    alpha = 0.5 ** bt
+                    try_coords = old_coords + (alpha * base_disp) * direction
+                    min_dj = self._compute_min_det_j(try_coords)
+                    if not np.isfinite(min_dj) or min_dj < det_j_floor:
+                        continue
+                    rebuilt_dj = self.rebuild_stiffness_from_coords(try_coords)
+                    if not np.isfinite(rebuilt_dj) or rebuilt_dj < det_j_floor:
+                        self.mesh = UnstructuredMesh3D(
+                            coords=old_coords,
+                            conn=self.mesh.conn,
+                            cell_type=self.mesh.cell_type,
+                            E0=self.mesh.E0,
+                            nu=self.mesh.nu,
+                            rho_mat=self.mesh.rho_mat,
+                        )
+                        self.Ke_unit_list = old_ke
+                        continue
+                    try_sol = self.solve_static(rf, f_vec)
+                    c_try = float(try_sol["compliance_Nmm"])
+                    if np.isfinite(c_try) and c_try > c_cur * (1.0 + 1e-12):
+                        c_cur = c_try
+                        u_cur = np.asarray(try_sol["u_glob"], dtype=np.float64)
+                        det_cur = rebuilt_dj
+                        c_hist.append(c_cur)
+                        det_hist.append(det_cur)
+                        step_hist.append(alpha * base_disp)
+                        accepted += 1
+                        step_ok = True
+                        break
+                    # Reject and restore exact prior geometry and stiffness
+                    self.mesh = UnstructuredMesh3D(
+                        coords=old_coords,
+                        conn=self.mesh.conn,
+                        cell_type=self.mesh.cell_type,
+                        E0=self.mesh.E0,
+                        nu=self.mesh.nu,
+                        rho_mat=self.mesh.rho_mat,
+                    )
+                    self.Ke_unit_list = old_ke
+                if not step_ok:
+                    break
+
+        return RAdaptivityResult(
+            initial_compliance_Nmm=c_init,
+            final_compliance_Nmm=c_cur,
+            compliance_history=c_hist,
+            min_det_j_history=det_hist,
+            step_sizes_accepted=step_hist,
+            n_steps_accepted=accepted,
+            final_coords=self.mesh.coords.copy(),
+            final_u_glob=u_cur,
+            elapsed_s=float(time.perf_counter() - t0),
+        )
+
+    def compute_element_von_mises(self, rho_field: np.ndarray, u_glob: np.ndarray) -> np.ndarray:
+        """Compute element-centroid 3D von Mises stress ``(n_elems,)`` in MPa (FP64)."""
+        _, e_el, _ = self._element_moduli(rho_field)
+        u_arr = np.asarray(u_glob, dtype=np.float64).ravel()
+        if u_arr.size != self.n_dof:
+            raise ValueError(f"u_glob must have length {self.n_dof}, got {u_arr.size}.")
+
+        vm = np.zeros(self.n_elems, dtype=np.float64)
+        ones4 = np.ones((4, 1), dtype=np.float64)
+        dn_hex_center = np.vstack(
+            [
+                0.125 * _HEX_XI_N,
+                0.125 * _HEX_ET_N,
+                0.125 * _HEX_ZT_N,
+            ]
+        )
+        for e in range(self.n_elems):
+            xe = self.mesh.coords[self.mesh.conn[e]]
+            ue_mat = u_arr[self.edofs[e]].reshape(self.k_nodes, 3)
+            if self.mesh.cell_type == "tet4":
+                inv_m = np.linalg.inv(np.hstack([ones4, xe]))
+                dn_dx = inv_m[1:, :]
+            else:
+                jac = dn_hex_center @ xe
+                dn_dx = np.linalg.solve(jac, dn_hex_center)
+            grad_u = ue_mat.T @ dn_dx.T
+            eps = np.array(
+                [
+                    grad_u[0, 0],
+                    grad_u[1, 1],
+                    grad_u[2, 2],
+                    grad_u[0, 1] + grad_u[1, 0],
+                    grad_u[1, 2] + grad_u[2, 1],
+                    grad_u[0, 2] + grad_u[2, 0],
+                ],
+                dtype=np.float64,
+            )
+            sig = e_el[e] * (self.d_unit @ eps)
+            sxx, syy, szz, sxy, syz, szx = sig
+            vm_sq = 0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3.0 * (
+                sxy**2 + syz**2 + szx**2
+            )
+            vm[e] = math.sqrt(max(float(vm_sq), 0.0))
+        return vm

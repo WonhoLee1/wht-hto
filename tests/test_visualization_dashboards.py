@@ -330,7 +330,7 @@ def test_robot_hub_link_geometry_and_solve() -> None:
 
 
 def test_benchmark_portal_html_assets() -> None:
-    """Verify generated outputs/index.html and all 17 guide pages exist without BOM or broken local assets."""
+    """Verify generated outputs/index.html and all 27 guide pages exist without BOM or broken local assets."""
     import re
 
     import pytest
@@ -343,6 +343,20 @@ def test_benchmark_portal_html_assets() -> None:
     expected_pages = [
         index_html,
         repo_root / "outputs" / "quickstart" / "quickstart_guide.html",
+        repo_root / "outputs" / "stage0" / "h01_patch_scaling_guide.html",
+        repo_root / "outputs" / "stage0" / "h02_sensitivity_guide.html",
+        repo_root / "outputs" / "stage0" / "h03_nonplanar_itd_guide.html",
+        repo_root / "outputs" / "stage0" / "h04_hole_radapt_guide.html",
+        repo_root / "outputs" / "stage0" / "h05_modal_1d_guide.html",
+        repo_root / "outputs" / "stage0" / "h06_spacetime_guide.html",
+        repo_root / "outputs" / "stage0" / "h07_param_material_guide.html",
+        repo_root / "outputs" / "stage0" / "h08_param_morph_guide.html",
+        repo_root / "outputs" / "stage0" / "h09_param_frf_guide.html",
+        repo_root / "outputs" / "stage0" / "h10_to_gate_guide.html",
+        repo_root / "outputs" / "stage0" / "h11_cooks_twisted_guide.html",
+        repo_root / "outputs" / "stage0" / "h12_lame_cylinder_guide.html",
+        repo_root / "outputs" / "stage0" / "h13_locking_guide.html",
+        repo_root / "outputs" / "stage0" / "h14_param_2d_5d_guide.html",
         repo_root / "outputs" / "stage1" / "s01_cantilever_guide.html",
         repo_root / "outputs" / "stage1" / "s02_mbb_guide.html",
         repo_root / "outputs" / "stage1" / "s03_lbracket_guide.html",

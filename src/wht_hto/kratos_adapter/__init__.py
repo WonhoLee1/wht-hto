@@ -5,6 +5,7 @@ from wht_hto.kratos_adapter.implicit_dynamic import (
     build_kratos_implicit_dynamic_params,
     run_kratos_implicit_dynamic_verification,
     run_kratos_static_verification,
+    run_kratos_unstructured_static_verification,
 )
 from wht_hto.kratos_adapter.mdpa_bridge import (
     assign_simp_element_properties,
@@ -36,5 +37,6 @@ __all__ = [
     "run_kratos_implicit_dynamic_verification",
     "run_kratos_modal_analysis",
     "run_kratos_static_verification",
+    "run_kratos_unstructured_static_verification",
     "write_kratos_materials_json",
 ]

@@ -13,6 +13,7 @@ import numpy as np
 
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
 from wht_hto.geometry.mpc_coupling import distribute_6dof_rbe_load
+from wht_hto.geometry.unstructured_mesh import UnstructuredMesh3D
 from wht_hto.kratos_adapter.mdpa_bridge import (
     assign_simp_element_properties,
     compute_simp_element_materials,
@@ -563,6 +564,156 @@ def run_kratos_implicit_dynamic_verification(
             dt_s=dt_s,
             n_steps=step,
             stride=stride_eff,
+            elapsed_s=float(time.perf_counter() - t0),
+        )
+
+    if work_dir is not None:
+        d = Path(work_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        return _execute(d)
+
+    with tempfile.TemporaryDirectory() as td:
+        return _execute(Path(td))
+
+
+def run_kratos_unstructured_static_verification(
+    mesh: UnstructuredMesh3D,
+    f_nodal_glob: np.ndarray,
+    *,
+    fixed_dofs: np.ndarray,
+    work_dir: str | Path | None = None,
+) -> KratosStaticResult:
+    """Run live Kratos 10.4.4 linear static verification on an unstructured Tet4/Hex8 mesh.
+
+    Writes 1-based `.mdpa` with `PointLoadCondition3D1N` on all nodes so arbitrary distributed
+    nodal tractions (e.g. Cook's Membrane shear, Twisted Beam tip loads, Lamé radial pressure)
+    can be verified identically against `HiDeNNFEMSolver3D`.
+
+    Args:
+        mesh: Source unstructured 3D volume mesh (`tet4` or `hex8`, `mm-N-s-MPa-tonne`).
+        f_nodal_glob: Global nodal force vector of length `3 * mesh.n_nodes` (N).
+        fixed_dofs: Component-wise constrained global DOF indices.
+        work_dir: Optional directory for intermediate Kratos files; uses `TemporaryDirectory` if `None`.
+
+    Returns:
+        `KratosStaticResult` where `elem_vm_3d` has 1D shape `(mesh.n_elems,)` (MPa).
+    """
+    import KratosMultiphysics as KM  # type: ignore
+    import KratosMultiphysics.StructuralMechanicsApplication as SMA  # type: ignore
+    from KratosMultiphysics.StructuralMechanicsApplication.structural_mechanics_analysis import (  # type: ignore
+        StructuralMechanicsAnalysis,
+    )
+
+    n_dof = 3 * mesh.n_nodes
+    f_vec = np.asarray(f_nodal_glob, dtype=np.float64).ravel()
+    if f_vec.size != n_dof:
+        raise ValueError(f"Expected force vector of length {n_dof}, got {f_vec.size}.")
+
+    KM.Logger.GetDefaultOutput().SetSeverity(KM.Logger.Severity.WARNING)
+    kratos_elem = "SmallDisplacementElement3D4N" if mesh.cell_type == "tet4" else "SmallDisplacementElement3D8N"
+
+    def _execute(tdp: Path) -> KratosStaticResult:
+        t0 = time.perf_counter()
+        mdpa_path = tdp / "unstructured_static.mdpa"
+        lines: list[str] = [
+            "Begin ModelPartData\nEnd ModelPartData\n\nBegin Properties 1\nEnd Properties\n",
+            "Begin Nodes",
+        ]
+        for nid, (x, y, z) in enumerate(mesh.coords, start=1):
+            lines.append(f"  {nid} {x:.12e} {y:.12e} {z:.12e}")
+        lines.append("End Nodes\n")
+        lines.append(f"Begin Elements {kratos_elem}")
+        for eid, conn in enumerate(mesh.conn, start=1):
+            nids = " ".join(str(int(c) + 1) for c in conn)
+            lines.append(f"  {eid} 1 {nids}")
+        lines.append("End Elements\n")
+        lines.append("Begin Conditions PointLoadCondition3D1N")
+        for nid in range(1, mesh.n_nodes + 1):
+            lines.append(f"  {nid} 1 {nid}")
+        lines.append("End Conditions\n")
+        mdpa_path.write_text("\n".join(lines), encoding="utf-8")
+
+        mat_path = tdp / "StructuralMaterials.json"
+        mat_payload = {
+            "properties": [
+                {
+                    "model_part_name": "Structure",
+                    "properties_id": 1,
+                    "Material": {
+                        "constitutive_law": {"name": "LinearElastic3DLaw"},
+                        "Variables": {
+                            "YOUNG_MODULUS": float(mesh.E0),
+                            "POISSON_RATIO": float(mesh.nu),
+                            "DENSITY": float(mesh.rho_mat),
+                        },
+                        "Tables": {},
+                    },
+                }
+            ]
+        }
+        mat_path.write_text(json.dumps(mat_payload, indent=2), encoding="utf-8")
+
+        params_dict = {
+            "problem_data": {
+                "problem_name": "unstructured_static",
+                "parallel_type": "OpenMP",
+                "echo_level": 0,
+                "start_time": 0.0,
+                "end_time": 1.0,
+            },
+            "solver_settings": {
+                "solver_type": "Static",
+                "analysis_type": "linear",
+                "model_part_name": "Structure",
+                "domain_size": 3,
+                "time_stepping": {"time_step": 1.0},
+                "model_import_settings": {"input_type": "mdpa", "input_filename": str(mdpa_path.with_suffix(""))},
+                "material_import_settings": {"materials_filename": str(mat_path)},
+                "linear_solver_settings": {"solver_type": "LinearSolversApplication.sparse_lu"},
+                "echo_level": 0,
+            },
+            "processes": {"constraints_process_list": []},
+        }
+        model = KM.Model()
+        sim = StructuralMechanicsAnalysis(model, KM.Parameters(json.dumps(params_dict)))
+        sim.Initialize()
+        mp = model.GetModelPart("Structure")
+        comp_vars = (KM.DISPLACEMENT_X, KM.DISPLACEMENT_Y, KM.DISPLACEMENT_Z)
+        for dof in np.unique(np.asarray(fixed_dofs, dtype=np.int64).ravel()):
+            nd = mp.GetNode(int(dof // 3) + 1)
+            var = comp_vars[int(dof % 3)]
+            nd.Fix(var)
+            nd.SetSolutionStepValue(var, 0.0)
+        sim.time = sim._GetSolver().AdvanceInTime(sim.time)
+        sim.InitializeSolutionStep()
+        _apply_nodal_point_loads(mp, f_vec, mesh.n_nodes, SMA)
+        sim._GetSolver().Predict()
+        sim._GetSolver().SolveSolutionStep()
+        sim.FinalizeSolutionStep()
+
+        u_glob = np.zeros(n_dof, dtype=np.float64)
+        disp_var = KM.DISPLACEMENT
+        for nid0 in range(mesh.n_nodes):
+            d = mp.GetNode(nid0 + 1).GetSolutionStepValue(disp_var)
+            u_glob[3 * nid0 + 0] = float(d[0])
+            u_glob[3 * nid0 + 1] = float(d[1])
+            u_glob[3 * nid0 + 2] = float(d[2])
+
+        vm_flat = np.zeros(mesh.n_elems, dtype=np.float64)
+        pinfo = mp.ProcessInfo
+        vm_var = SMA.VON_MISES_STRESS
+        for elem in mp.Elements:
+            gps = elem.CalculateOnIntegrationPoints(vm_var, pinfo)
+            vm_flat[elem.Id - 1] = float(np.mean(gps))
+
+        sim.Finalize()
+        u_norms = np.linalg.norm(u_glob.reshape(mesh.n_nodes, 3), axis=1)
+        return KratosStaticResult(
+            u_glob=u_glob,
+            max_disp_mm=float(np.max(u_norms)),
+            elem_vm_3d=vm_flat,
+            vm_max_mpa=float(np.max(vm_flat)) if vm_flat.size else 0.0,
+            vm_p99_mpa=float(np.percentile(vm_flat, 99.0)) if vm_flat.size else 0.0,
             elapsed_s=float(time.perf_counter() - t0),
         )
 

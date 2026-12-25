@@ -122,3 +122,80 @@ def build_1d_element_basis(
         "De": De,
         "Se": Se,
     }
+
+
+def eval_chidenn_1d_weights(
+    x_eval: float,
+    knots: np.ndarray,
+    *,
+    p_order: int = 2,
+    s_patch: int = 1,
+    a_dilation: float = 2.5,
+) -> np.ndarray:
+    """Evaluate local 1D C-HiDeNN interpolation weights on arbitrary strictly increasing knots.
+
+    Preserves Kronecker-delta interpolation at every knot, partition of unity, and local
+    ``p_order`` polynomial completeness via boundary 3-node MLS patches while avoiding
+    global Runge oscillation and singular moment matrices during OOD extrapolation.
+
+    Args:
+        x_eval: Target scalar coordinate or parameter value.
+        knots: Strictly increasing 1D array of knot coordinates.
+        p_order: Local MLS polynomial reproduction order (default ``2``).
+        s_patch: Local patch hop half-width around each element node (default ``1``).
+        a_dilation: Kernel dilation multiplier (> 1.0) over local patch spacing.
+
+    Returns:
+        1D FP64 weight vector ``phi`` of length ``len(knots)``.
+    """
+    k_arr = np.asarray(knots, dtype=np.float64).ravel()
+    n = int(k_arr.size)
+    if n < 1:
+        raise ValueError("knots must contain at least one coordinate.")
+    if n > 1 and np.any(np.diff(k_arr) <= 0.0):
+        raise ValueError("knots must be strictly increasing.")
+    if a_dilation <= 1.0:
+        raise ValueError(f"a_dilation must be > 1.0, got {a_dilation}.")
+    if s_patch < 1:
+        raise ValueError(f"s_patch must be >= 1, got {s_patch}.")
+
+    x_val = float(x_eval)
+    if n == 1:
+        return np.ones(1, dtype=np.float64)
+    # Exact Kronecker-delta fast path at training knots (eliminates 1e-12 MLS ridge drift)
+    span = max(float(k_arr[-1] - k_arr[0]), 1.0)
+    near_knot = np.flatnonzero(np.abs(k_arr - x_val) <= 1e-14 * span)
+    if near_knot.size > 0:
+        phi_exact = np.zeros(n, dtype=np.float64)
+        phi_exact[int(near_knot[0])] = 1.0
+        return phi_exact
+    if n == 2:
+        h = float(k_arr[1] - k_arr[0])
+        return np.array([(k_arr[1] - x_val) / h, (x_val - k_arr[0]) / h], dtype=np.float64)
+
+    # Locate owning interval; clamp to boundary interval for stable local OOD extrapolation
+    e = int(np.clip(int(np.searchsorted(k_arr, x_val, side="right")) - 1, 0, n - 2))
+    x0 = float(k_arr[e])
+    x1 = float(k_arr[e + 1])
+    h_e = x1 - x0
+    n0 = (x1 - x_val) / h_e
+    n1 = (x_val - x0) / h_e
+
+    phi = np.zeros(n, dtype=np.float64)
+    patch_width = 2 * int(s_patch) + 1
+    for k_node, nk in ((e, n0), (e + 1, n1)):
+        if k_node == 0:
+            patch = np.arange(0, min(n, patch_width), dtype=np.int32)
+        elif k_node == n - 1:
+            patch = np.arange(max(0, n - patch_width), n, dtype=np.int32)
+        else:
+            lo = max(0, k_node - int(s_patch))
+            hi = min(n - 1, k_node + int(s_patch))
+            patch = np.arange(lo, hi + 1, dtype=np.int32)
+        pts = k_arr[patch]
+        h_patch = max(float(pts[-1] - pts[0]) / max(int(pts.size) - 1, 1), 1e-12)
+        max_dist = float(np.max(np.abs(x_val - pts)))
+        a_rad = max(float(a_dilation) * h_patch, max_dist * 1.05 + 1e-12)
+        w = _mls_1d_weights(x_val, pts, a_rad, int(p_order))
+        phi[patch] += nk * w
+    return phi

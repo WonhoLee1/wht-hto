@@ -57,7 +57,12 @@ from wht_hto.geometry import (
     voxelize_surface_triangles,
     voxelize_unstructured_mesh,
 )
-from wht_hto.kratos_adapter import KratosModalResult, KratosStaticResult, KratosTransientResult
+from wht_hto.kratos_adapter import (
+    KratosModalResult,
+    KratosStaticResult,
+    KratosTransientResult,
+    run_kratos_unstructured_static_verification,
+)
 from wht_hto.kratos_adapter.kratos_opt_runner import (
     KratosOnlyOptimizationResult,
     compute_topology_iou,
@@ -100,6 +105,7 @@ from wht_hto.optimization.responses import (
     evaluate_pnorm_stress_constraint,
 )
 from wht_hto.optimization.warm_start_bank import WarmStartBank, extract_motion_feature_vector
+from wht_hto.solvers.chidenn_1d_basis import eval_chidenn_1d_weights
 from wht_hto.solvers.chidenn_td_solver import (
     CHiDeNNTDSolver3D,
     PGDSolution3D,
@@ -110,7 +116,15 @@ from wht_hto.solvers.chidenn_td_solver import (
     solve_pgd_separated_3d,
     solve_pure_pgd_als,
 )
-from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D
+from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D, RAdaptivityResult
+from wht_hto.solvers.itd_sdf_blending import (
+    ITDBlendingField,
+    ITDParametricSurrogate,
+    build_itd_blending_from_fixed_dofs,
+    compute_subcell_volume_fractions,
+    solve_itd_blended_pcg,
+    solve_parametric_itd_4d,
+)
 from wht_hto.solvers.node_morphing_td import (
     MorphedGrid1D,
     build_morphed_operator_from_field,
@@ -119,10 +133,23 @@ from wht_hto.solvers.node_morphing_td import (
     solve_morphed_pgd_displacement,
 )
 from wht_hto.solvers.nonneg_cp_hals import adaptive_nonneg_cp_hals_3d
+from wht_hto.solvers.parametric_chidenn_td import (
+    AffineLoadTerm4D,
+    AffineTerm4D,
+    AffineTerm5D,
+    ParametricFRFSolution4D,
+    ParametricSolution4D,
+    ParametricSolution5D,
+    solve_parametric_chidenn_td_4d,
+    solve_parametric_chidenn_td_5d,
+    solve_parametric_frf_4d,
+)
 from wht_hto.solvers.rom_inn_surrogate import (
     INNTDParametricSurrogate,
     LinearSuperpositionEvaluator,
     PODReducedOrderModel,
+    compute_break_even_calls,
+    compute_relative_residual,
 )
 from wht_hto.verification.full_transient_audit import (
     FullTransientAuditResult,
@@ -156,6 +183,9 @@ __all__ = [
     "DEFAULT_CMAP_NAME",
     "HAS_IPOPT",
     "MODEL_CATALOG",
+    "AffineLoadTerm4D",
+    "AffineTerm4D",
+    "AffineTerm5D",
     "BenchmarkDashboardBuilder",
     "BenchmarkHtmlReportBuilder",
     "BenchmarkReportSpec",
@@ -175,6 +205,8 @@ __all__ = [
     "HiDeNNFEMSolver3D",
     "INNTDParametricSurrogate",
     "IPOPTOptimizer",
+    "ITDBlendingField",
+    "ITDParametricSurrogate",
     "InertiaReliefResult",
     "KratosModalResult",
     "KratosOnlyOptimizationResult",
@@ -195,8 +227,12 @@ __all__ = [
     "OuterESLCycleRecord",
     "PGDSolution3D",
     "PODReducedOrderModel",
+    "ParametricFRFSolution4D",
+    "ParametricSolution4D",
+    "ParametricSolution5D",
     "PerformanceComparison",
     "QaItem",
+    "RAdaptivityResult",
     "RegularizationConfig",
     "RobotHubLinkGeometry",
     "SeparatedMassOperator3D",
@@ -216,24 +252,29 @@ __all__ = [
     "apply_radial_draw_3d",
     "apply_split_draw_3d",
     "build_craig_bampton_cms",
+    "build_itd_blending_from_fixed_dofs",
     "build_morphed_operator_from_field",
     "build_morphed_separated_operator",
     "build_problem_from_preset",
     "build_rigid_body_modes_3d",
     "build_robot_hub_link_geometry",
     "build_separated_mass_operator",
+    "compute_break_even_calls",
     "compute_dalembert_sensitivity_u_dot_df",
     "compute_element_von_mises_3d",
     "compute_grayness_mnd",
     "compute_inertia_relief_loads",
     "compute_maxdim_penalty_with_grad",
     "compute_modal_frf",
+    "compute_relative_residual",
+    "compute_subcell_volume_fractions",
     "compute_topology_iou",
     "configure_matplotlib_korean",
     "decompose_dense_spacetime_load",
     "decompose_load_vector_3d",
     "decompose_spacetime_load",
     "elastic_bilinear_3x3",
+    "eval_chidenn_1d_weights",
     "evaluate_direct_transient_objective_and_grad",
     "evaluate_eigenfreq_constraint",
     "evaluate_modal_transient_objective_and_grad",
@@ -256,13 +297,19 @@ __all__ = [
     "run_full_transient_audit",
     "run_kratos_only_case",
     "run_kratos_polish_step",
+    "run_kratos_unstructured_static_verification",
     "run_static_vs_dynamic_kratos_proof",
     "solve_1d_beam_modal_upper_bound",
     "solve_3d_separated_td_eigenmodes",
     "solve_full_fem_eigenmodes",
     "solve_hybrid_pgd_pcg",
     "solve_inertia_relief_static",
+    "solve_itd_blended_pcg",
     "solve_morphed_pgd_displacement",
+    "solve_parametric_chidenn_td_4d",
+    "solve_parametric_chidenn_td_5d",
+    "solve_parametric_frf_4d",
+    "solve_parametric_itd_4d",
     "solve_pgd_separated_3d",
     "solve_pure_pgd_als",
     "solve_spacetime_pgd_3d",

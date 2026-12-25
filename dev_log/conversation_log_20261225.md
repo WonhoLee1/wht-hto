@@ -1,0 +1,162 @@
+# WHT-HTO 누적 지식 및 작업 로그 (`2026-12-25`)
+
+> 이전 이력: [`conversation_log_20261220.md`](conversation_log_20261220.md) (Turn 1~39)
+
+## Turn 40 (2026-12-25) — `normalize_loadcases` · `mma_obj_scale` 실측 검증 및 UI/문서 정정
+
+### 핵심 질문 및 누적 지식
+
+1. **`normalize_loadcases`는 정해석에서도 필요한가?**
+   - **단일 정하중(`len == 1`)**: 불필요 (내부적으로 이미 $C / C_0$ 정규화 수행).
+   - **정하중 멀티 로드케이스(`len >= 2`)**: **매우 필요함.** 컴플라이언스가 $F^2$에 비례하므로, 굽힘/비틀림 혼합·하중 크기 10배 이상 차이·`Force + SPCD` 혼합 시 큰 하중만 목적함수/민감도를 지배하는 문제를 방지.
+   - 주의: 활성화 시 가중치 `weight`의 의미가 "절대 에너지 기여도" → "초기 대비 상대 컴플라이언스 기여도"로 변경됨.
+
+2. **`mma_obj_scale` "10~100 권장" 근거 및 기본값 `1.0` 유지 결정**
+   - 출처: Svanberg (2002) / DTU `mmasub.m` 등 고전 MATLAB MMA 구현에서 대규모 변수($n \sim 10^4+$)의 민감도 과소를 막기 위해 `f0val ∈ [1, 100]`을 쓰던 일반 관행.
+   - **WHT-HTO 실측 결과** (`NLopt LD_MMA` / `LD_CCSAQ`, 25 evals, $C/C_0$ 정규화 적용 상태):
+
+     | 메시 / 옵티마이저 | `scale=1.0` ($C_f$ / $M_{nd}$) | `scale=10.0` | `scale=100.0` |
+     |---|---|---|---|
+     | `8×3×3` / `nlopt_mma` | **376.09** / 68.8% | 390.35 / 70.0% | 417.73 / 72.2% |
+     | `8×3×3` / `nlopt_ccsaq` | **433.02** / 72.0% | 485.77 / 76.1% | 521.64 / 79.5% |
+     | `20×5×8` / `nlopt_mma` | **46.02** / 53.0% | 49.81 / 56.1% | 54.62 / 59.4% |
+     | `20×5×8` / `nlopt_ccsaq` | 56.04 / 57.3% | **37.17** / 37.5% | 60.82 / 57.6% |
+
+   - 결론: `NLopt`은 적응형 페널티·상대 허용오차를 쓰고 이미 $C/C_0 \sim O(1)$로 정규화되어 있으므로 `10~100`이 일관된 이득이 없음. **기본값 `1.0` 유지 확정.**
+
+### 반영 파일
+- `app/static/index.html`: `"10~100 권장 (대규모 메시)"` → `"기본 1.0 (C/C₀로 이미 정규화됨)"`, `normalize_loadcases` 정·동하중 멀티 적용 안내 추가.
+- `src/wht_hto/api.py`: `mma_obj_scale` 독스트링 실측 근거로 정정.
+- `docs/MASTER_PLAN_PRD_TDD.md`: **`v3.6.1`** 헤더 및 §8.2 변경 이력 행 추가.
+
+
+## Turn 41 (2026-12-25) — Stage 0 HiDeNN/C-HiDeNN-TD/INN-TD FE 추론 검증 10대 벤치마크(`H01~H10`) 계획 수립
+
+### 수행 내용
+- `HiDeNN Inference Plan Architect (Neon)` 서브에이전트로 실제 솔버 8종 코드 인스펙션 기반 Gap Analysis 및 정밀 계획 수립.
+- 상세 계획서 작성: `dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md`
+  - **핵심 Gap**: `chidenn_1d_basis.py`의 `eval_chidenn_1d_weights` 부재, `rom_inn_surrogate.py`의 Data-Driven 전용/전역 Lagrange(Runge·OOD)·잔차 게이트 부재, 4D A Priori Parametric C-HiDeNN-TD 부재, `hidenn_fem_solver.py` `r`-adaptivity 루프 부재 등.
+  - **10대 벤치마크(`H01~H10`)**: Data-Free 6종(`H01` 패치/Timoshenko 56k DoF, `H02` 고대비·$\nabla_\rho C$ 민감도, `H03` 비평면 BC/L-Bracket 응력, `H04` 비정형 홀/$r$-adapt, `H05` 3D 고유치·MAC, `H06` 과도/착지 4D Space-Time PGD) + 1D 매개변수 사전학습→온라인 추론 4종(`H07` 물성 $\nu$/$\alpha$, `H08` 형상/모핑 $s_x$/$\xi_m$, `H09` 하중위치/각도·FRF $\omega/\omega_1$, `H10` TO 루프 누적·Warm-Start vs Zero-Shot).
+  - **공정 비교**: Track A(Data-Driven 1D C-HiDeNN `INN-TD`) vs Track B(Data-Free 4D A Priori Parametric C-HiDeNN-TD), ID/OOD 누수 방지, 물리 잔차 PCG 보정, $N_{\text{be}}$ 손익분기.
+  - **정량 Exit Gate**: Go / Conditional-Go / No-Go 합격선 및 `Phase H0~H3` 로드맵.
+- `docs/MASTER_PLAN_PRD_TDD.md` 반영: **`v3.8.0`** (`FR-16`, §4.5 `Stage 0`, §5 구조, §6 `Phase H0~H3`, §8.1 `F-18 Planned`, §8.2 누적 행).
+
+
+## Turn 42 (2026-12-25) — 확장 `Track C~G` 4대 기준 평가 및 향후 고려 대상(`Deferred`) 기록
+
+### 결정 사항
+- 1차 `Stage 0` 구현·검증은 **원 논문 순수 축**(`Track A`: 국부 1D C-HiDeNN `INN-TD`, `Track B`: 4D A Priori `Parametric C-HiDeNN-TD`)으로 진행.
+- 외부·독자 결합 5종(`Track C` Predict-and-Correct `+hidenn_pcg`, `Track D` Residual-Driven Greedy RB, `Track E` Hermite/Sobolev, `Track F` Multi-Fidelity, `Track G` Craig-Bampton CMS)은 **가치·타당성·논리성·가능성** 4대 기준으로 평가하여 향후 고려 대상으로 기록하고 추후 구현.
+- 원 논문 자체 핵심이나 미포함된 **1D 파라미터 매듭 $r$-adaptivity** 및 **Tucker 코어 텐서**도 참고로 명시.
+
+### 반영 파일
+- `dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md` (§3.3 신설)
+- `docs/MASTER_PLAN_PRD_TDD.md` (**`v3.8.1`** 헤더, §4.5 `Stage 0` 확장 Track 표, §8.1 `F-18`, §8.2 누적 행)
+
+
+## Turn 43 (2026-12-25) — Stage 0 최종 직교 체계 확정 (`Track FEM` / `Track A` / `Track A+ITD` / `Track B` / `Track B+ITD` / `Track C` / `Track C+ITD` & `Track D~H`)
+
+### 확정 네이밍
+- **`Track FEM`**: 전통 Full 3D FEM 정답 기준선 (`fem_3d` / `kratos_only`)
+- **`Track A`** / **`Track A+ITD`** (Direct HiDeNN, 사전학습 0회): `Track A` = `hidenn_fem`(비정형 Body-fitted) · `hidenn_td`·`hidenn_pcg` / `Track A+ITD` = 단일 형상 `ITD` (`hidenn_td`·`hidenn_pcg` 대상; `hidenn_fem`은 이미 Body-fitted라 불필요)
+- **`Track B`** / **`Track B+ITD`** (Data-Driven 1D 사전학습 `INN-TD`): Snapshot + POD + 국부 1D C-HiDeNN (형상 변경 시 동일 배경 격자 POD + OOD 경계 강제)
+- **`Track C`** / **`Track C+ITD`** (Data-Free 1D 사전학습 `4D A Priori Parametric C-HiDeNN-TD`): 스냅샷 0회, $(x,y,z,\theta)$ 1D 교대 ALS + 곡면/홀 경계 강제
+- **`Track D~H` (`Deferred`)**: `D` Predict-and-Correct · `E` Greedy RB · `F` Hermite/Sobolev · `G` Multi-Fidelity · `H` Craig-Bampton CMS
+
+### 반영 파일
+- `dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md` (§3.0 매트릭스 신설, §3.1/§3.3 재정렬)
+- `docs/MASTER_PLAN_PRD_TDD.md` (**`v3.8.2`** 헤더, §4.5, §8.1 `F-18`, §8.2 누적 행)
+
+
+## Turn 44 (2026-12-25) — Stage 0 트랙 이름·기능 통합 기준표 확정 및 전 문서 명칭 일괄 정합화 (`v3.8.3`)
+
+### 1. 1차 검증 축 통합 기준표 (7개 트랙: `Track FEM` · `Track A/A+ITD` · `Track B/B+ITD` · `Track C/C+ITD`)
+
+| 트랙명 | 분류 (사전학습) | 핵심 기능 및 포함 솔버 | `+ITD` 역할 / 제약 | 적용 벤치마크 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`Track FEM`** | 정답 기준선 *(Reference)* | 전통 Full 3D FEM (`fem_3d` / `kratos_only`, `Kratos 10.4.4` Eigenvalue·Bossak) | `N/A` (정답지) | `H01~H10` 전수 |
+| **`Track A`** | Direct HiDeNN *(사전학습 0회, 기본)* | 비정형 Body-fitted `hidenn_fem` (`Tet4`/`Hex8` + JAX FP64 `dC/dX` $r$-adapt) · 직교 Matrix-Free `hidenn_td` / `hidenn_pcg` · 동적 `modal_1d_td` / `spacetime_pgd` | 기본 미사용 (`hidenn_fem`은 Body-fitted) | `H01~H06`, `H10` (`H07~H09` 대조선) |
+| **`Track A+ITD`** | Direct HiDeNN + ITD *(사전학습 0회)* | `Track A` 직교 격자(`hidenn_td` / `hidenn_pcg`) + *Zhang et al. (2026)* SDF 블렌딩 ($\mathbf{u}=\mathbf{g}+\phi_{\text{SDF}}\mathbf{u}_{\text{TD}}$, $\phi|_{\Gamma_D}=0$) | 페널티·리메싱 없이 비평면·곡면·홀 BC 강제 (`hidenn_fem` 불필요) | `H03`, `H04` |
+| **`Track B`** | Data-Driven 1D 사전학습 *(`INN-TD`, 기본)* | $\Theta_{\text{train}}$ 스냅샷 → SVD/POD → **국부 1D C-HiDeNN ($p=2, s=1$)** 보간 (전역 Lagrange 대조), `< 1 ms` 온라인 추론 | 기본 미사용 (비아핀 $\theta_x, \xi_m, \rho_0$ 강점) | `H07~H10` |
+| **`Track B+ITD`** | Data-Driven 1D + ITD | 형상·홀 변화 문제에서 `Track B` + SDF 블렌딩 | 동일 고정 배경 격자 위 POD 스냅샷 수집·보간 + OOD 경계 강제 | `H04`(선택), `H08` |
+| **`Track C`** | Data-Free 1D 사전학습 *(`4D A Priori`, 기본)* | 스냅샷 0회, 아핀 분해 4D $(x,y,z,\theta)$ 약형식 1D 교대 ALS ($X\to Y\to Z\to \Theta$) 사전 풀이 (`3D K` `0 B`) | 기본 미사용 (**아핀 $\nu, E_2/E_1, s_x, \omega/\omega_1$ 전용**; 비아핀 `N/A`) | `H07~H09` |
+| **`Track C+ITD`** | Data-Free 1D + ITD | 스냅샷 0회 `Track C` + SDF 블렌딩 | 리메싱·스냅샷 없이 곡면·홀·아핀 형상 4D 사전학습·추론 | `H04`, `H08`($s_x$) |
+
+### 2. 향후 고려 대상 확장 트랙 (5개, `Deferred` — 1차 원 논문 축 실측 후 착수)
+
+| 트랙명 | 기능 요약 | 출처 / 성격 | 우선순위 |
+| :--- | :--- | :--- | :--- |
+| **`Track D`** | Predict-and-Correct (`Track B/C` 추론치 → `hidenn_pcg` 1~k회 잔차 보정) | WHT-HTO 독자 결합 | **1순위** (`H02/H03/H10` 한계 시) |
+| **`Track E`** | Residual-Driven Weak-Greedy RB (물리 잔차 기반 1D 매듭 적응 추가) | 타 분야 결합(RBM) | **2순위** (`H07/H09` $N_{\text{be}}$ 미달 시) |
+| **`Track F`** | Hermite / Sobolev 1D 보간 (`u + ∂u/∂θ` 동시 학습) | 타 분야 결합 | 3순위 (`H07/H08` 수렴 저조 시) |
+| **`Track G`** | Multi-Fidelity 전이 (Coarse/$p=1$ → Fine/$p=2$) | 타 분야 결합 | 대격자 $T_{\text{offline}}$ 병목 시 |
+| **`Track H`** | Craig-Bampton CMS 파라메트릭 (`dynamics/modal_cms.py`) | 고전 CAE 대조군 | `H05/H06/H09b` 기준선 필요 시 |
+
+> *(원 논문 정합 참고: 고정 매듭 수의 **1D 파라미터 매듭 $r$-adaptivity** 및 **Tucker 코어 텐서**는 원 논문 자체 핵심 확장으로 순수 축 후속 비교 대상으로 유지.)*
+
+### 3. 구 명칭 잔재 일괄 정합화 반영 파일 (`v3.8.3`)
+- `dev_log/plan_hidenn_fem_inference_10benchmarks_20261225.md`: §2 `H01~H10` 트랙명, §3.0 7트랙 통합 기준표, §4 의사결정 트리, §5 `itd_sdf_blending.py` 및 `Phase H0~H2` 정합화.
+- `docs/MASTER_PLAN_PRD_TDD.md`: **`v3.8.3`** 헤더, `FR-16`, §4.5 `H01~H10` 표 & 7트랙 통합 기준표, §5 `itd_sdf_blending.py`, §6 `Phase H0~H2`, §7 *Zhang et al. (2026)* ITD 문헌 행, §8.1 `F-18`, §8.2 누적 행 추가.
+- `dev_log/conversation_log_20261225.md`: Turn 44 통합 기록.
+
+
+## Turn 45 (2026-12-25) — Stage 0 (`H01~H10`, `F-18`) 구현·실측 완료 및 `28 HTML` 포털 확장 (`v3.9.0`)
+
+### 1. 종합 스코어카드 (`outputs/stage0/stage0_scorecard.{md,json,png}`, Zero-Mocking 실측)
+- 집계: **`Go = 4건` (`H01, H02, H03, H10`)**, **`Conditional-Go = 3건` (`H04, H08, H09`)**, **`No-Go = 3건` (`H05, H06, H07`)** (overall: `No-Go`, 정직 판정)
+
+| ID | 벤치마크 | 비교 트랙 | Gate | 핵심 실측 수치 |
+| :--- | :--- | :--- | :--- | :--- |
+| `H01` | 3D 패치 & Timoshenko 스케일링 | Track FEM vs A | **Go** | 패치 `FEM 1.20e-16 / PCG p=1 3.05e-13 / p=2 3.39e-11`, `64×16×16` `47.94 MB vs 0 B`, Kratos `9.56e-12 / 3.24e-11` |
+| `H02` | 고대비장 & SIMP 민감도 | Track FEM vs A | **Go** | `simp_oc15 pcg_c0`: `cos(∇ρC)=1.000000`, `rel_L2=0.000%`, `Spearman=0.99880`, Kratos `4.04e-13` |
+| `H03` | 비평면 BC & L-Bracket SPCD | Track FEM vs A / A+ITD | **Go** | `Track A+ITD`: Half-MBB `u_L2=2.86e-10`, L-Bracket SPCD 반력 오차 `4.77e-11`, 누설 **`0.0e+00 mm`** |
+| `H04` | 원형 홀 `r`-Adaptivity & ITD | Track A / A+ITD | **Conditional-Go** | Body-fitted Hex8 FD `8.84e-06`, 5스텝(`34.530→34.610`, `min detJ=1.99`); `A+ITD` 서브-셀 `10.11%` / 이진 `9.28%`, 누설 `0.0` |
+| `H05` | 3D 고유치·모달 추론 | Track FEM vs A | **No-Go** | 균일 `24×6×6` `modal_1d_td (M=20)` `f1 err 0.157%`, 중복 모드 원시 MAC `0.4467`(대조 `modal_cms 0.002%/1.0000`); 허브 `f1 err 3.170%`, MAC `0.9999` |
+| `H06` | 3D 과도 동역학 ST-PGD | Track FEM vs A | **No-Go** | `half_sine_15ms 4×8` 에너지 `7.277%`(피크 `0.301%`), `jump_landing_70kg 4×8` **`0.099%` (`Go`)**, 2,001스텝 압축 `13.3×` (`1.12 vs 14.88 MB`) |
+| `H07` | 1D 재료/물성 사전학습 | Track B vs C | **No-Go** | `ν`: `Track B` ID `0.433% / OOD 2.03% / 46.5× / N_be=8 (Go)`, `Track C` 갤러킨 재투영 후 **`ID 0.466% / OOD 2.36% / 49.2× / N_be=60`**; 이종재료 `Track C ID 8.291%` |
+| `H08` | 1D 형상/모핑 사전학습 | Track B/B+ITD vs C/C+ITD | **Conditional-Go** | `s_x`: `Track B` ID `0.136% / OOD 1.98% / N_be=8`, `Track C` ID `0.664% / OOD 1.38% / N_be=27`; `ξ_m B` `0.061% / 0.65%`; 홀 `B+ITD` `2.05%`·`B+ITD/C+ITD` 누설 `0.0` |
+| `H09` | 1D 하중 위치 & 공진 FRF | Track B vs C | **Conditional-Go** | `θ_x B(C-HiDeNN)` ID `0.314% / OOD 8.927%`(vs Lagrange OOD `37.582%`); 공진 FRF `Track C 4D` **`0.84% / OOD 0.63%` (`Go`)** vs `B C-HiDeNN 14.96%` vs `Lagrange 342.75%` |
+| `H10` | TO 루프 & Warm-Start 게이트 | Track FEM vs A / B | **Go** | `Track A pcg` `100.0% / 0.000% / 0.91s`, `td` `94.1% / 0.78% / 31.60s`, `Track B Warm+PCG(10)` `94.1% / 0.75% / 0.66s`, Kratos IoU `100.0%`; 대조 `Zero-Shot` `21.44%`(인증 금지) |
+
+### 2. 핵심 수정 사항 및 검증 결과
+- `parametric_chidenn_td.py`: 4D A Priori greedy `m=0` 편향 제거용 Data-Free `3M×3M` 축소 아핀 갤러킨 재투영(`theta_knots` 위 스냅샷 0회, `3D K 0 B`) 적용 → `H07 Track C ν` ID **`22.78% → 0.466%`**, `H08 Track C s_x` OOD **`2.37% → 1.38%`**.
+- `h10_to_loop_surrogate_gate.py`: `OptimizationResult.elapsed_s` 속성 부재 수정 → `time.perf_counter()` 실측 벽시계 시간으로 대체.
+- Ruff 경고 8건(`h02`, `h04`, `h05`, `h06`, `run_stage0_suite`, `test_stage0_fe_benchmarks`) 정리.
+- 산출물: `outputs/stage0/` **`11 PNG · 11 MD · 11 JSON · 10 HTML`**, `examples/benchmark_guides.py` 포털 총 **`28 HTML`** (`outputs/index.html` 포함).
+- 검증:
+  - `uv run ruff check src tests examples app` → **`All checks passed!`**
+  - `uv run pytest -m "not cuda"` → **`190 passed, 2 deselected in 241.44s (0:04:01)`** (28개 테스트 모듈)
+  - `uv run pytest tests/test_stage0_fe_benchmarks.py -v` → **`3 passed in 4.48s`**
+  - UTF-8 무BOM 점검 → **`CHECKED: 143 BOM_FILES: 0`**
+
+
+## Turn 46 (2026-12-25) — Stage 0 시험 의도 카탈로그 + `H11~H14` 고전 FEM·2D 5D A Priori 확장 완료 (`v3.9.1`)
+
+### 1. 사용자 요청 및 대응
+- `H01~H10` 전 문서(MD/HTML)에 시험 의도 상세 반영 → `examples/stage0_hidenn_inference/stage0_intent_catalog.py` 단일 진실 공급원 구축.
+- "Timoshenko만으로는 부족하지 않을까? / 추천 순 진행" → NAFEMS/MacNeal-Harder 고전 FEM 보강(`H11~H13`) + 2D 다변수 사전학습(`H14`) 구현·실측 완료.
+
+### 2. 신규 코어 및 `H11~H14` 실측 결과 (Zero-Mocking)
+- `kratos_adapter/implicit_dynamic.py`: `run_kratos_unstructured_static_verification()` 신설 (비정형 Tet4/Hex8 `.mdpa` Kratos `10.4.4` 정적 교차검증).
+- `solvers/parametric_chidenn_td.py`: `AffineTerm5D`, `ParametricSolution5D`, `solve_parametric_chidenn_td_5d()` 신설 (정확한 6항 `(s_x, ν)` 아핀 분해 `< 1e-12`).
+- 종합 14종 스코어카드: **`Go = 4` (`H01,H02,H03,H10`) · `Conditional-Go = 4` (`H04,H08,H09,H12`) · `No-Go = 6` (`H05,H06,H07,H11,H13,H14`)**
+  - **`H11` (`No-Go`, 2.15s)**: Cook BF `24×1×24` `uz=23.578`(`0.984×`, Kratos `1.46e-12`), `+ITD` `24×1×30` **`0.41%` (누설 `0.0`, `Go`)**; Twisted Beam BF `48×4×2` In(`Pz`) `0.00426 (0.786×)` / Out(`Py`) `0.00146 (0.830×)`, Kratos `9.21e-12` (`24×4×2`), `+ITD 24×8×8` **`47.94%` (`No-Go`)** — Twisted 축 라벨(`P_y`/`P_z`) 오류 사전 포착·교정 완료.
+  - **`H12` (`Conditional-Go`, 1.58s)**: Lamé 3D 원통 BF `16×24×2` **`u_r 0.051%` / `σ_r 0.23%` / `σ_θ 0.06%` / `σ_vM 0.11%`**, 기울기 **`O(h^1.99)`**, Kratos `6.47e-14~1.44e-13`; `+ITD 24×24×2` **`4.86%`** (누설 `0.0`).
+  - **`H13` (`No-Go`, 10.77s)**: 박판 `L/t=20` `32×4×4` P1 `83.2%`(기울기 `1.05`) vs C-HiDeNN `p=2` **`98.1%`**(`1.33`); 근비압축성 `ν=0.495` P1 `62.1%`(Kratos `2.12e-11`) vs `p=2` **`88.6%`**, `Track C 4D` vs P1 FEM `0.13%→4.82%`.
+  - **`H14` (`No-Go`, 3.70s)**: 2D `(s_x×ν)` — `Track B (25 스냅샷)` ID `0.538% / OOD 3.10% / 52.2× / N_be=27 (Cond-Go)` vs **`Track C 5D Galerkin (0 스냅샷)`** ID **`0.008%` / OOD `0.03%`** / `29.5×` / `N_be=130` (`Kratos 3.37e-13`).
+
+### 3. 검증 결과
+- `uv run ruff check src tests examples app` → **`All checks passed!`**
+- `uv run pytest -m "not cuda"` → **`191 passed, 1 failed(기존 알려진 flaky FD `test_direct_transient_adjoint_fd_with_inertia_com_shift` 1.289e-05 vs 1e-05), 2 deselected in 285.75s`**, 해당 테스트 단독 재실행 **`1 passed in 5.30s`**
+- `outputs/stage0/` **`15 PNG · 15 MD · 15 JSON · 14 HTML`**, `examples/benchmark_guides.py` 총 **`32 HTML`** (`outputs/index.html` 포함)
+- UTF-8 무BOM 점검 → **`CHECKED: 149 BOM_FILES: 0`**
+
+
+## Turn 47 (2026-12-25) — Stage 0 이중 판정(Dual-Gate: 주력 권장 경로 vs 극한·대조 최악 기준) 스코어카드 개편 (`v3.9.2`)
+
+- **배경**: 단일 최악 배지(`worst_gate_status`) 때문에 극한/대조 케이스(`Twisted +ITD 47.9%`, `ν=0.495 P1 62.1%`, 소형 격자 `Track C 5D N_be=130`)가 잘 통과한 주력 경로까지 실패로 오해될 소지 해소.
+- **반영 내용**:
+  - `stage0_intent_catalog.py`: 실측 JSON 직독 `extract_stage0_dual_gates()` 신설 (`H06` `n_slabs` 키 버그 시각 검수로 즉시 발견·수정 → **`7.28%`** 정확 표기).
+  - `run_stage0_suite.py`: `stage0_scorecard.{json,png,md}` 이중 막대 차트·분리 열·오해 방지 가이드 개편 (**주력 권장 경로: `Go 12 · Cond 2 · No-Go 0`** / **극한·대조 최악 기준: `Go 4 · Cond 4 · No-Go 6`**).
+  - `benchmark_guides.py`: 14개 Stage 0 HTML 가이드 KPI 카드 및 `outputs/index.html` 카드에 이중 Gate 표시 연동 (`32 HTML`).
+  - `dev_log/analysis_stage0_hidenn_inference_20261225.md`, `docs/MASTER_PLAN_PRD_TDD.md` (`v3.9.2`) 동기화.

@@ -1,7 +1,9 @@
 """Friendly Korean HTML guide generator (with linked PNG dashboards) for all 17 WHT-HTO examples."""
 from __future__ import annotations
 
+import importlib.util
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,20 @@ from wht_hto import BenchmarkHtmlReportBuilder, BenchmarkReportSpec, FigureCard,
 
 _ORDER: list[tuple[str, str]] = [
     ("QS", "quickstart/quickstart_guide.html"),
+    ("H01", "stage0/h01_patch_scaling_guide.html"),
+    ("H02", "stage0/h02_sensitivity_guide.html"),
+    ("H03", "stage0/h03_nonplanar_itd_guide.html"),
+    ("H04", "stage0/h04_hole_radapt_guide.html"),
+    ("H05", "stage0/h05_modal_1d_guide.html"),
+    ("H06", "stage0/h06_spacetime_guide.html"),
+    ("H07", "stage0/h07_param_material_guide.html"),
+    ("H08", "stage0/h08_param_morph_guide.html"),
+    ("H09", "stage0/h09_param_frf_guide.html"),
+    ("H10", "stage0/h10_to_gate_guide.html"),
+    ("H11", "stage0/h11_cooks_twisted_guide.html"),
+    ("H12", "stage0/h12_lame_cylinder_guide.html"),
+    ("H13", "stage0/h13_locking_guide.html"),
+    ("H14", "stage0/h14_param_2d_5d_guide.html"),
     ("S01", "stage1/s01_cantilever_guide.html"),
     ("S02", "stage1/s02_mbb_guide.html"),
     ("S03", "stage1/s03_lbracket_guide.html"),
@@ -1284,11 +1300,155 @@ def build_d07_guide(repo_root: Path) -> Path:
     )
 
 
+_STAGE0_META: list[tuple[str, str, str, str, str]] = [
+    ("H01", "h01_patch_and_beam_scaling", "h01_patch_scaling_guide.html", "3D 패치 & Timoshenko 스케일링", "Track FEM vs Track A (hidenn_td / hidenn_pcg, 0 B 3D K)"),
+    ("H02", "h02_high_contrast_sensitivity", "h02_sensitivity_guide.html", "고대비 비균일장 & SIMP 민감도", "Track FEM vs Track A 민감도 방향(cos ∇ρC) & Spearman"),
+    ("H03", "h03_nonplanar_bc_and_lbracket", "h03_nonplanar_itd_guide.html", "비평면 BC & L-Bracket SPCD", "Track FEM vs Track A (penalty) vs Track A+ITD (SDF 블렌딩)"),
+    ("H04", "h04_unstructured_and_radaptivity", "h04_hole_radapt_guide.html", "원형 홀 r-Adaptivity & Track A+ITD", "Body-Fitted Hex8 JAX r-adaptivity vs 직교 배경격자 서브-셀 ITD"),
+    ("H05", "h05_modal_1d_td_vs_kratos", "h05_modal_1d_guide.html", "3D 고유치·모달 추론", "Track FEM (eigsh / Kratos) vs Track A modal_1d_td & CB CMS"),
+    ("H06", "h06_spacetime_pgd_vs_kratos", "h06_spacetime_guide.html", "3D 과도 동역학 ST-PGD", "Track FEM (Full Newmark / Kratos Bossak) vs Track A 4D ST-PGD"),
+    ("H07", "h07_param_1d_material_inn_td", "h07_param_material_guide.html", "1D 재료/물성 매개변수 사전학습", "Track B (1D C-HiDeNN / Lagrange) vs Track C (4D A Priori)"),
+    ("H08", "h08_param_1d_geometry_morphing", "h08_param_morph_guide.html", "1D 형상/모핑 매개변수 사전학습", "Track B/B+ITD (INN-TD) vs Track C/C+ITD (4D A Priori)"),
+    ("H09", "h09_param_1d_load_and_frf_sweep", "h09_param_frf_guide.html", "1D 하중 위치 & 공진 통과 FRF", "Track B (Lagrange Runge vs C-HiDeNN) vs Track C (4D FRF)"),
+    ("H10", "h10_to_loop_surrogate_gate", "h10_to_gate_guide.html", "TO 루프 누적 & Warm-Start 게이트", "Track FEM / Kratos vs Track A vs Track B Warm+PCG vs Zero-Shot"),
+    ("H11", "h11_cooks_membrane_and_twisted_beam", "h11_cooks_twisted_guide.html", "Cook's Membrane & 90° Twisted Beam", "Body-Fitted Hex8(Kratos + r-Adapt) vs Track A+ITD"),
+    ("H12", "h12_lame_3d_cylinder_exact", "h12_lame_cylinder_guide.html", "Lamé 3D 두꺼운 원통 압력용기 해석해", "Exact σ_r/σ_θ/u_r vs Body-Fitted vs Track A+ITD"),
+    ("H13", "h13_thin_plate_and_incompressible_locking", "h13_locking_guide.html", "박판 굽힘(L/t=20) & 근비압축성 잠김", "P1 H8 FEM vs C-HiDeNN p=2(PCG/TD) vs Track C 4D"),
+    ("H14", "h14_param_2d_inn_vs_5d_apriori", "h14_param_2d_5d_guide.html", "2D 매개변수(s_x × ν) 사전학습", "Track B (25 스냅샷 2D INN-TD) vs Track C 5D (0 스냅샷)"),
+]
+
+
+def _load_stage0_intent_module(repo_root: Path) -> Any:
+    """Load ``stage0_intent_catalog`` module without mutating ``sys.path``."""
+    cat_path = repo_root / "examples" / "stage0_hidenn_inference" / "stage0_intent_catalog.py"
+    spec = importlib.util.spec_from_file_location("stage0_intent_catalog", cat_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Failed to load Stage 0 intent catalog: {cat_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_md_comparison_table(md_path: Path) -> tuple[list[str], list[list[str]]]:
+    """Extract the quantitative comparison table under ``## 3. 정량 비교 결과표`` from a Stage 0 MD report."""
+    if not md_path.exists():
+        return [], []
+    text = md_path.read_text(encoding="utf-8")
+    m = re.search(r"## 3\. 정량 비교 결과표\r?\n(.*?)(?=\r?\n## |\Z)", text, re.DOTALL)
+    if not m:
+        return [], []
+    tbl_lines = [ln.strip() for ln in m.group(1).splitlines() if ln.strip().startswith("|")]
+    if len(tbl_lines) < 3:
+        return [], []
+
+    def _split_row(line: str) -> list[str]:
+        inner = line.strip().removeprefix("|").removesuffix("|")
+        return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", inner)]
+
+    headers = _split_row(tbl_lines[0])
+    rows = [_split_row(ln) for ln in tbl_lines[2:] if len(_split_row(ln)) == len(headers)]
+    return headers, rows
+
+
+def _build_stage0_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, str]]]:
+    """Generate all 10 Stage 0 HTML guides from live ``outputs/stage0/h0X_*.{json,md}`` outputs."""
+    stage0_dir = repo_root / "outputs" / "stage0"
+    if not (stage0_dir / "stage0_scorecard.json").exists():
+        return [], []
+    intent_mod = _load_stage0_intent_module(repo_root)
+    intent_catalog = dict(intent_mod.STAGE0_INTENT_CATALOG)
+    extract_dual = intent_mod.extract_stage0_dual_gates
+    html_paths: list[Path] = []
+    index_entries: list[dict[str, str]] = []
+    builder = BenchmarkHtmlReportBuilder()
+
+    for bid, slug, html_name, title, subtitle in _STAGE0_META:
+        jp = stage0_dir / f"{slug}.json"
+        if not jp.exists():
+            continue
+        data = _load_json(jp)
+        dual = extract_dual(bid, data)
+        elapsed_s = float(data.get("elapsed_s", 0.0))
+        md_name = f"{slug}.md"
+        png_name = f"{slug}.png"
+        intent = intent_catalog[bid]
+        tbl_headers, tbl_rows = _parse_md_comparison_table(stage0_dir / md_name)
+        if not tbl_headers or not tbl_rows:
+            tbl_headers = ["항목", "값"]
+            tbl_rows = [
+                ["벤치마크 ID", bid],
+                ["Exit Gate", dual["strict_gate"]],
+                ["실행 시간 (s)", f"{elapsed_s:.2f}"],
+                ["상세 리포트 (MD)", md_name],
+                ["데이터 (JSON)", f"{slug}.json"],
+            ]
+        setup_block = "검증 조건 및 비교 트랙: " + " / ".join(intent["test_setup"])
+        criteria_block = "정량 통과 기준 (Exit Gate): " + intent["gate_criteria"]
+        purpose_paragraphs = [
+            f"[핵심 검증 질문] {intent['intent_summary']}",
+            *intent["why_paragraphs"],
+            setup_block,
+            criteria_block,
+        ]
+        spec = BenchmarkReportSpec(
+            benchmark_id=bid,
+            stage_label="Stage 0 · FE 추론 검증",
+            title=f"[{bid}] {title}",
+            subtitle=f"{intent['intent_summary']} — {subtitle}",
+            script_rel_path=f"examples/stage0_hidenn_inference/{slug}.py",
+            run_command=f'$env:MPLBACKEND="Agg"; uv run python examples/stage0_hidenn_inference/{slug}.py',
+            purpose_paragraphs=purpose_paragraphs,
+            key_concepts=list(intent["key_concepts"]),
+            kpi_cards=[
+                ("주력 경로 Gate", dual["primary_gate"], dual["primary_path"]),
+                ("극한·대조 Gate", dual["strict_gate"], dual["strict_reason"]),
+                ("실행 시간", f"{elapsed_s:.2f} s", "CPU 실측"),
+                ("상세 리포트", md_name, "시험 의도 + 비교표"),
+            ],
+            figures=[
+                FigureCard(
+                    title=f"{bid} 시각 비교 대시보드 ({title})",
+                    rel_src=png_name,
+                    caption=f"실측 솔버 결과 기반 1:1 비교 대시보드입니다. 주력 경로: {dual['primary_gate']} ({dual['primary_path']}) | 극한·대조: {dual['strict_gate']} ({dual['strict_reason']})",
+                )
+            ],
+            table_title=f"{bid} 실측 정량 비교 결과표",
+            table_headers=tbl_headers,
+            table_rows=tbl_rows,
+            how_to_read=[
+                f"판정 읽는 법: '주력 경로 Gate({dual['primary_gate']})'는 실전 권장 경로({dual['primary_path']}) 기준이며, '극한·대조 Gate({dual['strict_gate']})'는 한계 확인용 최악 하위 케이스({dual['strict_reason']}) 기준입니다. No-Go는 기술 전체 사용 불가가 아니라 해당 극한 조건의 단독 사용 금지를 뜻합니다.",
+                *intent["how_to_read"],
+            ],
+            qa_items=[QaItem(q, a) for q, a in intent["qa_items"]],
+            caveats=[
+                *intent["caveats"],
+                "Pure Zero-Shot INN-TD 출력은 어떤 경우에도 최종 구조 인증에 단독 사용할 수 없습니다.",
+            ],
+            nav_links=_nav_for(bid, "stage0"),
+        )
+        out_html = builder.render_report(stage0_dir / html_name, spec)
+        html_paths.append(out_html)
+        index_entries.append(
+            {
+                "id": bid,
+                "stage": "Stage 0 · FE 추론 검증",
+                "title": title,
+                "summary": intent["intent_summary"],
+                "kpi": f"주력: {dual['primary_gate']} · 극한: {dual['strict_gate']} · {elapsed_s:.1f}s",
+                "guide_href": f"stage0/{html_name}",
+                "png_src": f"stage0/{png_name}",
+            }
+        )
+    return html_paths, index_entries
+
+
 def build_all_guides(repo_root: Path | None = None) -> list[Path]:
-    """Generate all 17 individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
+    """Generate all 31 individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
     root = repo_root or Path(__file__).resolve().parents[1]
+    s0_paths, s0_entries = _build_stage0_guides(root)
     generated = [
         build_quickstart_guide(root),
+        *s0_paths,
         build_s01_guide(root),
         build_s02_guide(root),
         build_s03_guide(root),
@@ -1339,6 +1499,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
             "guide_href": "quickstart/quickstart_guide.html",
             "png_src": "quickstart/quickstart_dashboard.png",
         },
+        *s0_entries,
         {
             "id": "S01",
             "stage": "Stage 1 · 정적",
