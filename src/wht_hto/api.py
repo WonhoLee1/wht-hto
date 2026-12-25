@@ -24,7 +24,11 @@ from wht_hto.dynamics.modal_transient_adjoint import (
 )
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
 from wht_hto.geometry.mpc_coupling import distribute_6dof_rbe_load, verify_nodal_resultant
-from wht_hto.geometry.voxel_sdf import build_robot_hub_link_geometry
+from wht_hto.geometry.surface_mesh_io import (
+    compute_surface_subcell_volume_fractions,
+    load_surface_mesh,
+)
+from wht_hto.geometry.voxel_sdf import build_robot_hub_link_geometry, voxelize_surface_triangles
 from wht_hto.kratos_adapter.implicit_dynamic import (
     KratosTransientResult,
     build_kratos_implicit_dynamic_params,
@@ -633,10 +637,18 @@ class DesignProblem:
         arrow_origin: list[float] | None = None,
         compute: ComputeConfig | None = None,
         fixed_dofs: np.ndarray | None = None,
+        elem_vol_frac: np.ndarray | None = None,
     ) -> None:
         self.mesh = mesh
         shape = (mesh.nx, mesh.ny, mesh.nz)
         self.void_mask = np.zeros(shape, dtype=bool) if void_mask is None else np.asarray(void_mask, dtype=bool).copy()
+        if elem_vol_frac is not None:
+            evf = np.asarray(elem_vol_frac, dtype=np.float64)
+            if evf.shape != shape:
+                raise ValueError(f"elem_vol_frac shape {evf.shape} must match mesh shape {shape}.")
+            self.elem_vol_frac: np.ndarray | None = evf.copy()
+        else:
+            self.elem_vol_frac = None
         if non_design_mask is None:
             nd = np.zeros(shape, dtype=bool)
             nd[0, :, :] = True
@@ -736,6 +748,96 @@ class DesignProblem:
             load_nodes=geom.load_nodes,
             arrow_origin=geom.arrow_origin,
             compute=compute,
+        )
+
+    @classmethod
+    def from_surface_mesh(
+        cls,
+        source: str | Path | tuple[np.ndarray, np.ndarray],
+        *,
+        nx: int = 20,
+        ny: int = 8,
+        nz: int = 8,
+        n_sub: int = 2,
+        padding: float = 0.0,
+        material: MaterialConfig | None = None,
+        compute: ComputeConfig | None = None,
+    ) -> DesignProblem:
+        """Create an immersed-ready ``DesignProblem`` from an external CAD/STL/OBJ surface mesh.
+
+        Voxelizes the closed surface onto a structured H8 background grid, computes exact
+        boundary-band sub-cell volume fractions (when ``n_sub >= 2``) for ``+ITD`` softening,
+        and assigns active extreme-X faces as fixed/load non-design boundary regions.
+        """
+        mat = material or MaterialConfig()
+        if isinstance(source, (str, Path)):
+            verts, faces = load_surface_mesh(source)
+        else:
+            verts, faces = source
+            verts = np.asarray(verts, dtype=np.float64)
+            faces = np.asarray(faces, dtype=np.int64)
+
+        vox = voxelize_surface_triangles(
+            verts,
+            faces,
+            nx=int(nx),
+            ny=int(ny),
+            nz=int(nz),
+            padding=float(padding),
+            E0=mat.E_mpa,
+            nu=mat.nu,
+            rho_mat=mat.density_tonne_mm3,
+        )
+        if not np.any(vox.design_mask):
+            raise ValueError("Voxelized surface mesh produced zero active solid voxels.")
+
+        bmin = np.min(verts, axis=0) - float(padding)
+        bmax = np.max(verts, axis=0) + float(padding)
+        elem_vol_frac = (
+            compute_surface_subcell_volume_fractions(
+                verts, faces, vox, bmin=bmin, bmax=bmax, n_sub=int(n_sub)
+            )
+            if int(n_sub) >= 2
+            else None
+        )
+
+        mesh = vox.mesh
+        active_i = np.flatnonzero(np.any(vox.design_mask, axis=(1, 2)))
+        i_fix = int(active_i[0])
+        i_load = int(active_i[-1])
+
+        non_design = np.zeros_like(vox.design_mask, dtype=bool)
+        non_design[i_fix, :, :] |= vox.design_mask[i_fix, :, :]
+        non_design[i_load, :, :] |= vox.design_mask[i_load, :, :]
+
+        fix_mask_3d = np.zeros_like(vox.design_mask, dtype=bool)
+        fix_mask_3d[i_fix, :, :] = vox.design_mask[i_fix, :, :]
+        fix_elems = np.flatnonzero(fix_mask_3d.ravel())
+        fix_corner_nodes = np.unique(mesh.conn[fix_elems].ravel().astype(np.int64))
+        fix_plane_nodes = fix_corner_nodes[
+            np.isclose(mesh.coords[fix_corner_nodes, 0], mesh.xs[i_fix])
+        ]
+        fixed_nodes = fix_plane_nodes if fix_plane_nodes.size > 0 else fix_corner_nodes
+
+        load_mask_3d = np.zeros_like(vox.design_mask, dtype=bool)
+        load_mask_3d[i_load, :, :] = vox.design_mask[i_load, :, :]
+        load_elems = np.flatnonzero(load_mask_3d.ravel())
+        load_corner_nodes = np.unique(mesh.conn[load_elems].ravel().astype(np.int64))
+        load_plane_nodes = load_corner_nodes[
+            np.isclose(mesh.coords[load_corner_nodes, 0], mesh.xs[i_load + 1])
+        ]
+        load_nodes = load_plane_nodes if load_plane_nodes.size > 0 else load_corner_nodes
+        arrow_origin = [float(v) for v in np.mean(mesh.coords[load_nodes], axis=0)]
+
+        return cls(
+            mesh=mesh,
+            void_mask=vox.void_mask,
+            non_design_mask=non_design,
+            fixed_nodes=fixed_nodes,
+            load_nodes=load_nodes,
+            arrow_origin=arrow_origin,
+            compute=compute,
+            elem_vol_frac=elem_vol_frac,
         )
 
     @classmethod
@@ -1654,6 +1756,7 @@ class DesignProblem:
                                 delta_mm=max(mesh.dx, mesh.dy, mesh.dz),
                                 spcd_values=spcd_map,
                                 profile="tanh",
+                                elem_vol_frac=self.elem_vol_frac,
                             )
                             itd_blending_cache[cache_key] = blending_case
                     else:
@@ -1667,6 +1770,7 @@ class DesignProblem:
                                 mesh.coords,
                                 delta_mm=max(mesh.dx, mesh.dy, mesh.dz),
                                 profile="tanh",
+                                elem_vol_frac=self.elem_vol_frac,
                             )
                             itd_blending_cache["__default_fixed__"] = blending_case
                     u_prev_case = prev_u_cache.get(cspec["name"])
@@ -2531,6 +2635,7 @@ class DesignProblem:
                 "use_chidenn": bool(use_chidenn),
                 "chidenn_p1_finish": bool(chidenn_p1_finish),
                 "use_itd_bc": bool(itd_active),
+                "has_subcell_vol_frac": bool(self.elem_vol_frac is not None),
                 "itd_bc_leakage": float(nonlocal_itd_ref),
                 "router_advisories": router_advisories,
                 "filter_mode": "helmholtz" if reg.enable_helmholtz_filter else "none",

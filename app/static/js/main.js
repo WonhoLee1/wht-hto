@@ -9,6 +9,7 @@ import {
   getExportUrl,
   startOptimizationJob,
   subscribeJobEvents,
+  uploadCadMesh,
   uploadProfileCsv,
   verifyJobWithKratos,
 } from "./api.js";
@@ -1452,6 +1453,13 @@ async function init() {
       opt.textContent = `[${m.id}] ${m.name} (${m.category === "dynamic" ? "동하중" : "정하중"})`;
       sel.appendChild(opt);
     });
+    (data.uploaded_cads || []).forEach((m) => {
+      state.modelsMap[m.id] = m;
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = `[CAD] ${m.name} (업로드)`;
+      sel.appendChild(opt);
+    });
 
     const dsel = $("dynSource");
     dsel.innerHTML = "";
@@ -1516,6 +1524,51 @@ async function init() {
       $(id).onchange = handleVoxelInputChange;
     });
     $("btnApplyMesh").onclick = handleVoxelInputChange;
+
+    const btnCad = $("btnTriggerCadUpload");
+    const cadInput = $("cadFileInput");
+    if (btnCad && cadInput) {
+      btnCad.onclick = () => cadInput.click();
+      cadInput.onchange = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const buf = await file.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let bin = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          }
+          const b64 = btoa(bin);
+          const dims = getMeshInputs();
+          $("cadUploadMeta").textContent = `업로드/복셀화 중: ${file.name}...`;
+          const resp = await uploadCadMesh(file.name, b64, dims.nx, dims.ny, dims.nz, 2);
+          const cad = resp.cad;
+          state.modelsMap[cad.id] = {
+            ...cad,
+            category: "static",
+            default_force_N: [0, 0, -1000],
+            default_moment_Nmm: [0, 0, 0],
+            default_vol_frac: 0.40,
+            default_symmetry: "none",
+          };
+          const opt = document.createElement("option");
+          opt.value = cad.id;
+          opt.textContent = `[CAD] ${cad.name} (업로드)`;
+          sel.appendChild(opt);
+          sel.value = cad.id;
+          $("chkItdBc").checked = true;
+          $("cadUploadMeta").textContent = `완료: ${cad.name} (${cad.n_triangles.toLocaleString()} tris, fill ${(cad.fill_ratio * 100).toFixed(1)}%) · +ITD 자동 활성`;
+          applyModelSelection(cad.id, false);
+          showToast(`외부 CAD 복셀화 완료: ${cad.name}`, "success");
+        } catch (err) {
+          $("cadUploadMeta").textContent = "";
+          showToast(`CAD 업로드 실패: ${err.message}`, "error", 6000);
+        } finally {
+          e.target.value = "";
+        }
+      };
+    }
 
     // Initial load: representative model M01 with analysisType = "static" default (Req 8)
     applyModelSelection("M01", false);

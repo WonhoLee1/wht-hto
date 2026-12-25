@@ -47,6 +47,11 @@
           <h2>1. 대표 모델 (8종)</h2>
           <select id="modelSelect"></select>
           <div id="modelDesc" class="hint mt4"></div>
+          <div class="mt6" style="display:flex;gap:4px;align-items:center">
+            <button class="ghost" id="btnTriggerCadUpload" type="button" style="flex:1">📦 외부 CAD/STL 업로드 (.stl/.obj)</button>
+            <input id="cadFileInput" type="file" accept=".stl,.obj,.ply,.off" style="display:none" />
+          </div>
+          <div id="cadUploadMeta" class="hint mt4"></div>
           <div class="row2 mt6">
             <div>
               <label>해석 유형</label>

@@ -175,3 +175,9 @@
   - `uv run pytest tests/test_track_d_and_itd_integration.py -v`: `5 passed in 3.94s`.
   - `uv run pytest -m "not cuda"`: **`197 passed, 2 deselected in 270.93s`**.
   - 참고: `CHiDeNNTDSolver3D` 기본 `use_chidenn=None`(p=2) vs P1 스냅샷 불일치 시 `Track D` 잔차 게이트(`0.9467`)가 자동으로 `hidenn_pcg` 보정을 발동해 `7.88e-9`까지 수렴시킴을 확인.
+
+## Turn 49 — 마일스톤 1 (`v3.11.0`): 외부 CAD/STL/OBJ 업로드 → `+ITD` 서브-셀 자동 복셀화 원스톱 파이프라인
+- `src/wht_hto/geometry/surface_mesh_io.py` 신설: 순수 NumPy Binary/ASCII STL · Wavefront OBJ · `meshio` 폴백 파서 및 경계 대역 고속 서브-셀 분율 계산(`compute_surface_subcell_volume_fractions`).
+- `src/wht_hto/api.py`: `DesignProblem(..., elem_vol_frac=...)`, `DesignProblem.from_surface_mesh(...)`, `+ITD` 블렌딩 `elem_vol_frac` 전달(`metadata["has_subcell_vol_frac"]`).
+- `src/wht_hto/examples_catalog.py`, `app/server.py`, `app/static/{index.html,js/api.js,js/main.js}`: `POST /api/cad/upload`, Bounded `_UPLOADED_CADS` (`list_models()` 8종 유지), Studio 업로드 버튼 및 `+ITD` 자동 활성화.
+- `tests/test_cad_stl_itd_pipeline.py` 3건 신설 및 회귀 `26 passed in 156.09s`, `ruff` 0, JS 문법 OK, `CHECKED: 159 BOM_FILES: 0`.

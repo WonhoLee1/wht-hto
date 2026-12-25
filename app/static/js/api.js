@@ -32,6 +32,17 @@ export async function uploadProfileCsv(filename, contentText, inputUnits = "mm_N
   return data;
 }
 
+export async function uploadCadMesh(filename, contentB64, nx = 20, ny = 8, nz = 8, nSub = 2) {
+  const res = await fetch("/api/cad/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename, content_b64: contentB64, nx, ny, nz, n_sub: nSub }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `CAD 업로드 실패 (${res.status})`);
+  return data;
+}
+
 export async function startOptimizationJob(payload) {
   const res = await fetch("/api/jobs", {
     method: "POST",

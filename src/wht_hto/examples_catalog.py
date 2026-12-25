@@ -1,6 +1,7 @@
 """8 representative 3D static/dynamic TO model presets built on top of the core `DesignProblem` library API."""
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -98,6 +99,74 @@ MODEL_CATALOG: dict[str, ModelPreset] = {
 }
 
 
+_UPLOADED_CADS: dict[str, dict[str, Any]] = {}
+_UPLOADED_CADS_LOCK = threading.Lock()
+_MAX_UPLOADED_CADS = 8
+
+
+def register_uploaded_cad(
+    cad_id: str,
+    name: str,
+    path: str | Path,
+    bbox: tuple[float, float, float],
+    *,
+    default_nx: int = 20,
+    default_ny: int = 8,
+    default_nz: int = 8,
+    n_sub: int = 2,
+    fill_ratio: float = 1.0,
+    n_triangles: int = 0,
+) -> ModelPreset:
+    """Register an uploaded external CAD/STL/OBJ mesh in the bounded runtime catalog."""
+    lx, ly, lz = (float(bbox[0]), float(bbox[1]), float(bbox[2]))
+    preset = ModelPreset(
+        id=str(cad_id),
+        name=str(name),
+        category="static",
+        description=(
+            f"외부 CAD/STL 업로드 ({n_triangles:,} triangles, fill={fill_ratio * 100:.1f}%, "
+            f"+ITD 서브셀 {n_sub}^3)"
+        ),
+        nx=int(default_nx),
+        ny=int(default_ny),
+        nz=int(default_nz),
+        Lx=lx,
+        Ly=ly,
+        Lz=lz,
+        default_force_N=(0.0, 0.0, -1000.0),
+        default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_vol_frac=0.40,
+        default_symmetry="none",
+    )
+    with _UPLOADED_CADS_LOCK:
+        _UPLOADED_CADS[cad_id] = {
+            "preset": preset,
+            "path": str(Path(path).resolve()),
+            "n_sub": int(n_sub),
+            "fill_ratio": float(fill_ratio),
+            "n_triangles": int(n_triangles),
+        }
+        while len(_UPLOADED_CADS) > _MAX_UPLOADED_CADS:
+            oldest = next(iter(_UPLOADED_CADS))
+            _UPLOADED_CADS.pop(oldest, None)
+    return preset
+
+
+def list_uploaded_cads() -> list[dict[str, Any]]:
+    """Return metadata dicts for currently registered external CAD uploads."""
+    with _UPLOADED_CADS_LOCK:
+        items = list(_UPLOADED_CADS.values())
+    out: list[dict[str, Any]] = []
+    for entry in items:
+        d = asdict(entry["preset"])
+        d["n_sub"] = entry["n_sub"]
+        d["fill_ratio"] = round(float(entry["fill_ratio"]), 4)
+        d["n_triangles"] = int(entry["n_triangles"])
+        d["is_uploaded_cad"] = True
+        out.append(d)
+    return out
+
+
 def list_models() -> list[dict[str, Any]]:
     return [asdict(m) for m in MODEL_CATALOG.values()]
 
@@ -190,10 +259,12 @@ def build_problem_from_preset(
     ny: int | None = None,
     nz: int | None = None,
 ) -> tuple[ModelPreset, DesignProblem]:
-    """Instantiate a ready-to-configure `DesignProblem` from one of the 7 representative presets."""
-    if model_id not in MODEL_CATALOG:
+    """Instantiate a ready-to-configure `DesignProblem` from a preset or uploaded CAD mesh."""
+    with _UPLOADED_CADS_LOCK:
+        uploaded_entry = _UPLOADED_CADS.get(model_id)
+    if uploaded_entry is None and model_id not in MODEL_CATALOG:
         raise ValueError(f"Unknown model_id {model_id!r}; choose from {list(MODEL_CATALOG)}.")
-    preset = MODEL_CATALOG[model_id]
+    preset = uploaded_entry["preset"] if uploaded_entry is not None else MODEL_CATALOG[model_id]
     nx_eff = preset.nx if nx is None else int(nx)
     ny_eff = preset.ny if ny is None else int(ny)
     nz_eff = preset.nz if nz is None else int(nz)
@@ -202,6 +273,16 @@ def build_problem_from_preset(
     if nx_eff * ny_eff * nz_eff > 20_000:
         raise ValueError(f"Total voxel count {nx_eff * ny_eff * nz_eff:,} exceeds interactive limit of 20,000.")
     eff_preset = replace(preset, nx=nx_eff, ny=ny_eff, nz=nz_eff)
+    if uploaded_entry is not None:
+        prob = DesignProblem.from_surface_mesh(
+            uploaded_entry["path"],
+            nx=nx_eff,
+            ny=ny_eff,
+            nz=nz_eff,
+            n_sub=int(uploaded_entry["n_sub"]),
+            material=MaterialConfig(E_mpa=float(E_mpa), nu=float(nu), density_kg_m3=float(density_kg_m3)),
+        )
+        return eff_preset, prob
     if eff_preset.robot_hub_link:
         cell_max = max(eff_preset.Lx / nx_eff, eff_preset.Lz / nz_eff)
         rs_base = eff_preset.r_sleeve_mm if eff_preset.r_sleeve_mm is not None else 0.35 * eff_preset.Lz

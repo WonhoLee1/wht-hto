@@ -21,7 +21,15 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from wht_hto.examples_catalog import list_models, preview_model_geometry, run_interactive_to_job
+from wht_hto.examples_catalog import (
+    list_models,
+    list_uploaded_cads,
+    preview_model_geometry,
+    register_uploaded_cad,
+    run_interactive_to_job,
+)
+from wht_hto.geometry.surface_mesh_io import parse_surface_mesh_bytes
+from wht_hto.geometry.voxel_sdf import voxelize_surface_triangles
 from wht_hto.mbd.csv_mujoco_adapter import load_mbd_csv
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +120,15 @@ class UploadProfileRequest(BaseModel):
     filename: str
     content_text: str
     input_units: Literal["mm_N_s", "mujoco_si"] = "mm_N_s"
+
+
+class UploadCadRequest(BaseModel):
+    filename: str
+    content_b64: str
+    nx: int = Field(default=20, ge=4, le=60)
+    ny: int = Field(default=8, ge=2, le=24)
+    nz: int = Field(default=8, ge=2, le=30)
+    n_sub: int = Field(default=2, ge=1, le=4)
 
 
 def _resolve_profile_file(name: str) -> Path:
@@ -374,7 +391,7 @@ def _execute_request_core(
             )
         warm_start_rho = np.asarray(prev_result.rho_3d, dtype=np.float64).copy()
         # Early mesh-shape check (expected dims: explicit req dims or preset defaults).
-        _preset_dims = {m["id"]: (m["nx"], m["ny"], m["nz"]) for m in list_models()}
+        _preset_dims = {m["id"]: (m["nx"], m["ny"], m["nz"]) for m in list_models() + list_uploaded_cads()}
         _exp = (
             req.nx or _preset_dims[req.model_id][0],
             req.ny or _preset_dims[req.model_id][1],
@@ -497,7 +514,76 @@ def serve_index() -> FileResponse:
 def get_models() -> dict[str, Any]:
     profiles = sorted(p.name for p in PROFILES_DIR.glob("*.csv")) if PROFILES_DIR.exists() else []
     uploads = sorted(p.name for p in UPLOADS_DIR.glob("*.csv")) if UPLOADS_DIR.exists() else []
-    return {"models": list_models(), "profiles": profiles + uploads}
+    return {"models": list_models(), "uploaded_cads": list_uploaded_cads(), "profiles": profiles + uploads}
+
+
+@app.post("/api/cad/upload")
+def upload_cad_mesh(req: UploadCadRequest) -> dict[str, Any]:
+    """Upload a closed STL/OBJ/PLY/OFF surface mesh, voxelize onto a hex grid, and register it."""
+    if req.nx * req.ny * req.nz > 20_000:
+        raise HTTPException(status_code=400, detail="Requested voxel grid exceeds 20,000 limit.")
+    base_name = Path(req.filename).name
+    ext = Path(base_name).suffix.lower()
+    if ext not in (".stl", ".obj", ".ply", ".off"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported CAD extension {ext!r}; allowed: .stl, .obj, .ply, .off.",
+        )
+    try:
+        raw_bytes = base64.b64decode(req.content_b64.encode("ascii"), validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 payload: {exc}") from exc
+    if len(raw_bytes) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="CAD mesh exceeds 10 MB upload limit.")
+
+    cad_dir = UPLOADS_DIR / "cad"
+    cad_dir.mkdir(parents=True, exist_ok=True)
+    stem_clean = re.sub(r"[^a-zA-Z0-9._-]+", "_", Path(base_name).stem).strip("._") or "part"
+    uid = uuid.uuid4().hex[:8]
+    cad_id = f"CAD_{uid}"
+    dest = (cad_dir / f"{cad_id}_{stem_clean[:40]}{ext}").resolve()
+    if dest.parent != cad_dir.resolve():
+        raise HTTPException(status_code=400, detail="Invalid CAD filename.")
+
+    try:
+        verts, faces = parse_surface_mesh_bytes(raw_bytes, base_name)
+        vox = voxelize_surface_triangles(verts, faces, nx=req.nx, ny=req.ny, nz=req.nz)
+        if not np.any(vox.design_mask):
+            raise ValueError("Surface voxelization produced zero active solid voxels.")
+        dest.write_bytes(raw_bytes)
+        bbox_len = np.max(verts, axis=0) - np.min(verts, axis=0)
+        preset = register_uploaded_cad(
+            cad_id=cad_id,
+            name=base_name,
+            path=dest,
+            bbox=(float(bbox_len[0]), float(bbox_len[1]), float(bbox_len[2])),
+            default_nx=req.nx,
+            default_ny=req.ny,
+            default_nz=req.nz,
+            n_sub=req.n_sub,
+            fill_ratio=float(vox.fill_ratio),
+            n_triangles=int(faces.shape[0]),
+        )
+        preview = preview_model_geometry(cad_id, nx=req.nx, ny=req.ny, nz=req.nz)
+    except Exception as exc:
+        if dest.exists():
+            dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=f"CAD upload failed: {exc}") from exc
+
+    cad_meta = {
+        "id": preset.id,
+        "name": preset.name,
+        "description": preset.description,
+        "bbox": [round(float(v), 2) for v in bbox_len],
+        "nx": req.nx,
+        "ny": req.ny,
+        "nz": req.nz,
+        "n_sub": req.n_sub,
+        "n_triangles": int(faces.shape[0]),
+        "fill_ratio": round(float(vox.fill_ratio), 4),
+        "route_to_unstructured": bool(vox.route_to_unstructured),
+    }
+    return {"cad": cad_meta, "preview": preview}
 
 
 @app.get("/api/preview/{model_id}")
