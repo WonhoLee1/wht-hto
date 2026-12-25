@@ -62,6 +62,12 @@ _ORDER: list[tuple[str, str]] = [
     ("D05", "stage2/d05_beyond_esl_guide.html"),
     ("D06", "stage2/d06_spacetime_cms_guide.html"),
     ("D07", "stage2/d07_robot_hub_dynamic_guide.html"),
+    ("T01", "stage_t/t01_load_angle_transfer_guide.html"),
+    ("T02", "stage_t/t02_load_magnitude_stress_guide.html"),
+    ("T03", "stage_t/t03_bend_torsion_ratio_guide.html"),
+    ("T04", "stage_t/t04_load_position_shift_guide.html"),
+    ("T05", "stage_t/t05_support_bc_change_guide.html"),
+    ("T06", "stage_t/t06_ge_bracket_2d_load_bc_guide.html"),
 ]
 
 
@@ -1711,12 +1717,116 @@ def _build_s10_s15_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
     return html_paths, index_entries
 
 
+_T01_T06_META: list[tuple[str, str, str]] = [
+    ("T01", "t01_load_angle_transfer", "t01_load_angle_transfer_guide.html"),
+    ("T02", "t02_load_magnitude_stress", "t02_load_magnitude_stress_guide.html"),
+    ("T03", "t03_bend_torsion_ratio", "t03_bend_torsion_ratio_guide.html"),
+    ("T04", "t04_load_position_shift", "t04_load_position_shift_guide.html"),
+    ("T05", "t05_support_bc_change", "t05_support_bc_change_guide.html"),
+    ("T06", "t06_ge_bracket_2d_load_bc", "t06_ge_bracket_2d_load_bc_guide.html"),
+]
+
+
+def _build_stage_t_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, str]]]:
+    """Generate HTML guides for Stage T parametric load/support TO transfer benchmarks (T01~T06)."""
+    st_dir = repo_root / "outputs" / "stage_t"
+    if not st_dir.exists():
+        return [], []
+    html_paths: list[Path] = []
+    index_entries: list[dict[str, str]] = []
+    builder = BenchmarkHtmlReportBuilder()
+    available_t = {bid for bid, slug, _ in _T01_T06_META if (st_dir / f"{slug}_summary.json").exists()}
+    existing_all = {k for k, _ in _ORDER if not k.startswith("T0")} | available_t
+    for bid, slug, html_name in _T01_T06_META:
+        jp = st_dir / f"{slug}_summary.json"
+        if not jp.exists():
+            continue
+        data = _load_json(jp)
+        art = data["artifacts"]
+        ver_label = "Kratos 10.4.4 독립 검증" if data.get("kratos_verified", False) else "Python 3D FEM 자체 검증"
+        raw_h, raw_r = _format_stage_p_raw_rows(list(data.get("raw_comparisons", [])))
+        extra_tables = [(f"{bid} 원시 물리량 1:1 대조표 (Cold fem_3d vs Zero-Shot / Warm+RB-TO)", raw_h, raw_r)] if raw_r else []
+        id_q = [q for q in data["queries"] if q["regime"] == "ID"]
+        zs_iou_avg = sum(q["methods"]["zero_shot"]["iou_vs_fem_pct"] for q in id_q) / max(len(id_q), 1)
+        wm_iou_avg = sum(q["methods"]["warm_rb_to"]["iou_vs_fem_pct"] for q in id_q) / max(len(id_q), 1)
+        wm_err_avg = sum(q["methods"]["warm_rb_to"]["c_kratos_rel_err_pct"] for q in id_q) / max(len(id_q), 1)
+        wm_sp_avg = sum(q["methods"]["warm_rb_to"]["speedup_vs_cold_fem"] for q in id_q) / max(len(id_q), 1)
+        rows = [
+            [
+                f"{q['label']} ({q['regime']})",
+                f"{q['methods']['cold_fem']['c_kratos_Nmm']:.2f} / {q['methods']['cold_fem']['elapsed_s']:.1f}s",
+                f"{q['methods']['zero_shot']['iou_vs_fem_pct']:.1f}% / {q['methods']['zero_shot']['c_kratos_rel_err_pct']:.1f}% / {q['methods']['zero_shot']['elapsed_ms']:.2f}ms",
+                f"{q['methods']['warm_rb_to']['iou_vs_fem_pct']:.1f}% / {q['methods']['warm_rb_to']['c_kratos_rel_err_pct']:.2f}% / {q['methods']['warm_rb_to']['elapsed_s']:.1f}s",
+                f"{q['methods']['cold_rb_to']['iou_vs_fem_pct']:.1f}% / {q['methods']['cold_rb_to']['c_kratos_rel_err_pct']:.2f}% / {q['methods']['cold_rb_to']['elapsed_s']:.1f}s",
+                f"{q['methods']['warm_rb_to']['speedup_vs_cold_fem']:.2f}×",
+                f"{'OK' if q['methods']['zero_shot']['connected_26'] else 'W'}/{'OK' if q['methods']['warm_rb_to']['connected_26'] else 'W'}",
+            ]
+            for q in data["queries"]
+        ]
+        spec = BenchmarkReportSpec(
+            benchmark_id=bid,
+            stage_label="Stage T · 하중·고정부 TO 전이",
+            title=f"[{bid}] {data['title']} ({data['mesh']}, {data['n_elems']:,} el)",
+            subtitle=f"{data['subtitle']} | {ver_label}",
+            script_rel_path=f"examples/stage_t_parametric_to_transfer/{slug}.py",
+            run_command=f'$env:MPLBACKEND="Agg"; uv run python examples/stage_t_parametric_to_transfer/run_stage_t_suite.py --only {bid}',
+            purpose_paragraphs=[
+                f"동일 설계영역에서 **{data['axis_label']}**가 바뀔 때, 사전학습된 `ParametricTOSurrogate` (`{data['n_train_snapshots']}` 스냅샷, 오프라인 `{data['offline_elapsed_s']:.1f}s`)가 미지 쿼리에 대해 **`Cold fem_3d`와 동일한 위상 구조**를 즉각(`Zero-Shot`) 또는 소수 물리 보정(`Warm+RB-TO`, `{data['n_iter_warm']}`회)으로 재현할 수 있는지 검증합니다.",
+                f"Dual Gate (ID 기준): **Zero-Shot `{data['zero_shot_gate']}`** / **Warm+RB-TO `{data['warm_rb_gate']}`** (평균 손익분기 `N_be = {data['avg_n_be_warm'] if data['avg_n_be_warm'] > 0 else 'N/A'}`).",
+            ],
+            key_concepts=[
+                ("Cold fem_3d", f"Full 3D Sparse LU 기준 정답 ({data['n_iter_cold']}회 반복)."),
+                ("Zero-Shot INN-TD", "0회 물리 반복 · 체적비 보존 투영 (< 2 ms) — 빠른 초기 추론용, 단독 인증 금지."),
+                ("Warm+RB-TO", f"Zero-Shot 초기해 + Deflated RB-TO ({data['n_iter_warm']}회 물리 보정, 0 B 3D K)."),
+                ("Cold RB-TO", f"동일 콜드 예산({data['n_iter_cold']}회) 0 B 3D K 대조군."),
+            ],
+            kpi_cards=[
+                ("Zero-Shot Gate (ID)", data["zero_shot_gate"], f"평균 IoU {zs_iou_avg:.1f}%"),
+                ("Warm+RB-TO Gate (ID)", data["warm_rb_gate"], f"평균 IoU {wm_iou_avg:.1f}% · Err {wm_err_avg:.2f}%"),
+                ("온라인 가속비 (ID)", f"{wm_sp_avg:.2f}×", f"Cold {data['n_iter_cold']} → Warm {data['n_iter_warm']}회"),
+                ("손익분기 N_be", str(data["avg_n_be_warm"]) if data["avg_n_be_warm"] > 0 else "N/A", f"오프라인 {data['offline_elapsed_s']:.1f}s ({data['n_train_snapshots']}점)"),
+            ],
+            figures=[
+                FigureCard(
+                    title=f"{bid} 4-Way 파라메트릭 TO 전이 대시보드",
+                    rel_src=art["png"],
+                    caption=f"동일 응력 컬러바(pasteljet, {ver_label}) 위에서 Cold fem_3d, Zero-Shot, Warm+RB-TO(ID/OOD·BC전환) 결과를 비교합니다.",
+                )
+            ],
+            table_title=f"{bid} 쿼리별 4-Way 정량 요약 ({ver_label})",
+            table_headers=["Query (Regime)", "Cold FEM (C/t)", "ZS (IoU/Err/ms)", "Warm+RB (IoU/Err/s)", "Cold RB (IoU/Err/s)", "Speedup", "Conn(Z/W)"],
+            table_rows=rows,
+            how_to_read=[
+                "상단 3개 ID 패널로 동일 조건에서 Zero-Shot(0회)과 Warm+RB-TO(보정)의 하중 경로 복원력을 확인하세요.",
+                "우하단 OOD/BC전환 패널과 막대 차트로 학습 범위 밖 외삽 또는 구속 전환 시 물리 보정의 중요성을 확인하세요.",
+            ],
+            qa_items=[
+                QaItem("Zero-Shot 결과를 바로 최종 설계로 써도 되나요?", "아니요. Zero-Shot은 위상 분기·하중 이동 고스팅·OOD 외삽에서 강성 오차나 단절이 발생할 수 있으므로 반드시 Warm+RB-TO 물리 보정 및 Kratos 독립 검증을 통과해야 합니다."),
+            ],
+            caveats=["CPU-Only 실측 결과이며, GPU(CUDA) 장비에서는 대규모 비조립 연산 가속 폭이 더욱 커집니다."],
+            nav_links=_nav_for(bid, "stage_t", existing_all),
+            extra_tables=extra_tables,
+        )
+        html_paths.append(builder.render_report(st_dir / html_name, spec))
+        index_entries.append({
+            "id": bid,
+            "stage": "Stage T · 하중·고정부 TO 전이",
+            "title": f"{data['title']} ({data['mesh']})",
+            "summary": f"{data['axis_label']} · {data['n_train_snapshots']}스냅샷 → ID/OOD/BC 4-Way 검증",
+            "kpi": f"ZS {data['zero_shot_gate']} ({zs_iou_avg:.1f}%) · Warm {data['warm_rb_gate']} ({wm_iou_avg:.1f}%, {wm_sp_avg:.1f}×)",
+            "guide_href": f"stage_t/{html_name}",
+            "png_src": f"stage_t/{art['png']}",
+        })
+    return html_paths, index_entries
+
+
 def build_all_guides(repo_root: Path | None = None) -> list[Path]:
     """Generate all individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
     root = repo_root or Path(__file__).resolve().parents[1]
     s0_paths, s0_entries = _build_stage0_guides(root)
     sp_paths, sp_entries = _build_stage_p_guides(root)
     s10_paths, s10_entries = _build_s10_s15_guides(root)
+    st_paths, st_entries = _build_stage_t_guides(root)
     generated = [
         build_quickstart_guide(root),
         *s0_paths,
@@ -1738,6 +1848,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
         build_d05_guide(root),
         build_d06_guide(root),
         build_d07_guide(root),
+        *st_paths,
     ]
 
     qs = _load_json(root / "outputs" / "quickstart" / "quickstart_summary.json")
@@ -1919,6 +2030,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
             "guide_href": "stage2/d07_robot_hub_dynamic_guide.html",
             "png_src": "stage2/d07_robot_hub_dynamic_dashboard.png",
         },
+        *st_entries,
     ]
     index_path = BenchmarkHtmlReportBuilder().render_index(root / "outputs" / "index.html", entries)
     generated.append(index_path)

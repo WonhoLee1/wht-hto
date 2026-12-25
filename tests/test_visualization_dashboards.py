@@ -394,6 +394,12 @@ def test_benchmark_portal_html_assets() -> None:
         repo_root / "outputs" / "stage2" / "d05_beyond_esl_guide.html",
         repo_root / "outputs" / "stage2" / "d06_spacetime_cms_guide.html",
         repo_root / "outputs" / "stage2" / "d07_robot_hub_dynamic_guide.html",
+        repo_root / "outputs" / "stage_t" / "t01_load_angle_transfer_guide.html",
+        repo_root / "outputs" / "stage_t" / "t02_load_magnitude_stress_guide.html",
+        repo_root / "outputs" / "stage_t" / "t03_bend_torsion_ratio_guide.html",
+        repo_root / "outputs" / "stage_t" / "t04_load_position_shift_guide.html",
+        repo_root / "outputs" / "stage_t" / "t05_support_bc_change_guide.html",
+        repo_root / "outputs" / "stage_t" / "t06_ge_bracket_2d_load_bc_guide.html",
     ]
     attr_re = re.compile(r'(?:src|href)="([^"]+)"')
     for page in expected_pages:

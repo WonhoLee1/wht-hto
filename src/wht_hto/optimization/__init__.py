@@ -7,6 +7,7 @@ from wht_hto.optimization.manufacturing_filters import (
     heaviside_projection,
 )
 from wht_hto.optimization.nlopt_optimizer import NLoptMMAOptimizer
+from wht_hto.optimization.parametric_to_surrogate import ParametricTOSurrogate
 from wht_hto.optimization.responses import (
     compute_element_von_mises_3d,
     evaluate_eigenfreq_constraint,
@@ -18,6 +19,7 @@ __all__ = [
     "HAS_IPOPT",
     "IPOPTOptimizer",
     "NLoptMMAOptimizer",
+    "ParametricTOSurrogate",
     "WarmStartBank",
     "apply_am_overhang_filter_3d",
     "apply_extrusion_3d",

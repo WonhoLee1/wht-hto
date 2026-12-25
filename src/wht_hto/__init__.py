@@ -95,6 +95,7 @@ from wht_hto.optimization.manufacturing_filters import (
     compute_maxdim_penalty_with_grad,
 )
 from wht_hto.optimization.nlopt_optimizer import NLoptMMAOptimizer
+from wht_hto.optimization.parametric_to_surrogate import ParametricTOSurrogate
 from wht_hto.optimization.regularization import (
     HelmholtzFilter3D,
     RegularizationConfig,
@@ -243,6 +244,7 @@ __all__ = [
     "ParametricFRFSolution4D",
     "ParametricSolution4D",
     "ParametricSolution5D",
+    "ParametricTOSurrogate",
     "PerformanceComparison",
     "PredictCorrectResult",
     "QaItem",

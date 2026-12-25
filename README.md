@@ -25,7 +25,7 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 215 passed, 2 CUDA deselected / 33개 모듈 · 53 HTML 포털 · 14 프리셋 M01~M14)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 218 passed, 2 CUDA deselected / 34개 모듈 · 59 HTML 포털 · 14 프리셋 M01~M14 · Stage T T01~T06 ParametricTOSurrogate)
 uv run pytest -m "not cuda"
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행
@@ -99,6 +99,7 @@ from wht_hto import (
     load_unstructured_mesh,
     voxelize_sdf_fn,
     voxelize_surface_triangles,
+    ParametricTOSurrogate,
 )
 # 구 별칭 c_hidenn_td -> hidenn_td, hybrid_pgd_pcg -> hidenn_pcg 자동 매핑 지원
 ```

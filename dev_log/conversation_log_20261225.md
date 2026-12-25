@@ -264,3 +264,23 @@
   - `S14` (`M13`, `28×8×16`): `fem_3d 45.696/49.3s` | `TD 49.812(9.01%)/89.1%/101.8s` | `PCG RB-TO 45.696(0.00%)/100.0%/19.2s`
   - `S15` (`M14`, `40×8×12`): `fem_3d 2.013/22.4s` | `TD 2.034(1.04%)/95.2%/361.8s` | `PCG RB-TO 2.013(0.00%)/100.0%/10.8s`
 - **품질 게이트**: `53 HTML`, `ruff` `0 errors`, `node --check` OK, `BOM_FILES: 0` (`228`파일), 신규 회귀 테스트 +7건(`test_code_review_hardening.py` `15 passed`), 전체 CPU 회귀 `215 passed, 2 deselected`.
+
+---
+
+### Turn 59 — `2026-12-26` (`v3.19.0`: Stage T `T01~T06` 하중·고정부 변화 파라메트릭 TO 전이 실증 · `ParametricTOSurrogate` · `59 HTML`)
+- **사용자 요청**: 동일 모델에서 하중 크기·방향·위치·고정부 변화 시 근사/추론 TO 모델이 Full 3D FEM과 동일 위상을 내놓는지 검증 계획 수립·실행 및 마스터플랜 반영.
+- **구현 내용**:
+  1. `dev_log/plan_stage_t_parametric_to_transfer_20261226.md`: `Stage T (T01~T06)` 4-Way 검증 계획 수립.
+  2. `src/wht_hto/optimization/parametric_to_surrogate.py`: `ParametricTOSurrogate` (`fit`, 체적 보존 `predict_zero_shot`, `solve_warm_reopt`) 구현 및 `wht_hto` 최상위 export.
+  3. `examples/stage_t_parametric_to_transfer/`: `common_param_to.py` + `t01~t06_*.py` + `run_stage_t_suite.py` (`Cold fem_3d` vs `Zero-Shot INN-TD` vs `Warm+RB-TO+ITD` vs `Cold RB-TO+ITD`, `Kratos 10.4.4`, Dual Gate).
+  4. `T02` Option A 튜닝 재실행(`vol_frac=0.42`, `σ_lim=1.12×pn_ref=3.07 MPa`, 학습 `[0.80, 1.00, 1.20, 1.40]`, 질의 `1.10/1.30/1.55`, `n_iter=44/18`, `warm_beta_init=1.5`, `mma_obj_scale=1.0`).
+  5. `examples/benchmark_guides.py`(`53→59 HTML`), `app/static/index.html`(`59 HTML`), `tests/test_parametric_to_transfer.py`(+3), `MASTER_PLAN_PRD_TDD.md`(`v3.19.0`, `FR-17`, §4.5.2, §5, §6 Phase T, `F-20 Done`, §8.2), `AGENTS.md`, `README.md`.
+- **실측 결과 (`Kratos 10.4.4`, 전 쿼리 `Conn=OK`)**:
+  - **Dual Gate**: `Zero-Shot INN-TD` (**`Go 0 · Cond 0 · No-Go 6`**) / `Warm+RB-TO+ITD` (**`Go 2 · Cond 3 · No-Go 1`**)
+  - `T01` (`θ`): ZS `80.3%/13.0% No-Go` | Warm `81.3%/3.32%/1.9× No-Go` | OOD `+75°`: Warm `43.6%/37.56%`
+  - `T02` (`s` 응력제약): 무제약 불변성 **`100.0%`** | ZS `86.2%/66.3% No-Go` | Warm `86.5%/3.88%/2.5× Cond-Go` | OOD `1.55×`: Warm `86.1%/8.35%/2.6×`
+  - `T03` (`α`): ZS `82.0%/19.2% No-Go` | Warm `83.8%/6.27%/2.3× Cond-Go` | OOD `1.15`: Warm `82.4%/19.24%`
+  - `T04` (`ξ_L`): ZS `78.4%/52.1% No-Go` | Warm **`92.2%/1.54%/2.2× Go`** | OOD `0.12`: Warm `71.2%/21.60%`
+  - `T05` (`ξ_BC`+`Roller`): ZS `78.5%/85.9% No-Go` | Warm **`96.0%/0.35%/2.5× Go`** | OOD `0.55`: `66.9%/6.70%` | `Roller`: `65.2%/244.46%`
+  - `T06` (`θ×ξ_BC`): ZS `62.7%/135.0% No-Go` | Warm `86.3%/5.57%/4.6× Cond-Go` | OOD `(+60°,0.40)`: `69.8%/51.22%`
+- **품질 게이트**: `59 HTML`, `ruff check src tests examples app` **`0 errors`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`218 passed, 2 deselected in 424.29s`** (`34`개 모듈).
