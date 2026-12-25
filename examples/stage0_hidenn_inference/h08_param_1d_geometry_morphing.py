@@ -10,6 +10,7 @@ import numpy as np
 from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -124,9 +125,11 @@ def run_h08(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     tc_sx = solve_parametric_chidenn_td_4d(terms_sx, loads_sx, sx_train, max_modes=12, n_als=5, pgd_tol=1e-6, fixed_x_nodes=(0,), use_chidenn_theta=True)
 
     id_b_sx, id_c_sx, ood_b_sx, ood_c_sx = [], [], [], []
+    sx_id_raw: list[dict[str, float]] = []
+    sx_ood_raw: list[dict[str, float]] = []
     t_on_b_sx, t_on_c_sx = [], []
     for sx in sx_id:
-        u_ref, _ = _solve_morphed_hex8_fem(base_grid.scale(sx=float(sx)), f_glob, e0=e0, nu=nu)
+        u_ref, c_ref = _solve_morphed_hex8_fem(base_grid.scale(sx=float(sx)), f_glob, e0=e0, nu=nu)
         t0 = time.perf_counter()
         ub = tb_sx.predict([float(sx)])
         t_on_b_sx.append(float(time.perf_counter() - t0))
@@ -135,10 +138,14 @@ def run_h08(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
         t_on_c_sx.append(float(time.perf_counter() - t0))
         id_b_sx.append(relative_l2_error(ub, u_ref))
         id_c_sx.append(relative_l2_error(uc, u_ref))
+        sx_id_raw.append({"sx": float(sx), "u_ref": float(np.max(np.abs(u_ref))), "u_b": float(np.max(np.abs(ub))), "u_c": float(np.max(np.abs(uc))), "c_ref": float(c_ref), "c_b": float(f_glob @ ub), "c_c": float(f_glob @ uc)})
     for sx in sx_ood:
-        u_ref, _ = _solve_morphed_hex8_fem(base_grid.scale(sx=float(sx)), f_glob, e0=e0, nu=nu)
-        ood_b_sx.append(relative_l2_error(tb_sx.predict([float(sx)]), u_ref))
-        ood_c_sx.append(relative_l2_error(tc_sx.reconstruct_u_glob(float(sx)), u_ref))
+        u_ref, c_ref = _solve_morphed_hex8_fem(base_grid.scale(sx=float(sx)), f_glob, e0=e0, nu=nu)
+        ub = tb_sx.predict([float(sx)])
+        uc = tc_sx.reconstruct_u_glob(float(sx))
+        ood_b_sx.append(relative_l2_error(ub, u_ref))
+        ood_c_sx.append(relative_l2_error(uc, u_ref))
+        sx_ood_raw.append({"sx": float(sx), "u_ref": float(np.max(np.abs(u_ref))), "u_b": float(np.max(np.abs(ub))), "u_c": float(np.max(np.abs(uc))), "c_ref": float(c_ref), "c_b": float(f_glob @ ub), "c_c": float(f_glob @ uc)})
 
     # (b) Non-affine rib clustering xi_m (Track B only; Track C N/A)
     xi_train = np.linspace(0.25, 0.75, 7, dtype=np.float64)
@@ -146,8 +153,10 @@ def run_h08(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     xi_ood = np.array([0.15, 0.85], dtype=np.float64)
     snaps_xi = [_solve_morphed_hex8_fem(base_grid.concentrate("x", center_frac=float(xm), strength=0.35), f_glob, e0=e0, nu=nu)[0] for xm in xi_train]
     tb_xi = INNTDParametricSurrogate().fit([xi_train], np.stack(snaps_xi, axis=0), max_spatial_modes=8, interp_kind="chidenn_1d")
-    id_b_xi = [relative_l2_error(tb_xi.predict([float(xm)]), _solve_morphed_hex8_fem(base_grid.concentrate("x", center_frac=float(xm), strength=0.35), f_glob, e0=e0, nu=nu)[0]) for xm in xi_id]
-    ood_b_xi = [relative_l2_error(tb_xi.predict([float(xm)]), _solve_morphed_hex8_fem(base_grid.concentrate("x", center_frac=float(xm), strength=0.35), f_glob, e0=e0, nu=nu)[0]) for xm in xi_ood]
+    xi_id_pairs = [(float(xm), tb_xi.predict([float(xm)]), _solve_morphed_hex8_fem(base_grid.concentrate("x", center_frac=float(xm), strength=0.35), f_glob, e0=e0, nu=nu)[0]) for xm in xi_id]
+    xi_ood_pairs = [(float(xm), tb_xi.predict([float(xm)]), _solve_morphed_hex8_fem(base_grid.concentrate("x", center_frac=float(xm), strength=0.35), f_glob, e0=e0, nu=nu)[0]) for xm in xi_ood]
+    id_b_xi = [relative_l2_error(up, ur) for _, up, ur in xi_id_pairs]
+    ood_b_xi = [relative_l2_error(up, ur) for _, up, ur in xi_ood_pairs]
 
     # (c) Fixed background grid with varying circular hole radius: Track B+ITD & Track C+ITD
     hx, hy, hz = 16, 2, 10
@@ -232,6 +241,21 @@ def run_h08(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    sr_id = sx_id_raw[len(sx_id_raw) // 2]
+    sr_ood = sx_ood_raw[-1]
+    xm_i, up_xi, ur_xi = xi_id_pairs[len(xi_id_pairs) // 2]
+    xm_o, up_xo, ur_xo = xi_ood_pairs[-1]
+    raw_comparisons = [
+        make_raw_comparison_row(f"아핀 ID s_x={sr_id['sx']:.2f} |u|_max", "mm", "Hex8 FEM", sr_id["u_ref"], "Track B (C-HiDeNN 1D)", sr_id["u_b"], "7매듭 스냅샷 국부 1D 보간", fmt=".5f"),
+        make_raw_comparison_row(f"아핀 ID s_x={sr_id['sx']:.2f} |u|_max", "mm", "Hex8 FEM", sr_id["u_ref"], "Track C (4D A Priori)", sr_id["u_c"], "스냅샷 0회 3항 아핀(1/s_x,1,s_x) 분리 해", fmt=".5f"),
+        make_raw_comparison_row(f"아핀 OOD s_x={sr_ood['sx']:.2f} |u|_max", "mm", "Hex8 FEM", sr_ood["u_ref"], "Track B (C-HiDeNN 1D)", sr_ood["u_b"], "데이터 보간 범위 밖 외삽 오차", fmt=".5f"),
+        make_raw_comparison_row(f"아핀 OOD s_x={sr_ood['sx']:.2f} |u|_max", "mm", "Hex8 FEM", sr_ood["u_ref"], "Track C (4D A Priori)", sr_ood["u_c"], "물리 약형식 기반 외삽 정확도 우위", fmt=".5f"),
+        make_raw_comparison_row(f"아핀 OOD s_x={sr_ood['sx']:.2f} 컴플라이언스 C", "N·mm", "Hex8 FEM", sr_ood["c_ref"], "Track C (4D A Priori)", sr_ood["c_c"], "아핀 물리 모델 외삽 정합", fmt=".3f"),
+        make_raw_comparison_row(f"비아핀 ID ξ_m={xm_i:.2f} |u|_max", "mm", "Hex8 FEM", float(np.max(np.abs(ur_xi))), "Track B (C-HiDeNN 1D)", float(np.max(np.abs(up_xi))), "절점 집중 모핑 비아핀 보간", fmt=".5f"),
+        make_raw_comparison_row(f"비아핀 OOD ξ_m={xm_o:.2f} |u|_max", "mm", "Hex8 FEM", float(np.max(np.abs(ur_xo))), "Track B (C-HiDeNN 1D)", float(np.max(np.abs(up_xo))), "비아핀 경계 외삽", fmt=".5f"),
+        make_raw_comparison_row(f"원형 홀 r={r_test_id:.0f} mm |u|_max", "mm", "BG Subcell FEM", float(np.max(np.abs(u_ref_id))), "Track B+ITD", float(np.max(np.abs(u_bitd_id))), "고정 배경격자 리메싱 0회 · BC 누설 0.0 mm", fmt=".5f"),
+    ]
+
     payload = {
         "bench_id": "H08",
         "gate_status": gate_overall,
@@ -250,6 +274,7 @@ def run_h08(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             "track_b_plus_itd_ood_bc_leak_mm": float(np.max(np.abs(u_bitd_ood[fd_h]))),
             "track_c_plus_itd_bc_leak_mm": u_citd_leak,
         },
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h08_param_1d_geometry_morphing.json", payload)

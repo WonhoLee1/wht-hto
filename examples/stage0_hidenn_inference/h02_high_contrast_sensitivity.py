@@ -12,6 +12,7 @@ from common_fe_bench import (
     compliance_rel_error,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -134,6 +135,12 @@ def run_h02(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
                 "field": fname,
                 "variant": label,
                 "cp_rel_err": float(sol.cp_rel_err),
+                "c_ref_Nmm": float(c_fem),
+                "c_pred_Nmm": float(sol.compliance_Nmm),
+                "u_max_ref_mm": float(np.max(np.abs(u_fem))),
+                "u_max_pred_mm": float(np.max(np.abs(u_p))),
+                "grad_max_ref": float(np.max(np.abs(grad_fem))),
+                "grad_max_pred": float(np.max(np.abs(grad_p))),
                 "u_rel_l2": u_l2,
                 "c_rel_err": c_err,
                 "grad_cos": s_met["cos_sim"],
@@ -213,6 +220,26 @@ def run_h02(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    raw_comparisons = []
+    for fname, flbl in (("smooth", "Smooth"), ("binary_diag", "Binary Diag"), ("simp_oc15", "SIMP OC15")):
+        for vname, vlbl, cause in (
+            ("td_inn_off_r12", "TD(INN OFF, R12)", "저랭크 CP 근사·비분리 대각 트러스 오차"),
+            ("td_inn_on_r24", "TD(INN ON, R24)", "3M×3M 갤러킨 보강 후에도 잔여 CP 근사 오차 존재"),
+            ("pcg_c0", "PCG(C=OFF)", "0 B 3D K 행렬-프리 PCG 직접 수렴으로 FEM 정합"),
+        ):
+            r = next(x for x in rows if x["field"] == fname and x["variant"] == vname)
+            raw_comparisons.append(
+                make_raw_comparison_row(
+                    f"{flbl} 컴플라이언스 C", "N·mm", "Track FEM", r["c_ref_Nmm"], vlbl, r["c_pred_Nmm"], cause, fmt=".3f",
+                )
+            )
+            if vname in ("td_inn_on_r24", "pcg_c0"):
+                raw_comparisons.append(
+                    make_raw_comparison_row(
+                        f"{flbl} 최대 민감도 |∂C/∂ρ|", "N·mm", "Track FEM", r["grad_max_ref"], vlbl, r["grad_max_pred"], cause, fmt=".3f",
+                    )
+                )
+
     payload = {
         "bench_id": "H02",
         "gate_status": gate_overall,
@@ -220,6 +247,7 @@ def run_h02(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
         "n_dof": mesh.n_dof,
         "kratos_u_rel_l2_simp": kratos_gap,
         "results": rows,
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h02_high_contrast_sensitivity.json", payload)

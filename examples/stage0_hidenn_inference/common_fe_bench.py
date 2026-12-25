@@ -26,7 +26,57 @@ def setup_stage0_matplotlib(font_size: int = 9) -> str:
     register_pasteljet_colormap()
     font = configure_matplotlib_korean(font_size)
     plt.rcParams["axes.unicode_minus"] = False
+    plt.rcParams["mathtext.fontset"] = "dejavusans"
     return font
+
+
+def make_raw_comparison_row(
+    item: str,
+    unit: str,
+    ref_label: str,
+    ref_val: float,
+    test_label: str,
+    test_val: float,
+    cause: str,
+    *,
+    fmt: str = ".4f",
+) -> dict[str, Any]:
+    """Build a canonical 1:1 raw physical value comparison row strictly from real solver outputs.
+
+    Args:
+        item: Physical quantity description (Korean/symbol).
+        unit: Physical unit string (e.g., ``"mm"``, ``"N·mm"``, ``"MPa"``, ``"Hz"``, ``"N"``).
+        ref_label: Label identifying the reference solver/analytical solution.
+        ref_val: Real FP64 reference value.
+        test_label: Label identifying the evaluated track/method.
+        test_val: Real FP64 evaluated value.
+        cause: Concise physical or numerical explanation for the observed difference.
+        fmt: Python format specifier used when rendering ``ref_val``, ``test_val``, and ``delta``.
+
+    Returns:
+        Dictionary containing exact FP64 raw values, signed ``delta``, ``rel_err_pct``, and ``accuracy_pct``.
+    """
+    ref_f = float(ref_val)
+    test_f = float(test_val)
+    if not (np.isfinite(ref_f) and np.isfinite(test_f)):
+        raise ValueError(f"Non-finite raw comparison value for {item!r}: ref={ref_f}, test={test_f}")
+    delta = test_f - ref_f
+    denom = max(abs(ref_f), 1e-30)
+    rel_err_pct = abs(delta) / denom * 100.0
+    accuracy_pct = max(0.0, 100.0 - rel_err_pct)
+    return {
+        "item": str(item),
+        "unit": str(unit),
+        "ref_label": str(ref_label),
+        "ref_val": ref_f,
+        "test_label": str(test_label),
+        "test_val": test_f,
+        "delta": delta,
+        "rel_err_pct": rel_err_pct,
+        "accuracy_pct": accuracy_pct,
+        "cause": str(cause),
+        "fmt": str(fmt),
+    }
 
 
 def get_default_cmap_name() -> str:

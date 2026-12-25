@@ -11,6 +11,7 @@ from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     compliance_rel_error,
     evaluate_stage0_exit_gate,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -97,6 +98,14 @@ def _run_poisson_study() -> dict[str, Any]:
     def _eval_split(pts: np.ndarray) -> dict[str, list[float]]:
         out = {
             "th": [float(x) for x in pts],
+            "u_max_ref_mm": [],
+            "u_max_b_chi_mm": [],
+            "u_max_b_lag_mm": [],
+            "u_max_c_4d_mm": [],
+            "c_ref_Nmm": [],
+            "c_b_chi_Nmm": [],
+            "c_b_lag_Nmm": [],
+            "c_c_4d_Nmm": [],
             "b_chi_u": [],
             "b_lag_u": [],
             "c_4d_u": [],
@@ -129,6 +138,14 @@ def _run_poisson_study() -> dict[str, Any]:
             _ = tc_sol.evaluate_compliance_fast(float(nu_v), f_proj_c)
             out["t_on_c_sc"].append(float(time.perf_counter() - t0))
 
+            out["u_max_ref_mm"].append(float(np.max(np.abs(u_ref))))
+            out["u_max_b_chi_mm"].append(float(np.max(np.abs(u_bc))))
+            out["u_max_b_lag_mm"].append(float(np.max(np.abs(u_bl))))
+            out["u_max_c_4d_mm"].append(float(np.max(np.abs(u_c))))
+            out["c_ref_Nmm"].append(float(f_glob @ u_ref))
+            out["c_b_chi_Nmm"].append(float(f_glob @ u_bc))
+            out["c_b_lag_Nmm"].append(float(f_glob @ u_bl))
+            out["c_c_4d_Nmm"].append(float(f_glob @ u_c))
             out["b_chi_u"].append(relative_l2_error(u_bc, u_ref))
             out["b_lag_u"].append(relative_l2_error(u_bl, u_ref))
             out["c_4d_u"].append(relative_l2_error(u_c, u_ref))
@@ -222,6 +239,8 @@ def _run_bimaterial_study() -> dict[str, Any]:
 
     id_b, id_c, id_c_comp = [], [], []
     ood_b, ood_c = [], []
+    id_raw_bi: list[dict[str, float]] = []
+    ood_raw_bi: list[dict[str, float]] = []
     t_on_b, t_on_c = [], []
     for la in th_id:
         rho_eff = (z1 + (10.0 ** float(la)) * z2) ** (1.0 / 3.0)
@@ -235,11 +254,15 @@ def _run_bimaterial_study() -> dict[str, Any]:
         id_b.append(relative_l2_error(ub, u_ref))
         id_c.append(relative_l2_error(uc, u_ref))
         id_c_comp.append(compliance_rel_error(float(f_glob @ uc), c_ref))
+        id_raw_bi.append({"la": float(la), "u_ref": float(np.max(np.abs(u_ref))), "u_b": float(np.max(np.abs(ub))), "u_c": float(np.max(np.abs(uc))), "c_ref": float(c_ref), "c_b": float(f_glob @ ub), "c_c": float(f_glob @ uc)})
     for la in th_ood:
         rho_eff = (z1 + (10.0 ** float(la)) * z2) ** (1.0 / 3.0)
-        u_ref, _, _ = solve_fem_3d_static_ref(m0, rho_eff, f_glob, fd, penal=3.0)
-        ood_b.append(relative_l2_error(tb.predict([float(la)]), u_ref))
-        ood_c.append(relative_l2_error(tc_sol.reconstruct_u_glob(float(la)), u_ref))
+        u_ref, c_ref, _ = solve_fem_3d_static_ref(m0, rho_eff, f_glob, fd, penal=3.0)
+        ub = tb.predict([float(la)])
+        uc = tc_sol.reconstruct_u_glob(float(la))
+        ood_b.append(relative_l2_error(ub, u_ref))
+        ood_c.append(relative_l2_error(uc, u_ref))
+        ood_raw_bi.append({"la": float(la), "u_ref": float(np.max(np.abs(u_ref))), "u_b": float(np.max(np.abs(ub))), "u_c": float(np.max(np.abs(uc))), "c_ref": float(c_ref), "c_b": float(f_glob @ ub), "c_c": float(f_glob @ uc)})
 
     tb_on = float(np.mean(t_on_b))
     tc_on = float(np.mean(t_on_c))
@@ -252,6 +275,8 @@ def _run_bimaterial_study() -> dict[str, Any]:
         "id_c_u": id_c,
         "ood_b_u": ood_b,
         "ood_c_u": ood_c,
+        "id_raw_sample": id_raw_bi[len(id_raw_bi) // 2],
+        "ood_raw_sample": ood_raw_bi[0],
         "summary": {
             "t_fem_single_s": t_fem_single,
             "Track B (C-HiDeNN 1D)": {
@@ -331,6 +356,24 @@ def run_h07(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    id_p = p_res["id"]
+    ood_p = p_res["ood"]
+    i_mid = len(id_p["th"]) // 2
+    o_hi = len(ood_p["th"]) - 1
+    bi_id = b_res["id_raw_sample"]
+    bi_ood = b_res["ood_raw_sample"]
+    raw_comparisons = [
+        make_raw_comparison_row(f"포아송비 ID ν={id_p['th'][i_mid]:.3f} |u|_max", "mm", "Track FEM", id_p["u_max_ref_mm"][i_mid], "Track B (C-HiDeNN 1D)", id_p["u_max_b_chi_mm"][i_mid], "국부 1D C-HiDeNN 패치 POD 보간 정합", fmt=".5f"),
+        make_raw_comparison_row(f"포아송비 ID ν={id_p['th'][i_mid]:.3f} |u|_max", "mm", "Track FEM", id_p["u_max_ref_mm"][i_mid], "Track C (4D A Priori)", id_p["u_max_c_4d_mm"][i_mid], "스냅샷 0회 + 3M×3M 갤러킨 재투영 보정", fmt=".5f"),
+        make_raw_comparison_row(f"포아송비 ID ν={id_p['th'][i_mid]:.3f} 컴플라이언스 C", "N·mm", "Track FEM", id_p["c_ref_Nmm"][i_mid], "Track B (C-HiDeNN 1D)", id_p["c_b_chi_Nmm"][i_mid], "7매듭 스냅샷 보간 정확도", fmt=".4f"),
+        make_raw_comparison_row(f"포아송비 ID ν={id_p['th'][i_mid]:.3f} 컴플라이언스 C", "N·mm", "Track FEM", id_p["c_ref_Nmm"][i_mid], "Track C (4D A Priori)", id_p["c_c_4d_Nmm"][i_mid], "무데이터 아핀 4D 분리 해", fmt=".4f"),
+        make_raw_comparison_row(f"포아송비 OOD ν={ood_p['th'][o_hi]:.2f} |u|_max", "mm", "Track FEM", ood_p["u_max_ref_mm"][o_hi], "Track B (C-HiDeNN 1D)", ood_p["u_max_b_chi_mm"][o_hi], "비압축성 근접 외삽 보간 오차", fmt=".5f"),
+        make_raw_comparison_row(f"포아송비 OOD ν={ood_p['th'][o_hi]:.2f} |u|_max", "mm", "Track FEM", ood_p["u_max_ref_mm"][o_hi], "Track C (4D A Priori)", ood_p["u_max_c_4d_mm"][o_hi], "물리 약형식 직접 풀이에 따른 외삽 거동", fmt=".5f"),
+        make_raw_comparison_row(f"이종재료 ID log10(α)={bi_id['la']:.2f} |u|_max", "mm", "Track FEM", bi_id["u_ref"], "Track B (C-HiDeNN 1D)", bi_id["u_b"], "고대비 이종재료 스냅샷 보간", fmt=".5f"),
+        make_raw_comparison_row(f"이종재료 ID log10(α)={bi_id['la']:.2f} |u|_max", "mm", "Track FEM", bi_id["u_ref"], "Track C (4D A Priori)", bi_id["u_c"], "고대비 2영역 4D 분리 근사 한계", fmt=".5f"),
+        make_raw_comparison_row(f"이종재료 OOD log10(α)={bi_ood['la']:.2f} C", "N·mm", "Track FEM", bi_ood["c_ref"], "Track B (C-HiDeNN 1D)", bi_ood["c_b"], "강성비 200배 외삽 오차", fmt=".3f"),
+    ]
+
     payload = {
         "bench_id": "H07",
         "gate_status": gate_overall,
@@ -338,6 +381,7 @@ def run_h07(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
         "gate_track_c_poisson": gate_c,
         "poisson_nu": p_res,
         "bimaterial": b_res,
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h07_param_1d_material_inn_td.json", payload)

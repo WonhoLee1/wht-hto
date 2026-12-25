@@ -11,6 +11,7 @@ from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -227,6 +228,25 @@ def run_h14(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    pt_id = (1.075, 0.325)
+    pt_ood = (1.38, 0.43)
+    raw_comparisons: list[dict[str, Any]] = []
+    for tag, pt, ref_u, ref_c in (
+        ("2D ID (1.075, 0.325)", pt_id, id_refs[pt_id][0], id_refs[pt_id][1]),
+        ("2D OOD (1.38, 0.43)", pt_ood, ood_refs[pt_ood][0], ood_refs[pt_ood][1]),
+    ):
+        u_ref_m = float(np.max(np.abs(ref_u)))
+        for lbl, pfn, cause in (
+            ("Track B (2D C-HiDeNN, 25)", lambda s, v: tb_chi.predict([s, v]), "25개 FEM 스냅샷 텐서곱 보간"),
+            ("Track B (2D Lagrange, 25)", lambda s, v: tb_lag.predict([s, v]), "25개 FEM 스냅샷 전역 다항식 보간"),
+            ("Track C 5D (Galerkin, 0)", lambda s, v: sol_5d.reconstruct_u_glob(s, v, mode="galerkin"), "스냅샷 0회 6항 아핀 3M×3M 갤러킨 직접 풀이"),
+            ("Track C 5D (2D Interp, 0)", lambda s, v: sol_5d.reconstruct_u_glob(s, v, mode="interp"), "스냅샷 0회 분리 PGD 매듭 보간"),
+        ):
+            up = pfn(*pt)
+            raw_comparisons.append(make_raw_comparison_row(f"{tag} |u|_max", "mm", "Track FEM", u_ref_m, lbl, float(np.max(np.abs(up))), cause, fmt=".5f"))
+            if lbl in ("Track B (2D C-HiDeNN, 25)", "Track C 5D (Galerkin, 0)"):
+                raw_comparisons.append(make_raw_comparison_row(f"{tag} 컴플라이언스 C", "N·mm", "Track FEM", float(ref_c), lbl, float(f_tip @ up), cause, fmt=".4f"))
+
     payload = {
         "bench_id": "H14",
         "gate_status": gate_overall,
@@ -236,6 +256,7 @@ def run_h14(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
         "n_train_knots": int(sx_train.size * nu_train.size),
         "n_id_pts": len(id_pts),
         "n_ood_pts": len(ood_pts),
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h14_param_2d_inn_vs_5d_apriori.json", payload)

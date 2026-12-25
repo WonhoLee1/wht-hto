@@ -27,6 +27,7 @@ from stage0_intent_catalog import (
     STAGE0_INTENT_CATALOG,
     extract_stage0_dual_gates,
     inject_intent_into_markdown,
+    inject_raw_comparison_into_markdown,
 )
 
 _BENCH_SPECS: list[tuple[str, str, str, str]] = [
@@ -68,7 +69,9 @@ def run_stage0_suite(output_dir: Path = STAGE0_DEFAULT_OUT, *, skip_existing: bo
     entries: list[dict[str, Any]] = []
     for bid, slug, title, tracks in _BENCH_SPECS:
         data = _load_or_run(slug, output_dir, skip_existing=skip_existing)
-        inject_intent_into_markdown(output_dir / f"{slug}.md", bid)
+        md_file = output_dir / f"{slug}.md"
+        inject_intent_into_markdown(md_file, bid)
+        inject_raw_comparison_into_markdown(md_file, list(data.get("raw_comparisons", [])))
         dual = extract_stage0_dual_gates(bid, data)
         entries.append(
             {

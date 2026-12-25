@@ -10,6 +10,7 @@ import numpy as np
 from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -97,6 +98,8 @@ def run_h09(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
 
     id_x_chi, id_x_lag = [], []
     ood_x_chi, ood_x_lag = [], []
+    x_id_raw: list[dict[str, float]] = []
+    x_ood_raw: list[dict[str, float]] = []
     t_on_x_chi_list, t_on_x_lag_list = [], []
     for x in th_x_id:
         ur = solve_fem_3d_static_ref(mesh, rho_ones, _smooth_load_at_x(mesh, float(x)), fd)[0]
@@ -108,10 +111,14 @@ def run_h09(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
         t_on_x_lag_list.append(float(time.perf_counter() - ts))
         id_x_chi.append(relative_l2_error(u_chi, ur))
         id_x_lag.append(relative_l2_error(u_lag, ur))
+        x_id_raw.append({"x": float(x), "u_ref": float(np.max(np.abs(ur))), "u_chi": float(np.max(np.abs(u_chi))), "u_lag": float(np.max(np.abs(u_lag)))})
     for x in th_x_ood:
         ur = solve_fem_3d_static_ref(mesh, rho_ones, _smooth_load_at_x(mesh, float(x)), fd)[0]
-        ood_x_chi.append(relative_l2_error(tb_x_chi.predict([float(x)]), ur))
-        ood_x_lag.append(relative_l2_error(tb_x_lag.predict([float(x)]), ur))
+        u_chi = tb_x_chi.predict([float(x)])
+        u_lag = tb_x_lag.predict([float(x)])
+        ood_x_chi.append(relative_l2_error(u_chi, ur))
+        ood_x_lag.append(relative_l2_error(u_lag, ur))
+        x_ood_raw.append({"x": float(x), "u_ref": float(np.max(np.abs(ur))), "u_chi": float(np.max(np.abs(u_chi))), "u_lag": float(np.max(np.abs(u_lag)))})
     t_on_b_x = float(np.mean(t_on_x_chi_list))
     t_on_b_x_lag = float(np.mean(t_on_x_lag_list))
 
@@ -202,6 +209,20 @@ def run_h09(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    xr_id = x_id_raw[len(x_id_raw) // 2]
+    xr_ood = x_ood_raw[-1]
+    pk_i = int(np.argmax(frf_id_ref))
+    r_pk = float(r_id[pk_i])
+    raw_comparisons = [
+        make_raw_comparison_row(f"하중 위치 ID θ_x={xr_id['x']:.2f} |u|_max", "mm", "Track FEM", xr_id["u_ref"], "Track B (C-HiDeNN 1D)", xr_id["u_chi"], "국부 1D 패치 하중 위치 보간", fmt=".5f"),
+        make_raw_comparison_row(f"하중 위치 OOD θ_x={xr_ood['x']:.2f} |u|_max", "mm", "Track FEM", xr_ood["u_ref"], "Track B (C-HiDeNN 1D)", xr_ood["u_chi"], "학습 범위 밖 외삽 오차(잔차 게이트 권장)", fmt=".5f"),
+        make_raw_comparison_row(f"하중 위치 OOD θ_x={xr_ood['x']:.2f} |u|_max", "mm", "Track FEM", xr_ood["u_ref"], "Track B (Lagrange)", xr_ood["u_lag"], "전역 다항식 외삽 발산", fmt=".5f"),
+        make_raw_comparison_row(f"공진 피크 FRF (ω/ω1={r_pk:.2f}) |f^T u|", "N·mm", "Exact Modal FRF", float(frf_id_ref[pk_i]), "Track B (Lagrange 11매듭)", float(np.abs(pred_id_lag[pk_i])), "극점 주변 Runge 진동 폭주", fmt=".3f"),
+        make_raw_comparison_row(f"공진 피크 FRF (ω/ω1={r_pk:.2f}) |f^T u|", "N·mm", "Exact Modal FRF", float(frf_id_ref[pk_i]), "Track B (C-HiDeNN 1D)", float(np.abs(pred_id_chi[pk_i])), "Runge 진동은 억제하나 극점 정보 부재", fmt=".3f"),
+        make_raw_comparison_row(f"공진 피크 FRF (ω/ω1={r_pk:.2f}) |f^T u|", "N·mm", "Exact Modal FRF", float(frf_id_ref[pk_i]), "Track C (4D Complex FRF)", float(pred_id_c[pk_i]), "방정식 극점 구조를 직접 품은 복소 갤러킨 해", fmt=".3f"),
+        make_raw_comparison_row(f"공진 OOD FRF (ω/ω1={float(r_ood[-1]):.2f}) |f^T u|", "N·mm", "Exact Modal FRF", float(frf_ood_ref[-1]), "Track C (4D Complex FRF)", float(pred_ood_c[-1]), "주파수 외삽 영역 물리 정합", fmt=".4f"),
+    ]
+
     payload = {
         "bench_id": "H09",
         "gate_status": gate_overall,
@@ -228,6 +249,7 @@ def run_h09(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             "track_c_online_ms": t_on_c * 1000.0,
             "gate": gate_c_frf,
         },
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h09_param_1d_load_and_frf_sweep.json", payload)

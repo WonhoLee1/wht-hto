@@ -11,6 +11,7 @@ from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -208,12 +209,24 @@ def run_h13(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    raw_comparisons = [
+        make_raw_comparison_row("박판 L/t=20 (8×2×2) 끝단 처짐 w", "mm", "Timoshenko 이론", w_timo, "P1 H8 FEM", thin_rows[0]["w_fem_mm"], "거친 격자 + 고세장비 전단 잠김 심화", fmt=".5f"),
+        make_raw_comparison_row("박판 L/t=20 (8×2×2) 끝단 처짐 w", "mm", "Timoshenko 이론", w_timo, "C-HiDeNN p=2 PCG", thin_rows[0]["w_pcg_p2_mm"], "이차 MLS 패치로 전단 잠김 대폭 완화", fmt=".5f"),
+        make_raw_comparison_row("박판 L/t=20 (32×4×4) 끝단 처짐 w", "mm", "Timoshenko 이론", w_timo, "P1 H8 FEM", thin_rows[-1]["w_fem_mm"], "선형 P1 H8 잔여 전단 잠김", fmt=".5f"),
+        make_raw_comparison_row("박판 L/t=20 (32×4×4) 끝단 처짐 w", "mm", "Timoshenko 이론", w_timo, "C-HiDeNN p=2 PCG", thin_rows[-1]["w_pcg_p2_mm"], "C-HiDeNN p=2 고차 굽힘 정확도 회복", fmt=".5f"),
+        make_raw_comparison_row("근비압축성 ν=0.30 (16×4×4) 처짐 w", "mm", "Timoshenko 이론", vol_rows[0]["w_timo_mm"], "P1 H8 FEM", vol_rows[0]["w_fem_mm"], "금속 구간(ν=0.30) 체적 잠김 미미", fmt=".5f"),
+        make_raw_comparison_row("근비압축성 ν=0.495 (16×4×4) 처짐 w", "mm", "Timoshenko 이론", vol_rows[-1]["w_timo_mm"], "P1 H8 FEM", vol_rows[-1]["w_fem_mm"], "완전 적분 변위 요소의 극한 체적 잠김", fmt=".5f"),
+        make_raw_comparison_row("근비압축성 ν=0.495 (16×4×4) 처짐 w", "mm", "Timoshenko 이론", vol_rows[-1]["w_timo_mm"], "C-HiDeNN p=2 PCG", vol_rows[-1]["w_p2_mm"], "고차 p=2 기저가 체적 잠김 상당 부분 완화", fmt=".5f"),
+        make_raw_comparison_row("근비압축성 ν=0.495 Track C 4D 처짐 w", "mm", "P1 H8 FEM", vol_rows[-1]["w_fem_mm"], "Track C 4D", vol_rows[-1]["w_4d_mm"], "동일 P1 이산화 기준 무데이터 4D 분리 정합", fmt=".5f"),
+    ]
+
     payload = {
         "bench_id": "H13",
         "gate_status": gate_overall,
         "gate_breakdown": {"thin_plate": gate_thin, "incompressible_locking": gate_lock},
         "thin_plate": {"L_over_t": L_p / t_p, "w_timo_mm": w_timo, "rows": thin_rows, "h_slopes": {"fem_p1": slope_fem, "pcg_p2": slope_p2}},
         "volumetric_locking": {"rows": vol_rows},
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h13_thin_plate_and_incompressible_locking.json", payload)

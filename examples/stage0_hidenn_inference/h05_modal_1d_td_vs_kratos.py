@@ -11,6 +11,7 @@ from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     modal_mac,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -95,6 +96,10 @@ def run_h05(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
                 "method": f"Track A modal_1d_td (M={m_b})",
                 "f1_hz": float(res_td.freqs_hz[0]),
                 "f1_ref_hz": float(freqs_ref[0]),
+                "f2_hz": float(res_td.freqs_hz[1]),
+                "f2_ref_hz": float(freqs_ref[1]),
+                "f3_hz": float(res_td.freqs_hz[2]),
+                "f3_ref_hz": float(freqs_ref[2]),
                 "f1_rel_err": float(f_err[0]),
                 "f23_rel_err": float(np.max(f_err[1:3])),
                 "mac_min": float(min(macs)),
@@ -122,6 +127,10 @@ def run_h05(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             "method": "Control: modal_cms (CB)",
             "f1_hz": float(f_cms[0]),
             "f1_ref_hz": float(freqs_ref[0]),
+            "f2_hz": float(f_cms[1]),
+            "f2_ref_hz": float(freqs_ref[1]),
+            "f3_hz": float(f_cms[2]),
+            "f3_ref_hz": float(freqs_ref[2]),
             "f1_rel_err": float(f_cms_err[0]),
             "f23_rel_err": float(np.max(f_cms_err[1:3])),
             "mac_min": 1.0,
@@ -159,6 +168,8 @@ def run_h05(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             "method": "Track A modal_1d_td (M=16)",
             "f1_hz": float(res_h_td.freqs_hz[0]),
             "f1_ref_hz": float(f_h_ref[0]),
+            "f2_hz": float(res_h_td.freqs_hz[1]),
+            "f2_ref_hz": float(f_h_ref[1]),
             "f1_rel_err": f1_h_err,
             "f23_rel_err": f23_h_err,
             "mac_min": mac_h,
@@ -227,12 +238,25 @@ def run_h05(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    cms_u = next(r for r in rows if "modal_cms" in r["method"])
+    hub_r = next(r for r in rows if r["case"] == "robot_hub_24x6x8")
+    raw_comparisons = [
+        make_raw_comparison_row("균일 보 24×6×6 f1", "Hz", "eigsh (Ref)", best_u["f1_ref_hz"], "modal_1d_td (M=20)", best_u["f1_hz"], "Rayleigh-Ritz 기저 절단에 따른 미세 상한 편향", fmt=".2f"),
+        make_raw_comparison_row("균일 보 24×6×6 f2", "Hz", "eigsh (Ref)", best_u["f2_ref_hz"], "modal_1d_td (M=20)", best_u["f2_hz"], "정사각 단면 중복 굽힘 모드 부공간 근사", fmt=".2f"),
+        make_raw_comparison_row("균일 보 24×6×6 f3", "Hz", "eigsh (Ref)", best_u["f3_ref_hz"], "modal_1d_td (M=20)", best_u["f3_hz"], "고차 분리 모드 상한 편향", fmt=".2f"),
+        make_raw_comparison_row("균일 보 24×6×6 f1", "Hz", "eigsh (Ref)", cms_u["f1_ref_hz"], "Craig-Bampton CMS", cms_u["f1_hz"], "12개 고정 경계 고유모드 축소로 정밀 재현", fmt=".2f"),
+        make_raw_comparison_row("균일 보 24×6×6 f2", "Hz", "eigsh (Ref)", cms_u["f2_ref_hz"], "Craig-Bampton CMS", cms_u["f2_hz"], "부분구조 축소 정확 정합", fmt=".2f"),
+        make_raw_comparison_row("이중 허브 링크 24×6×8 f1", "Hz", "eigsh (Ref)", hub_r["f1_ref_hz"], "modal_1d_td (M=16)", hub_r["f1_hz"], "고대비 비대칭 허브 국부 모드의 Rayleigh-Ritz 상한 편향", fmt=".2f"),
+        make_raw_comparison_row("이중 허브 링크 24×6×8 f2", "Hz", "eigsh (Ref)", hub_r["f2_ref_hz"], "modal_1d_td (M=16)", hub_r["f2_hz"], "고대비 2차 모드 분리 기저 한계", fmt=".2f"),
+    ]
+
     payload = {
         "bench_id": "H05",
         "gate_status": gate_overall,
         "fem_time_s": t_fem,
         "kratos_f1_rel_err_lumped_vs_consistent": kratos_f1_err,
         "results": rows,
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h05_modal_1d_td_vs_kratos.json", payload)

@@ -777,3 +777,80 @@ def extract_stage0_dual_gates(bench_id: str, data: dict[str, Any]) -> dict[str, 
         "strict_gate": strict_gate,
         "strict_reason": "-",
     }
+
+
+def _escape_raw_md_cell(val: Any) -> str:
+    return str(val).replace("|", "\\|").replace("\n", " ")
+
+
+def format_raw_comparison_table(raw_rows: list[dict[str, Any]]) -> tuple[list[str], list[list[str]]]:
+    """Format canonical ``raw_comparisons`` entries into Markdown/HTML table headers and rows."""
+    headers = [
+        "비교 항목 (물리량 · 단위)",
+        "기준값 Ref",
+        "비교값 Test",
+        "절대차 Δ (Test - Ref)",
+        "상대오차 / 정확도",
+        "차이 원인 요약",
+    ]
+    rows: list[list[str]] = []
+    for r in raw_rows:
+        fmt = str(r.get("fmt", ".4f"))
+        unit = str(r.get("unit", ""))
+        item_label = f"{r['item']} ({unit})" if unit else str(r["item"])
+        ref_v = float(r["ref_val"])
+        test_v = float(r["test_val"])
+        delta_v = float(r["delta"])
+        rel_pct = float(r["rel_err_pct"])
+        acc_pct = float(r["accuracy_pct"])
+
+        ref_s = f"{r['ref_label']}: {format(ref_v, fmt)}"
+        test_s = f"{r['test_label']}: {format(test_v, fmt)}"
+        delta_fmt = f"+{fmt}" if not fmt.startswith("+") else fmt
+        delta_s = format(delta_v, delta_fmt)
+        if 0.0 < rel_pct < 1e-3:
+            err_s = f"{rel_pct:.2e}% ({acc_pct:.4f}%)"
+        elif rel_pct == 0.0:
+            err_s = "0.000% (100.00%)"
+        else:
+            err_s = f"{rel_pct:.3f}% ({acc_pct:.2f}%)"
+        rows.append([item_label, ref_s, test_s, delta_s, err_s, str(r["cause"])])
+    return headers, rows
+
+
+def render_raw_comparison_markdown(raw_rows: list[dict[str, Any]]) -> str:
+    """Render the ``## 3-0. 원시 물리량 1:1 대조표`` Markdown section from ``raw_comparisons``."""
+    if not raw_rows:
+        return ""
+    headers, rows = format_raw_comparison_table(raw_rows)
+    lines: list[str] = [
+        "## 3-0. 원시 물리량 1:1 대조표 (기준값 vs 비교값 vs 절대차 Δ)",
+        "",
+        "| " + " | ".join(_escape_raw_md_cell(h) for h in headers) + " |",
+        "| " + " | ".join(["---"] * len(headers)) + " |",
+    ]
+    for row in rows:
+        lines.append("| " + " | ".join(_escape_raw_md_cell(c) for c in row) + " |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def inject_raw_comparison_into_markdown(md_path: Path, raw_rows: list[dict[str, Any]]) -> bool:
+    """Idempotently insert or replace ``## 3-0. 원시 물리량 1:1 대조표`` before ``## 3. 정량 비교 결과표``."""
+    if not raw_rows or not md_path.exists():
+        return False
+    text = md_path.read_text(encoding="utf-8")
+    marker_3 = "## 3. 정량 비교 결과표"
+    if marker_3 not in text:
+        return False
+    block = render_raw_comparison_markdown(raw_rows).rstrip() + "\n\n"
+    existing_re = re.compile(
+        r"## 3-0\. 원시 물리량 1:1 대조표.*?(?=## 3\. 정량 비교 결과표)",
+        re.DOTALL,
+    )
+    if existing_re.search(text):
+        updated = existing_re.sub(block, text, count=1)
+    else:
+        updated = text.replace(marker_3, block + marker_3, 1)
+    md_path.write_text(updated, encoding="utf-8")
+    return True

@@ -208,3 +208,14 @@
 - `tests/test_studio_all_in_one.py` 3건 신설(`3 passed in 3.60s`).
 - 검증: `node --check` (`api.js`, `main.js`) OK, `ruff check src tests examples app` `0` errors, `BOM_FILES: 0`, 라이브 `uvicorn` HTTP 스모크 `ALL-IN-ONE SMOKE OK: n_html=34 track_e_basis=6 track_e_err=1.38e-07 track_d_pcg=70 leak=0.0`, 전체 비-CUDA 회귀 **`204 passed, 2 deselected in 262.42s`** (`32개` 모듈).
 - `docs/MASTER_PLAN_PRD_TDD.md` (`v3.14.0`), `AGENTS.md`, `README.md` 동기화 완료.
+
+## Turn 54 — Stage 0 (`H01~H16`) 원시 물리량 1:1 대조표 전면 반영 (`v3.15.0`)
+- `common_fe_bench.py`: `make_raw_comparison_row()`(FP64 `ref_val`, `test_val`, `delta`, `rel_err_pct`, `accuracy_pct`, `cause`) + `mathtext.fontset="dejavusans"`.
+- `stage0_intent_catalog.py` / `run_stage0_suite.py`: `format_raw_comparison_table()`, `render_raw_comparison_markdown()`, `inject_raw_comparison_into_markdown()`(`## 3-0. 원시 물리량 1:1 대조표`) 자동 삽입.
+- `benchmark_report_html.py` / `benchmark_guides.py`: `BenchmarkReportSpec.extra_tables` 추가 → 16개 Stage 0 HTML 가이드(`/portal/index.html`)에 원시 물리량 1:1 대조표 노출.
+- `h01~h16_*.py` 전수 실측 재실행(2m57s, Zero-Mocking): `raw_comparisons` 5~21행 유한 FP64 검증 완료. `H07`은 `Track C` `N_be=50.0` 경계값으로 `Conditional-Go`(정확도 변동 없음). Dual-Gate 주력 **`Go 13 · Cond 3 · No-Go 0`**, 극한·대조 **`Go 4 · Cond 6 · No-Go 6`**.
+- `tests/test_stage0_fe_benchmarks.py`: 16종 `raw_comparisons` 유한성·MD/HTML 표 존재 검증 추가 (`15 passed in 7.88s`, `ruff` 0, `BOM_FILES: 0`).
+
+## Turn 55 — Stage P (`P01~P12`) 대표 기구설계 12종 파라메트릭 DOE · 최적화 실증 스위트 준비
+- `dev_log/plan_mechanical_doe_opt_12benchmarks_20261225.md` 신설: 1예제 = 2종 보고서(`Report A: DOE 비교` + `Report B: 최적화 비교`) + 4패널 `pasteljet` 대시보드 + `34→46 HTML` 포털 확장 규격 및 12종 라인업(`P01~P12`) 정의.
+- `examples/stage_p_mechanical_doe_opt/common_mech_doe.py` 공용 하니스 및 `tests/test_stage_p_harness.py` 신설 (`ruff` 0, **`1 passed in 3.47s`**, `BOM_FILES: 0`).

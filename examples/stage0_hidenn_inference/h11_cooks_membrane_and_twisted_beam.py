@@ -12,6 +12,7 @@ from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -380,6 +381,16 @@ def run_h11(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    raw_comparisons = [
+        make_raw_comparison_row("Cook's Membrane 4×1×4 tip u_z", "mm", "평면응력 문헌 참고", cook_ref_uz, "BF Hex8 (4×1×4)", float(cook_rows[0]["tip_uz"]), "거친 왜곡 사다리꼴 P1 요소 전단 잠김", fmt=".4f"),
+        make_raw_comparison_row("Cook's Membrane 24×1×24 tip u_z", "mm", "평면응력 문헌 참고", cook_ref_uz, "BF Hex8 (24×1×24)", cook_fine_uz, "3D t=1.0 슬랩 세분화 수렴(문헌은 2D 평면응력)", fmt=".4f"),
+        make_raw_comparison_row("Cook's Membrane r-Adapt 8×1×8 tip u_z", "mm", "BF Hex8 (8×1×8)", float(cook_rows[1]["tip_uz"]), "r-Adapt 5스텝", tip_uz_radapt, "+dC/dX 내부 절점 이동으로 이산화 유연성 개선", fmt=".4f"),
+        make_raw_comparison_row("Cook's Membrane Track A+ITD tip u_z", "mm", "BF Hex8 (24×1×24)", cook_fine_uz, "Track A+ITD (24×1×30)", cook_itd_uz, "직교 배경격자 서브-셀 SDF 근사 (누설 0.0 mm)", fmt=".4f"),
+        make_raw_comparison_row("Twisted Beam In-plane (P_z) u_z", "mm", "MacNeal-Harder Ref", ref_pz_in, "BF Hex8 (48×4×2)", float(tw_rows[-1]["inplane_uz"]), "90° 비틀림 선형 Hex8 잔여 잠김(Kratos 기계 정밀도 일치)", fmt=".6f"),
+        make_raw_comparison_row("Twisted Beam Out-plane (P_y) u_y", "mm", "MacNeal-Harder Ref", ref_py_out, "BF Hex8 (48×4×2)", float(tw_rows[-1]["outplane_uy"]), "면외 굽힘-비틀림 연성 거동", fmt=".6f"),
+        make_raw_comparison_row("Twisted Beam In-plane Track A+ITD u_z", "mm", "BF Hex8 (48×4×2)", float(tw_rows[-1]["inplane_uz"]), "Track A+ITD (24×8×8)", tw_itd_uz, "축 회전 박판의 직교 서브-셀 전단 강성 오차(BF 권장)", fmt=".6f"),
+    ]
+
     payload = {
         "bench_id": "H11",
         "gate_status": gate_overall,
@@ -412,6 +423,7 @@ def run_h11(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
                 "elapsed_s": sol_tw_itd.elapsed_s,
             },
         },
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h11_cooks_membrane_and_twisted_beam.json", payload)

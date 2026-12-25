@@ -12,6 +12,7 @@ from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -194,6 +195,14 @@ def run_h12(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             kr = run_kratos_unstructured_static_verification(um, fg, fixed_dofs=fd)
             kr_err = relative_l2_error(kr.u_glob, u_glob)
 
+        in_node_mask = np.isclose(rn, a, atol=1e-6)
+        ur_n = np.hypot(u_glob[0::3], u_glob[1::3])
+        ur_inner_num = float(np.mean(ur_n[in_node_mask]))
+        ur_inner_ex = float(np.mean(ex_n["u_r"][in_node_mask]))
+        r_inner_ring = float(np.min(re_c))
+        ring_mask = np.isclose(re_c, r_inner_ring, atol=1e-6)
+        ex_ring = _lame_exact(np.array([r_inner_ring]), a=a, b=b, p_i=p_i, E0=E0, nu=nu)
+
         bf_rows.append(
             {
                 "mesh": f"{nr}×{nt}×{nz}",
@@ -203,6 +212,15 @@ def run_h12(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
                 "sig_r_l2": sr_l2,
                 "sig_t_l2": st_l2,
                 "vm_l2": vm_l2,
+                "ur_inner_exact_mm": ur_inner_ex,
+                "ur_inner_num_mm": ur_inner_num,
+                "r_ring_mm": r_inner_ring,
+                "sig_r_ring_exact_mpa": float(ex_ring["sig_r"][0]),
+                "sig_r_ring_num_mpa": float(np.mean(sr_c[ring_mask])),
+                "sig_t_ring_exact_mpa": float(ex_ring["sig_t"][0]),
+                "sig_t_ring_num_mpa": float(np.mean(st_c[ring_mask])),
+                "vm_ring_exact_mpa": float(ex_ring["vm"][0]),
+                "vm_ring_num_mpa": float(np.mean(vm_c[ring_mask])),
                 "kratos_u_l2": kr_err,
             }
         )
@@ -259,7 +277,19 @@ def run_h12(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             + u_itd[3 * eval_nodes + 1] * (yq[eval_nodes] / r_nodes[eval_nodes])
         )
         u_itd_err = relative_l2_error(ur_itd, ex_ev["u_r"])
-        itd_rows.append({"mesh": f"{n_xy}×{n_xy}×2", "n_dof": bg.n_dof, "u_r_l2": u_itd_err, "bc_leak": leak, "elapsed_s": sol.elapsed_s})
+        i_min_ev = int(np.argmin(r_nodes[eval_nodes]))
+        itd_rows.append(
+            {
+                "mesh": f"{n_xy}×{n_xy}×2",
+                "n_dof": bg.n_dof,
+                "u_r_l2": u_itd_err,
+                "r_sample_mm": float(r_nodes[eval_nodes][i_min_ev]),
+                "ur_sample_exact_mm": float(ex_ev["u_r"][i_min_ev]),
+                "ur_sample_itd_mm": float(ur_itd[i_min_ev]),
+                "bc_leak": leak,
+                "elapsed_s": sol.elapsed_s,
+            }
+        )
         if n_xy == 24:
             vis_itd = (bg, vf, r_nodes[eval_nodes], ur_itd)
 
@@ -349,6 +379,17 @@ def run_h12(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    bf_c, bf_f = bf_rows[0], bf_rows[-1]
+    itd_f = itd_rows[-1]
+    raw_comparisons = [
+        make_raw_comparison_row("내벽(r=20 mm) 반경 변위 u_r(a)", "mm", "Lamé 해석해", bf_c["ur_inner_exact_mm"], "BF Hex8 (4×6×2)", bf_c["ur_inner_num_mm"], "거친 곡면 다각형 근사", fmt=".5f"),
+        make_raw_comparison_row("내벽(r=20 mm) 반경 변위 u_r(a)", "mm", "Lamé 해석해", bf_f["ur_inner_exact_mm"], "BF Hex8 (16×24×2)", bf_f["ur_inner_num_mm"], "Q4 가우스 압력 적분 + O(h^2) 세분화 수렴", fmt=".5f"),
+        make_raw_comparison_row(f"내벽 인접(r={bf_f['r_ring_mm']:.2f}) 반경 응력 σ_r", "MPa", "Lamé 해석해", bf_f["sig_r_ring_exact_mpa"], "BF Hex8 (16×24×2)", bf_f["sig_r_ring_num_mpa"], "요소 중심 응력(내압 -100 MPa 경계 인접)", fmt=".3f"),
+        make_raw_comparison_row(f"내벽 인접(r={bf_f['r_ring_mm']:.2f}) 원주 응력 σ_θ", "MPa", "Lamé 해석해", bf_f["sig_t_ring_exact_mpa"], "BF Hex8 (16×24×2)", bf_f["sig_t_ring_num_mpa"], "원통 허브 인장 후프 응력 정합", fmt=".3f"),
+        make_raw_comparison_row(f"내벽 인접(r={bf_f['r_ring_mm']:.2f}) 등가 응력 σ_vM", "MPa", "Lamé 해석해", bf_f["vm_ring_exact_mpa"], "BF Hex8 (16×24×2)", bf_f["vm_ring_num_mpa"], "세분화로 이론 차수 O(h^1) 수렴", fmt=".3f"),
+        make_raw_comparison_row(f"직교 배경격자(r={itd_f['r_sample_mm']:.2f}) u_r", "mm", "Lamé 해석해", itd_f["ur_sample_exact_mm"], "Track A+ITD (24×24×2)", itd_f["ur_sample_itd_mm"], "직교 절점 대역 내압 근사 투영 오차(누설 0.0)", fmt=".5f"),
+    ]
+
     payload = {
         "bench_id": "H12",
         "gate_status": gate_overall,
@@ -357,6 +398,7 @@ def run_h12(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
         "body_fitted_rows": bf_rows,
         "h_convergence_slopes": {"u_r": slope_u, "sig_vm": slope_vm},
         "track_a_itd_rows": itd_rows,
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h12_lame_3d_cylinder_exact.json", payload)

@@ -10,6 +10,7 @@ import numpy as np
 from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
+    make_raw_comparison_row,
     measure_peak_memory_bytes,
     relative_l2_error,
     save_stage0_json,
@@ -156,6 +157,12 @@ def run_h06(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             "n_steps": int(g_sig.size),
             "n_slabs": n_slabs,
             "modes_per_slab": m_slab,
+            "energy_l2_ref_Nmm": float(np.linalg.norm(w_fem)),
+            "energy_l2_pred_Nmm": float(np.linalg.norm(w_pgd)),
+            "peak_work_ref_Nmm": float(np.max(w_fem)),
+            "peak_work_pred_Nmm": float(np.max(w_pgd)),
+            "peak_disp_ref_mm": float(np.max(np.abs(u_ref_peak))),
+            "peak_disp_pred_mm": float(np.max(np.abs(u_pgd_last))),
             "energy_rel_err": e_err,
             "peak_disp_rel_err": peak_err,
             "peak_u_l2": relative_l2_error(u_pgd_last, u_ref_peak),
@@ -230,10 +237,33 @@ def run_h06(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    raw_comparisons = []
+    for r in rows:
+        tag = f"{r['case']} ({r['n_slabs']}×{r['modes_per_slab']})"
+        raw_comparisons.append(
+            make_raw_comparison_row(
+                f"{tag} 피크 일 |f^T u|_max", "N·mm", "Full Newmark", r["peak_work_ref_Nmm"], "4D ST-PGD", r["peak_work_pred_Nmm"],
+                "시간 슬랩 분할 및 모드 절단 근사", fmt=".4f",
+            )
+        )
+        raw_comparisons.append(
+            make_raw_comparison_row(
+                f"{tag} 피크 변위 |u|_max", "mm", "Full Newmark", r["peak_disp_ref_mm"], "4D ST-PGD", r["peak_disp_pred_mm"],
+                "피크 시점 3D 변위장 분리 복원 오차", fmt=".5f",
+            )
+        )
+        raw_comparisons.append(
+            make_raw_comparison_row(
+                f"{tag} 에너지 L2 노름 ||w||_2", "N·mm", "Full Newmark", r["energy_l2_ref_Nmm"], "4D ST-PGD", r["energy_l2_pred_Nmm"],
+                "급충격 비분리 고주파 잔차 누적 정도(4×8 착지 매우 우수)", fmt=".3f",
+            )
+        )
+
     payload = {
         "bench_id": "H06",
         "gate_status": gate_overall,
         "results": rows,
+        "raw_comparisons": raw_comparisons,
         "long_horizon_compression": {
             "n_steps": n_long,
             "dense_4d_mb": dense_mb,

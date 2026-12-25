@@ -76,6 +76,7 @@ class BenchmarkReportSpec:
     qa_items: list[QaItem]
     caveats: list[str] = field(default_factory=list)
     nav_links: list[tuple[str, str]] = field(default_factory=list)
+    extra_tables: list[tuple[str, list[str], list[list[str]]]] = field(default_factory=list)
 
 
 _BASE_CSS: str = """
@@ -412,6 +413,20 @@ class BenchmarkHtmlReportBuilder:
             "<tr>" + "".join(f"<td>{_esc(cell)}</td>" for cell in row) + "</tr>"
             for row in spec.table_rows
         )
+        extra_tables_html = ""
+        for t_title, t_headers, t_rows in spec.extra_tables:
+            e_th = "".join(f"<th>{_esc(h)}</th>" for h in t_headers)
+            e_tr = "".join(
+                "<tr>" + "".join(f"<td>{_esc(cell)}</td>" for cell in row) + "</tr>"
+                for row in t_rows
+            )
+            extra_tables_html += (
+                '<section class="section">'
+                f"<h2>{_esc(t_title)}</h2>"
+                '<div class="table-wrap">'
+                f"<table><thead><tr>{e_th}</tr></thead><tbody>{e_tr}</tbody></table>"
+                "</div></section>"
+            )
         how_html = "".join(f"<li>{_esc(item)}</li>" for item in spec.how_to_read)
         qa_html = "".join(
             f'<div class="qa-item">'
@@ -469,6 +484,8 @@ class BenchmarkHtmlReportBuilder:
       <h2>3. 결과 그림 (PNG 클릭 시 원본 크기 보기)</h2>
       {fig_html}
     </section>
+
+    {extra_tables_html}
 
     <section class="section">
       <h2>4. {_esc(spec.table_title)}</h2>

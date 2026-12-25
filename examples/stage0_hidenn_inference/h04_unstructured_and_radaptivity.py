@@ -13,6 +13,7 @@ from common_fe_bench import (
     compliance_rel_error,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -265,6 +266,29 @@ def run_h04(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    raw_comparisons = [
+        make_raw_comparison_row(
+            "Body-Fitted r-Adapt 컴플라이언스 C", "N·mm", "BF Init", float(sol0["compliance_Nmm"]), "BF r-Adapted", float(radapt.final_compliance_Nmm),
+            "포텐셜 에너지 Π=-C/2 감소를 위한 +dC/dX 절점 재배치(수용 5스텝)", fmt=".4f",
+        ),
+        make_raw_comparison_row(
+            "Body-Fitted r-Adapt 응력집중계수 K_t", "-", "BF Init", kt_init, "BF r-Adapted", kt_adapt,
+            "홀 주변 내부 절점 재배치에 따른 국부 요소 응력 변화(홀 경계 고정)", fmt=".3f",
+        ),
+        make_raw_comparison_row(
+            "직교 배경격자 +ITD 컴플라이언스 C (Subcell)", "N·mm", "BF r-Adapted", float(radapt.final_compliance_Nmm), "A+ITD Subcell", float(sol_itd_sub.compliance_Nmm),
+            "거친 20×2×12 직교 격자의 원형 홀 절단 셀 이산화 오차", fmt=".4f",
+        ),
+        make_raw_comparison_row(
+            "직교 배경격자 +ITD 컴플라이언스 C (Binary)", "N·mm", "BF r-Adapted", float(radapt.final_compliance_Nmm), "A+ITD Binary", float(sol_itd_bin.compliance_Nmm),
+            "계단형(0/1) 이진 홀 근사의 형상 이산화 오차", fmt=".4f",
+        ),
+        make_raw_comparison_row(
+            "배경 서브-셀 FEM vs +ITD 컴플라이언스 C", "N·mm", "BG Subcell FEM", c_bg_ref, "A+ITD Subcell", float(sol_itd_sub.compliance_Nmm),
+            "동일 배경격자에서 +ITD 블렌딩 강제 BC 정합(누설 0.0 mm)", fmt=".4f",
+        ),
+    ]
+
     payload = {
         "bench_id": "H04",
         "gate_status": gate_overall,
@@ -290,6 +314,7 @@ def run_h04(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
             "bc_leak_mm": bc_leak_itd,
         },
         "morphed_grid_1d_c_Nmm": float(sol_mg.compliance_Nmm),
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h04_unstructured_and_radaptivity.json", payload)

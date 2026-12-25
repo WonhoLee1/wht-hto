@@ -12,6 +12,7 @@ from common_fe_bench import (
     compliance_rel_error,
     evaluate_stage0_exit_gate,
     get_default_cmap_name,
+    make_raw_comparison_row,
     save_stage0_json,
     save_stage0_markdown_report,
     setup_stage0_matplotlib,
@@ -32,13 +33,13 @@ from wht_hto.verification.connectivity_gate import check_and_clean_connectivity
 from wht_hto.visualization.solid_voxel_plot import render_voxel_blocks_3d
 
 
-def _eval_fem_compliance(mesh: StructuredHexMesh3D, rho_3d: np.ndarray, f_glob: np.ndarray, fixed_dofs: np.ndarray) -> float:
+def _eval_fem_static(mesh: StructuredHexMesh3D, rho_3d: np.ndarray, f_glob: np.ndarray, fixed_dofs: np.ndarray) -> tuple[float, float]:
     free = np.ones(mesh.n_dof, dtype=bool)
     free[fixed_dofs] = False
     fi = np.flatnonzero(free)
     k = mesh.assemble_K(rho_3d, penal=3.0)[fi][:, fi].tocsc()
     u_f = splu(k).solve(f_glob[fi])
-    return float(f_glob[fi] @ u_f)
+    return float(f_glob[fi] @ u_f), float(np.max(np.abs(u_f)))
 
 
 def run_h10(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
@@ -76,9 +77,9 @@ def run_h10(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     res_td = _make_prob().solve(vol_frac=vf_tgt, n_iter=20, optimizer="oc", solver_mode="hidenn_td", inn_enhanced=True, pgd_n_modes=12)
     t_td_s = float(time.perf_counter() - t0)
 
-    c_ref = _eval_fem_compliance(mesh, res_fem.rho_3d, f_glob, fd)
-    c_pcg_on_fem = _eval_fem_compliance(mesh, res_pcg.rho_3d, f_glob, fd)
-    c_td_on_fem = _eval_fem_compliance(mesh, res_td.rho_3d, f_glob, fd)
+    c_ref, u_ref_max = _eval_fem_static(mesh, res_fem.rho_3d, f_glob, fd)
+    c_pcg_on_fem, u_pcg_max = _eval_fem_static(mesh, res_pcg.rho_3d, f_glob, fd)
+    c_td_on_fem, u_td_max = _eval_fem_static(mesh, res_td.rho_3d, f_glob, fd)
 
     kratos_iou = None
     if is_kratos_available():
@@ -101,8 +102,8 @@ def run_h10(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     res_warm = _make_prob().solve(vol_frac=vf_test, n_iter=10, optimizer="oc", solver_mode="hidenn_pcg", use_chidenn=False, warm_start_rho=rho_zero_shot)
     t_warm_s = float(time.perf_counter() - t0)
 
-    c_zs_fem = _eval_fem_compliance(mesh, rho_zero_shot, f_glob, fd)
-    c_warm_fem = _eval_fem_compliance(mesh, res_warm.rho_3d, f_glob, fd)
+    c_zs_fem, u_zs_max = _eval_fem_static(mesh, rho_zero_shot, f_glob, fd)
+    c_warm_fem, u_warm_max = _eval_fem_static(mesh, res_warm.rho_3d, f_glob, fd)
     conn_zs = bool(check_and_clean_connectivity(rho_zero_shot, solid_threshold=0.45).hubs_connected_26)
 
     # Compare pure zero-shot binary compliance/volume violation vs physics-refined warm-start
@@ -185,16 +186,28 @@ def run_h10(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
 
+    raw_comparisons = [
+        make_raw_comparison_row("최종 위상 강성 C_FEM", "N·mm", "Track FEM (20 iter)", c_ref, "Track A hidenn_pcg (20)", c_pcg_on_fem, "0 B 3D K 행렬-프리 PCG로 완전 일치(IoU 100%)", fmt=".4f"),
+        make_raw_comparison_row("최종 위상 강성 C_FEM", "N·mm", "Track FEM (20 iter)", c_ref, "Track A hidenn_td (20)", c_td_on_fem, "INN ON 분리 PGD-ALS 루프 누적 오차", fmt=".4f"),
+        make_raw_comparison_row("최종 위상 강성 C_FEM", "N·mm", "Track FEM (20 iter)", c_ref, "Track B Warm+PCG (10)", c_warm_fem, "0.37 ms 초기해 + 물리 10회 마감으로 고정밀 수렴", fmt=".4f"),
+        make_raw_comparison_row("최종 위상 강성 C_FEM", "N·mm", "Track FEM (20 iter)", c_ref, "Pure Zero-Shot (0 iter)", c_zs_fem, "물리 반복 생략으로 강성·체적 심각 괴리(단독 금지)", fmt=".4f"),
+        make_raw_comparison_row("최종 위상 최대 변위 |u|_max", "mm", "Track FEM (20 iter)", u_ref_max, "Track A hidenn_pcg (20)", u_pcg_max, "동일 FEM 검증 시 변위장 완전 일치", fmt=".5f"),
+        make_raw_comparison_row("최종 위상 최대 변위 |u|_max", "mm", "Track FEM (20 iter)", u_ref_max, "Track B Warm+PCG (10)", u_warm_max, "물리 반복 10회로 처짐 정합 회복", fmt=".5f"),
+        make_raw_comparison_row("최종 위상 최대 변위 |u|_max", "mm", "Track FEM (20 iter)", u_ref_max, "Pure Zero-Shot (0 iter)", u_zs_max, "얇은 하중 경로 열화로 변위 크게 증가", fmt=".5f"),
+    ]
+
     payload = {
         "bench_id": "H10",
         "gate_status": gate_overall,
         "kratos_only_iou_vs_fem": kratos_iou,
         "c_fem_ref_Nmm": c_ref,
-        "track_a_pcg": {**pcg_metrics, "elapsed_s": t_pcg_s, "gate": gate_pcg},
-        "track_a_td": {**td_metrics, "elapsed_s": t_td_s, "gate": evaluate_stage0_exit_gate("to_loop", td_metrics)},
-        "track_b_warm_plus_pcg": {**warm_metrics, "vol_err": vf_warm_err, "elapsed_s": t_warm_s, "gate": gate_warm},
+        "u_fem_max_ref_mm": u_ref_max,
+        "track_a_pcg": {**pcg_metrics, "c_fem_Nmm": c_pcg_on_fem, "u_max_mm": u_pcg_max, "elapsed_s": t_pcg_s, "gate": gate_pcg},
+        "track_a_td": {**td_metrics, "c_fem_Nmm": c_td_on_fem, "u_max_mm": u_td_max, "elapsed_s": t_td_s, "gate": evaluate_stage0_exit_gate("to_loop", td_metrics)},
+        "track_b_warm_plus_pcg": {**warm_metrics, "c_fem_Nmm": c_warm_fem, "u_max_mm": u_warm_max, "vol_err": vf_warm_err, "elapsed_s": t_warm_s, "gate": gate_warm},
         "track_fem_elapsed_s": t_fem_s,
-        "control_pure_zero_shot": {**zs_metrics, "elapsed_s": t_zs_s, "note": "Zero physics iterations (NEVER allowed for certification)"},
+        "control_pure_zero_shot": {**zs_metrics, "c_fem_Nmm": c_zs_fem, "u_max_mm": u_zs_max, "elapsed_s": t_zs_s, "note": "Zero physics iterations (NEVER allowed for certification)"},
+        "raw_comparisons": raw_comparisons,
         "elapsed_s": float(time.perf_counter() - t_all),
     }
     json_path = save_stage0_json(output_dir / "h10_to_loop_surrogate_gate.json", payload)

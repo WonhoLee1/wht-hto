@@ -1377,6 +1377,13 @@ def _build_stage0_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, st
         png_name = f"{slug}.png"
         intent = intent_catalog[bid]
         tbl_headers, tbl_rows = _parse_md_comparison_table(stage0_dir / md_name)
+        raw_rows = list(data.get("raw_comparisons", []))
+        extra_tables: list[tuple[str, list[str], list[list[str]]]] = []
+        if raw_rows:
+            raw_h, raw_r = intent_mod.format_raw_comparison_table(raw_rows)
+            extra_tables.append(
+                (f"{bid} 원시 물리량 1:1 대조표 (기준값 Ref vs 비교값 Test vs 절대차 Δ)", raw_h, raw_r)
+            )
         if not tbl_headers or not tbl_rows:
             tbl_headers = ["항목", "값"]
             tbl_rows = [
@@ -1429,6 +1436,7 @@ def _build_stage0_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, st
                 "Pure Zero-Shot INN-TD 출력은 어떤 경우에도 최종 구조 인증에 단독 사용할 수 없습니다.",
             ],
             nav_links=_nav_for(bid, "stage0"),
+            extra_tables=extra_tables,
         )
         out_html = builder.render_report(stage0_dir / html_name, spec)
         html_paths.append(out_html)

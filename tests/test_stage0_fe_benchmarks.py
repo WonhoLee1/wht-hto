@@ -106,6 +106,22 @@ def test_stage0_generated_artifacts_png_md_json() -> None:
         assert refs, f"No embedded PNG image in {mp}"
         for ref in refs:
             assert (out_dir / ref).exists(), f"Broken PNG link {ref!r} in {mp}"
+        if slug != "stage0_scorecard":
+            import json
+
+            jdata = json.loads(jp.read_text(encoding="utf-8"))
+            raw_rows = jdata.get("raw_comparisons")
+            assert isinstance(raw_rows, list) and len(raw_rows) >= 4, f"Missing raw_comparisons in {jp}"
+            for r in raw_rows:
+                for k in ("ref_val", "test_val", "delta", "rel_err_pct", "accuracy_pct"):
+                    assert np.isfinite(float(r[k])), f"Non-finite {k} in {jp}: {r}"
+                for k in ("item", "ref_label", "test_label", "cause"):
+                    assert str(r.get(k, "")).strip(), f"Empty {k} in {jp}: {r}"
+            assert "## 3-0. 원시 물리량 1:1 대조표" in md_text, f"Missing raw comparison table in {mp}"
+
+    h15_html = out_dir / "h15_track_d_sweep_guide.html"
+    assert h15_html.exists()
+    assert "원시 물리량 1:1 대조표" in h15_html.read_text(encoding="utf-8")
 
 
 @pytest.mark.kratos

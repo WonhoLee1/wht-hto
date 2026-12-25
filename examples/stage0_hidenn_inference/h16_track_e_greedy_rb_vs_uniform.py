@@ -10,6 +10,7 @@ import numpy as np
 from common_fe_bench import (
     STAGE0_DEFAULT_OUT,
     evaluate_stage0_exit_gate,
+    make_raw_comparison_row,
     relative_l2_error,
     save_stage0_json,
     save_stage0_markdown_report,
@@ -350,6 +351,27 @@ def run_h16(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
     fig.savefig(png_path, bbox_inches="tight")
     plt.close(fig)
 
+    u_1d_ref, _ = _solve_fem(1.0, 0.47)
+    u_1d_b = tb_1d.predict([0.47])
+    u_1d_e = rb_1d.predict([0.47])
+    u_2d_id_ref, _ = _solve_fem(1.075, 0.325)
+    u_2d_id_b = tb_2d.predict([1.075, 0.325])
+    u_2d_id_e = rb_2d.predict([1.075, 0.325])
+    u_2d_ood_ref, _ = _solve_fem(1.38, 0.43)
+    u_2d_ood_b = tb_2d.predict([1.38, 0.43])
+    u_2d_ood_e = rb_2d.predict([1.38, 0.43])
+
+    raw_comparisons = [
+        make_raw_comparison_row("1D OOD ν=0.47 |u|_max", "mm", "Track FEM", float(np.max(np.abs(u_1d_ref))), "Track B (Uniform 5)", float(np.max(np.abs(u_1d_b))), "균일 5매듭 비압축성 근접 외삽 오차", fmt=".5f"),
+        make_raw_comparison_row("1D OOD ν=0.47 |u|_max", "mm", "Track FEM", float(np.max(np.abs(u_1d_ref))), "Track E (Greedy RB)", float(np.max(np.abs(u_1d_e))), "잔차 기반 적응형 기저 선택(경계 집중)", fmt=".5f"),
+        make_raw_comparison_row("1D OOD ν=0.47 컴플라이언스 C", "N·mm", "Track FEM", float(f_tip @ u_1d_ref), "Track E (Greedy RB)", float(f_tip @ u_1d_e), "정직교 아핀 축소 갤러킨 직접 투영", fmt=".4f"),
+        make_raw_comparison_row("2D ID (1.075, 0.325) |u|_max", "mm", "Track FEM", float(np.max(np.abs(u_2d_id_ref))), "Track B (Uniform 25)", float(np.max(np.abs(u_2d_id_b))), "균일 5×5 스냅샷 2D 보간", fmt=".5f"),
+        make_raw_comparison_row("2D ID (1.075, 0.325) |u|_max", "mm", "Track FEM", float(np.max(np.abs(u_2d_id_ref))), f"Track E ({rb_2d.n_basis} snaps)", float(np.max(np.abs(u_2d_id_e))), "44% 적은 스냅샷으로 고정밀 갤러킨 해", fmt=".5f"),
+        make_raw_comparison_row("2D OOD (1.38, 0.43) |u|_max", "mm", "Track FEM", float(np.max(np.abs(u_2d_ood_ref))), "Track B (Uniform 25)", float(np.max(np.abs(u_2d_ood_b))), "균일 보간 코너 외삽 오차", fmt=".5f"),
+        make_raw_comparison_row("2D OOD (1.38, 0.43) |u|_max", "mm", "Track FEM", float(np.max(np.abs(u_2d_ood_ref))), f"Track E ({rb_2d.n_basis} snaps)", float(np.max(np.abs(u_2d_ood_e))), "물리 아핀 연산자 축소 풀이로 외삽 정밀 유지", fmt=".5f"),
+        make_raw_comparison_row("2D OOD (1.38, 0.43) 컴플라이언스 C", "N·mm", "Track FEM", float(f_tip @ u_2d_ood_ref), f"Track E ({rb_2d.n_basis} snaps)", float(f_tip @ u_2d_ood_e), "OOD 강성 정밀 재현", fmt=".4f"),
+    ]
+
     elapsed_s = float(time.perf_counter() - t_all)
     primary_gate = row_2d_e["gate"]
     strict_gate = max([r["gate"] for r in all_rows], key=lambda g: {"Go": 0, "Conditional-Go": 1, "No-Go": 2}[g])
@@ -360,6 +382,7 @@ def run_h16(output_dir: Path = STAGE0_DEFAULT_OUT) -> dict[str, Any]:
         "primary_gate": primary_gate,
         "elapsed_s": elapsed_s,
         "rows": all_rows,
+        "raw_comparisons": raw_comparisons,
         "kratos_u_l2": kratos_u_l2,
         "ortho_err_1d": rb_1d.orthonormality_err,
         "ortho_err_2d": rb_2d.orthonormality_err,
