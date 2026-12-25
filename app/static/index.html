@@ -302,6 +302,7 @@
           </div>
           <div class="chk-grid mt6">
             <label class="chk-row"><input id="chkChidenn" type="checkbox" /> C-HiDeNN 패치 (p=2)</label>
+            <label class="chk-row" title="Immersed Tensor Decomposition SDF 블렌딩으로 구속/SPCD 경계 누설 0.0 보장 (Matrix-Free PCG)"><input id="chkItdBc" type="checkbox" /> +ITD 강제 BC (누설 0, PCG)</label>
             <label class="chk-row"><input id="chkFastIter" type="checkbox" checked /> 반복 가속 (Fast HiDeNN)</label>
             <label class="chk-row"><input id="chkInertiaSens" type="checkbox" checked /> 관성 민감도 포함</label>
           </div>
@@ -436,6 +437,7 @@
           <div class="audit-list" id="auditList">
             <div class="audit-item"><span>실행 대기 중</span><span class="badge INFO">READY</span></div>
           </div>
+          <div id="advisoryList" class="advisory-list" style="margin-top:6px"></div>
         </div>
 
         <div class="bottom-pane">

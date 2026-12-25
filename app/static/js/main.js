@@ -609,6 +609,7 @@ async function loadModelPreview(modelId, forceFit = true) {
   refreshSpiderFromSelection();
   updateLoadSelInfo();
   refreshLoadVectorDisplay(0);
+  renderAdvisories([]);
   if (forceFit) viewer?.fitToView(data.bbox);
 }
 
@@ -923,6 +924,26 @@ function refreshAllCharts() {
 }
 
 // ---------- Audit / Outer ESL / ESL LoadCases Tables ----------
+function renderAdvisories(advisories) {
+  const box = $("advisoryList");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!advisories || advisories.length === 0) return;
+  advisories.forEach((a) => {
+    const sev = String(a.severity || "info").toUpperCase();
+    const badgeCls = sev === "WARN" || sev === "CAUTION" ? "WARN" : "INFO";
+    const div = document.createElement("div");
+    div.className = "audit-item";
+    div.title = a.recommendation || "";
+    div.innerHTML =
+      `<div><div style="font-weight:600;font-size:10.5px">[${a.code}] ${a.title}</div>`
+      + `<div class="hint" style="font-size:9.5px">${a.message}</div>`
+      + (a.recommendation ? `<div class="hint" style="font-size:9.5px;color:var(--accent)">→ ${a.recommendation}</div>` : "")
+      + `</div><span class="badge ${badgeCls}">${sev}</span>`;
+    box.appendChild(div);
+  });
+}
+
 function renderAudit(checks) {
   const box = $("auditList");
   box.innerHTML = "";
@@ -1149,6 +1170,7 @@ function buildRunPayload() {
     optimizer: $("optimizer").value,
     solver_mode: $("solverMode").value,
     use_chidenn: $("chkChidenn").checked,
+    use_itd_bc: $("chkItdBc").checked,
     dynamic_method: mode === "dynamic" ? $("dynamicMethod").value : "esl",
     fast_iter: $("chkFastIter").checked,
     include_inertia_sensitivity: $("chkInertiaSens").checked,
@@ -1220,6 +1242,7 @@ function applyFinishedResult(jobId, data) {
   updateLoadSelInfo();
   refreshLoadVectorDisplay(0);
   renderAudit(data.audit_checks || []);
+  renderAdvisories(data.solver_info?.router_advisories || []);
   renderEslTable(data.extracted_esl_loadcases || [], data.load_arrows || []);
   renderOuterLog(data.outer_esl_history || []);
   if (data.timeseries && $("analysisType").value === "dynamic" && state.profileData) {

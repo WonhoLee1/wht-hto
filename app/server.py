@@ -97,6 +97,7 @@ class RunJobRequest(BaseModel):
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto"
     use_chidenn: bool = False
+    use_itd_bc: bool = False
     dynamic_method: Literal["esl", "modal_adjoint"] = "esl"
     fast_iter: bool = False
     include_inertia_sensitivity: bool = True
@@ -426,6 +427,7 @@ def _execute_request_core(
         optimizer=req.optimizer,
         solver_mode=req.solver_mode,
         use_chidenn=req.use_chidenn,
+        use_itd_bc=req.use_itd_bc,
         dynamic_method=req.dynamic_method,
         fast_iter=req.fast_iter,
         include_inertia_sensitivity=req.include_inertia_sensitivity,

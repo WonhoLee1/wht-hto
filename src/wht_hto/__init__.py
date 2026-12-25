@@ -144,6 +144,7 @@ from wht_hto.solvers.parametric_chidenn_td import (
     solve_parametric_chidenn_td_5d,
     solve_parametric_frf_4d,
 )
+from wht_hto.solvers.predict_and_correct import PredictCorrectResult, predict_and_correct_pcg
 from wht_hto.solvers.rom_inn_surrogate import (
     INNTDParametricSurrogate,
     LinearSuperpositionEvaluator,
@@ -231,6 +232,7 @@ __all__ = [
     "ParametricSolution4D",
     "ParametricSolution5D",
     "PerformanceComparison",
+    "PredictCorrectResult",
     "QaItem",
     "RAdaptivityResult",
     "RegularizationConfig",
@@ -291,6 +293,7 @@ __all__ = [
     "load_config",
     "load_unstructured_mesh",
     "newmark_modal_adjoint_backward",
+    "predict_and_correct_pcg",
     "register_pasteljet_colormap",
     "revolve_schedule",
     "robust_three_field_projections",

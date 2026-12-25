@@ -160,3 +160,18 @@
   - `run_stage0_suite.py`: `stage0_scorecard.{json,png,md}` 이중 막대 차트·분리 열·오해 방지 가이드 개편 (**주력 권장 경로: `Go 12 · Cond 2 · No-Go 0`** / **극한·대조 최악 기준: `Go 4 · Cond 4 · No-Go 6`**).
   - `benchmark_guides.py`: 14개 Stage 0 HTML 가이드 KPI 카드 및 `outputs/index.html` 카드에 이중 Gate 표시 연동 (`32 HTML`).
   - `dev_log/analysis_stage0_hidenn_inference_20261225.md`, `docs/MASTER_PLAN_PRD_TDD.md` (`v3.9.2`) 동기화.
+
+## Turn 48 — Stage 0 체크포인트 커밋 (`v3.9.2`) 및 Option A 프로덕션 통합 (`v3.10.0`)
+- **체크포인트 커밋·푸시 (`005eac3`)**: Stage 0 (`H01~H14`, 4D/5D A Priori, `+ITD`, Dual-Gate 스코어카드, 32 HTML) 34개 파일 명시적 스테이징(`.omc/` 제외) 후 `origin/main` 푸시 완료.
+- **Option A 프로덕션 통합 (`v3.10.0`)**:
+  - `src/wht_hto/solvers/predict_and_correct.py` 신설 (`PredictCorrectResult`, `predict_and_correct_pcg`): `Track B`(`INNTDParametricSurrogate`) · `Track C`(`ParametricSolution4D`/`5D`) · 사용자 callable 예측 + Matrix-Free 평형 잔차·BC 누설 게이트 + 미달 시 `hidenn_pcg` / `itd_blended_pcg` 자동 보정 (`3 * solver.n_nodes`, `0 B 3D K`). `solvers/__init__.py` · `__init__.py` export.
+  - `src/wht_hto/api.py`: `DesignProblem.solve(use_itd_bc=False)` 추가(캐싱된 `ITDBlendingField`로 `fixed_dofs`·SPCD 모두 `0 B 3D K`, 누설 `0.0`), Stage 0 6대 안전 라우터 `_build_stage0_router_advisories()`(`R01~R06`, `metadata["router_advisories"]`, `len(audit_checks)==5` 유지).
+  - `src/wht_hto/examples_catalog.py`, `app/server.py`, `app/static/index.html`, `app/static/js/main.js`: `use_itd_bc` 체크박스 및 `router_advisories` 배너(`#advisoryList`) 연동.
+  - `tests/test_track_d_and_itd_integration.py` 5건 신설(Track B ID/OOD, Track C 4D+ITD, 롤러·SPCD 정합, R01~R06 트리거, Studio API 계약).
+- **검증**:
+  - `node --check app/static/js/main.js`: 오류 없음.
+  - `uv run ruff check src tests examples app`: `All checks passed!`.
+  - UTF-8 무BOM: `CHECKED: 157 BOM_FILES: 0`.
+  - `uv run pytest tests/test_track_d_and_itd_integration.py -v`: `5 passed in 3.94s`.
+  - `uv run pytest -m "not cuda"`: **`197 passed, 2 deselected in 270.93s`**.
+  - 참고: `CHiDeNNTDSolver3D` 기본 `use_chidenn=None`(p=2) vs P1 스냅샷 불일치 시 `Track D` 잔차 게이트(`0.9467`)가 자동으로 `hidenn_pcg` 보정을 발동해 `7.88e-9`까지 수렴시킴을 확인.

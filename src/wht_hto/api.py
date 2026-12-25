@@ -83,6 +83,11 @@ from wht_hto.optimization.responses import (
     ks_aggregation_with_grad,
 )
 from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
+from wht_hto.solvers.itd_sdf_blending import (
+    ITDBlendingField,
+    build_itd_blending_from_fixed_dofs,
+    solve_itd_blended_pcg,
+)
 from wht_hto.verification.connectivity_gate import ConnectivityReport, check_and_clean_connectivity
 from wht_hto.verification.surrogate_gap_check import SurrogateGapReport, evaluate_surrogate_gap
 from wht_hto.visualization.solid_voxel_plot import DEFAULT_CMAP_NAME, render_voxel_blocks_3d
@@ -106,6 +111,82 @@ def _spcd_nodal_displacements(
 
 
 _MAXDIM_PENALTY_TOL = 0.02  # Guest/Lazarov local-volume penalty upper bound (<= 0.02)
+
+
+def _build_stage0_router_advisories(
+    *,
+    nu: float,
+    use_chidenn: bool,
+    effective_solver: str,
+    inn_enhanced: bool,
+    itd_active: bool,
+    void_ratio: float,
+    max_stress_mpa: float | None,
+    min_freq_hz: float | None,
+    has_dynamic: bool,
+    dynamic_method: str,
+    daf_val: float,
+    min_dyn_duration_ms: float | None,
+    total_iters: int,
+    warm_start_applied: bool,
+) -> list[dict[str, str]]:
+    """Build deterministic Stage 0 empirical safety advisories (H01~H14 findings)."""
+    advisories: list[dict[str, str]] = []
+    if nu >= 0.48 and not use_chidenn:
+        advisories.append({
+            "code": "R01_NEAR_INCOMPRESSIBLE",
+            "severity": "caution",
+            "title": "비압축성 근접 포아송비 체적 잠김 주의",
+            "message": f"nu={nu:.3f} 조건에서 P1 H8 변위형 요소는 체적 잠김(H13)으로 강성이 과대평가될 수 있습니다.",
+            "recommendation": "C-HiDeNN(p=2) 활성화 또는 Kratos 정밀 검증을 권장합니다.",
+        })
+    if effective_solver == "hidenn_td" and not inn_enhanced:
+        advisories.append({
+            "code": "R02_HIGH_CONTRAST_TD_NO_INN",
+            "severity": "caution",
+            "title": "비분리 고대비 TO에서 INN 미적용 Pure TD 주의",
+            "message": "hidenn_td 단독 + inn_enhanced=False 조합은 고대비 SIMP 위상에서 잔차 오차가 증가할 수 있습니다(H02).",
+            "recommendation": "inn_enhanced=True 또는 hidenn_pcg(C=OFF, Matrix-Free PCG) 사용을 권장합니다.",
+        })
+    if itd_active and (void_ratio > 0.35 or max_stress_mpa is not None):
+        advisories.append({
+            "code": "R03_CURVED_THIN_ITD_STRESS",
+            "severity": "warn",
+            "title": "비틀림·곡면·응력 제약에서의 직교 +ITD 한계",
+            "message": "직교 +ITD 단독 사용 시 곡면/비틀림 경계 및 국부 응력 피크에 계단 오차가 발생할 수 있습니다(H11~H12).",
+            "recommendation": "최종 응력 인증은 Body-fitted hidenn_fem 또는 Kratos 10.4.4 검증으로 확인하세요.",
+        })
+    if (min_freq_hz is not None) or has_dynamic:
+        advisories.append({
+            "code": "R04_MODAL_CERTIFICATION_GATE",
+            "severity": "info",
+            "title": "고유진동수 인증 게이트 안내",
+            "message": "고대비 허브 구조의 1차/고차 고유진동수는 1D TD 단독 인증을 지양합니다(H05).",
+            "recommendation": "modal_cms 또는 Kratos 10.4.4 고유치 검증으로 최종 확인하세요.",
+        })
+    if has_dynamic and (
+        (min_dyn_duration_ms is not None and min_dyn_duration_ms <= 25.0)
+        or (dynamic_method == "esl" and daf_val >= 1.5)
+    ):
+        advisories.append({
+            "code": "R05_SHORT_TRANSIENT_SHARP_PULSE",
+            "severity": "warn",
+            "title": "단기 급충격·고 DAF 과도 응답 주의",
+            "message": (
+                f"동적 지속시간={min_dyn_duration_ms if min_dyn_duration_ms is not None else -1:.1f} ms, "
+                f"DAF={daf_val:.2f}x 조건에서 저차 근사는 급충격 피크를 과소평가할 수 있습니다(H06)."
+            ),
+            "recommendation": "modal_adjoint 또는 Kratos Bossak 과도 해석 검증을 권장합니다.",
+        })
+    if total_iters <= 1 and warm_start_applied:
+        advisories.append({
+            "code": "R06_NO_PURE_ZEROSHOT",
+            "severity": "caution",
+            "title": "Pure Zero-Shot 단독 인증 금지",
+            "message": "초기해(Warm-Start) 이후 물리 반복이 1회 이하이면 수렴성·평형 무결성을 보장할 수 없습니다(H10).",
+            "recommendation": "최소 수 회 이상의 물리 반복 최적화 및 최종 Kratos 검증을 수행하세요.",
+        })
+    return advisories
 
 
 def _default_filter_radius_mm(
@@ -966,6 +1047,7 @@ class DesignProblem:
         inn_enhanced: bool = True,
         use_chidenn: bool = False,
         chidenn_p1_finish: bool = False,
+        use_itd_bc: bool = False,
         fast_iter: bool = False,
         normalize_loadcases: bool = False,
         mma_obj_scale: float = 10.0,
@@ -1078,6 +1160,7 @@ class DesignProblem:
                 inn_enhanced=inn_enhanced,
                 use_chidenn=use_chidenn,
                 chidenn_p1_finish=chidenn_p1_finish,
+                use_itd_bc=use_itd_bc,
                 fast_iter=fast_iter,
                 normalize_loadcases=normalize_loadcases,
                 mma_obj_scale=mma_obj_scale,
@@ -1300,11 +1383,14 @@ class DesignProblem:
             effective_solver = _SOLVER_ALIASES[solver_mode]
         else:
             raise ValueError(f"Unsupported solver_mode={solver_mode!r}")
-        if use_chidenn and effective_solver == "fem_3d":
+        if (use_chidenn or use_itd_bc) and effective_solver == "fem_3d":
             effective_solver = "hidenn_pcg"
 
         use_pgd_td = effective_solver == "hidenn_td"
         use_hybrid_td = effective_solver == "hidenn_pcg"
+        itd_active = bool(use_itd_bc and use_hybrid_td)
+        itd_blending_cache: dict[str, ITDBlendingField] = {}
+        last_itd_leakage: float = 0.0
         p1_finish_active = bool(chidenn_p1_finish and use_chidenn and total_iters >= 10)
         p1_finish_start = total_iters - max(4, total_iters // 4) if p1_finish_active else total_iters + 1
         p1_switched = False
@@ -1487,7 +1573,7 @@ class DesignProblem:
             total_w_cur: float,
         ) -> tuple[float, np.ndarray, np.ndarray, float, dict[str, float], Any, Any, list[np.ndarray], list[dict[str, np.ndarray] | None]]:
             nonlocal last_cp_rel_err, last_cp_rank, last_pgd_modes, last_pcg_iters, last_backfit_accepted
-            nonlocal td_solver, td_solver_p1, p1_switched
+            nonlocal td_solver, td_solver_p1, p1_switched, last_itd_leakage
             if p1_finish_active and global_it >= p1_finish_start and (not p1_switched):
                 td_solver_p1 = CHiDeNNTDSolver3D(
                     nx=mesh.nx,
@@ -1505,7 +1591,11 @@ class DesignProblem:
                 p1_switched = True
             active_chidenn = bool(use_chidenn and (not p1_switched))
             has_spcd = any(c["kind"] == "spcd" for c in solver_cases_cur)
-            need_fem = (not (use_pgd_td or use_hybrid_td)) or has_spcd or (use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
+            need_fem = (
+                (not (use_pgd_td or use_hybrid_td))
+                or (has_spcd and not itd_active)
+                or (use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
+            )
             K_loc = None
             K_ff_loc = None
             lu_loc = None
@@ -1521,7 +1611,7 @@ class DesignProblem:
 
             op_td = None
             if (use_pgd_td or use_hybrid_td) and td_solver is not None:
-                op_needed = use_pgd_td or (not prev_u_cache)
+                op_needed = use_pgd_td or ((not itd_active) and (not prev_u_cache))
                 if op_needed:
                     op_td = td_solver.build_separated_operator(
                         E_3d,
@@ -1546,7 +1636,64 @@ class DesignProblem:
                     f_tot = cspec["f_base"] + compute_dalembert_nodal_forces(mesh, rho_field_3d, **kin)
                 else:
                     f_tot = cspec["f_base"]
-                if cspec["kind"] == "spcd":
+                if itd_active and td_solver is not None:
+                    if cspec["kind"] == "spcd":
+                        cache_key = f"spcd::{cspec['name']}"
+                        blending_case = itd_blending_cache.get(cache_key)
+                        if blending_case is None:
+                            spcd_map = {
+                                int(d): float(v)
+                                for d, v in zip(cspec["spcd_dofs"], cspec["spcd_vals"])
+                            }
+                            blending_case = build_itd_blending_from_fixed_dofs(
+                                cspec["spcd_dofs"],
+                                mesh.nnx,
+                                mesh.nny,
+                                mesh.nnz,
+                                mesh.coords,
+                                delta_mm=max(mesh.dx, mesh.dy, mesh.dz),
+                                spcd_values=spcd_map,
+                                profile="tanh",
+                            )
+                            itd_blending_cache[cache_key] = blending_case
+                    else:
+                        blending_case = itd_blending_cache.get("__default_fixed__")
+                        if blending_case is None:
+                            blending_case = build_itd_blending_from_fixed_dofs(
+                                fixed_dofs,
+                                mesh.nnx,
+                                mesh.nny,
+                                mesh.nnz,
+                                mesh.coords,
+                                delta_mm=max(mesh.dx, mesh.dy, mesh.dz),
+                                profile="tanh",
+                            )
+                            itd_blending_cache["__default_fixed__"] = blending_case
+                    u_prev_case = prev_u_cache.get(cspec["name"])
+                    is_final_polish = global_it >= total_iters - 2
+                    if fast_iter and not is_final_polish:
+                        max_it_pcg = 250
+                        pcg_tol_eff = 1e-5
+                    else:
+                        max_it_pcg = (400 if u_prev_case is not None else 700) if active_chidenn else 1000
+                        pcg_tol_eff = 1e-7
+                    itd_sol = solve_itd_blended_pcg(
+                        td_solver,
+                        E_3d,
+                        f_tot,
+                        blending_case,
+                        pcg_tol=pcg_tol_eff,
+                        max_pcg_iter=max_it_pcg,
+                        u_init=u_prev_case,
+                    )
+                    u = itd_sol.reconstruct_u_glob()
+                    prev_u_cache[cspec["name"]] = u
+                    last_pcg_iters = int(itd_sol.pcg_iters)
+                    mask_c = blending_case.phi_3d.ravel() <= 0.0
+                    if np.any(mask_c):
+                        leak_c = float(np.max(np.abs(u[mask_c] - blending_case.lift_g_3d.ravel()[mask_c])))
+                        last_itd_leakage = max(last_itd_leakage, leak_c)
+                elif cspec["kind"] == "spcd":
                     u, _ = solve_with_enforced_displacement(K_loc, f_tot, cspec["spcd_dofs"], cspec["spcd_vals"])
                 elif use_pgd_td and td_solver is not None and op_td is not None:
                     pgd_sol = td_solver.solve_pure_pgd_als(
@@ -2329,6 +2476,31 @@ class DesignProblem:
             for c in solver_cases
         ]
 
+        nonlocal_itd_ref = last_itd_leakage  # capture scalar snapshot for metadata
+        dyn_durations_ms = [
+            float(lc.timeseries.t[-1] - lc.timeseries.t[0]) * 1000.0
+            for lc in self.loadcases
+            if isinstance(lc, DynamicMBDLoadCase) and lc.timeseries.t.size >= 2
+        ]
+        min_dyn_duration_ms = min(dyn_durations_ms) if dyn_durations_ms else None
+        void_ratio = float(np.mean(self.void_mask))
+        router_advisories = _build_stage0_router_advisories(
+            nu=float(mesh.nu),
+            use_chidenn=bool(use_chidenn),
+            effective_solver=effective_solver,
+            inn_enhanced=bool(inn_enhanced),
+            itd_active=itd_active,
+            void_ratio=void_ratio,
+            max_stress_mpa=max_stress_mpa,
+            min_freq_hz=min_freq_hz,
+            has_dynamic=has_dynamic,
+            dynamic_method=dynamic_method,
+            daf_val=float(daf_val),
+            min_dyn_duration_ms=min_dyn_duration_ms,
+            total_iters=int(total_iters),
+            warm_start_applied=bool(warm_start_applied),
+        )
+
         return OptimizationResult(
             mesh=mesh,
             rho_3d=rho_phys,
@@ -2358,6 +2530,9 @@ class DesignProblem:
                 "inn_enhanced": bool(inn_enhanced),
                 "use_chidenn": bool(use_chidenn),
                 "chidenn_p1_finish": bool(chidenn_p1_finish),
+                "use_itd_bc": bool(itd_active),
+                "itd_bc_leakage": float(nonlocal_itd_ref),
+                "router_advisories": router_advisories,
                 "filter_mode": "helmholtz" if reg.enable_helmholtz_filter else "none",
                 "robust_projection": reg.enable_robust_projection,
                 "regularization": reg.to_dict(),

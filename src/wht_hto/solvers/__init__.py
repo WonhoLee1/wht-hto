@@ -36,6 +36,7 @@ from wht_hto.solvers.parametric_chidenn_td import (
     solve_parametric_chidenn_td_5d,
     solve_parametric_frf_4d,
 )
+from wht_hto.solvers.predict_and_correct import PredictCorrectResult, predict_and_correct_pcg
 from wht_hto.solvers.rom_inn_surrogate import (
     INNTDParametricSurrogate,
     LinearSuperpositionEvaluator,
@@ -61,6 +62,7 @@ __all__ = [
     "ParametricFRFSolution4D",
     "ParametricSolution4D",
     "ParametricSolution5D",
+    "PredictCorrectResult",
     "RAdaptivityResult",
     "SeparatedOperator3D",
     "adaptive_nonneg_cp_hals_3d",
@@ -76,6 +78,7 @@ __all__ = [
     "evaluate_separated_strain_energy",
     "morphed_operator_to_separated",
     "nonneg_cp_hals_3d",
+    "predict_and_correct_pcg",
     "solve_itd_blended_pcg",
     "solve_morphed_pgd_displacement",
     "solve_parametric_chidenn_td_4d",
