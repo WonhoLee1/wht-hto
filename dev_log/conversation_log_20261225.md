@@ -187,3 +187,12 @@
 - 결과: 즉시 통과 `1/12`건(`Q04_ID_B`, `116.5×`, `0.0001%`), 자동 보정 `11/12`건(`Q08_OOD_B 36.707% → 0.0000%`), 최종 최대 `u_L2 = 0.0001%`, 최대 BC 누설 `5.8e-18 mm`. Dual-Gate 스코어카드: 주력 **`Go 13 · Cond 2 · No-Go 0`**, 극한·대조 **`Go 4 · Cond 4 · No-Go 7`**.
 - `examples/benchmark_guides.py` 재생성: 총 **`33 HTML`**, `tests/test_stage0_fe_benchmarks.py` + `tests/test_visualization_dashboards.py` **`12 passed in 8.28s`**.
 - Studio v4.0 라이브 `uvicorn` HTTP 스모크(`127.0.0.1:8011`): `/`, `/api/models`(8종), `/api/preview/M01`, `/api/cad/upload`(실제 STL), `/api/run`(`use_itd_bc=True`, `nu=0.49`) → **`LIVE SMOKE OK: CAD_1c37c730 leak= 0.0 advisories= ['R01_NEAR_INCOMPRESSIBLE']`**.
+
+## Turn 51 — 마일스톤 3 (`v3.13.0`): `Track E` Residual-Driven Greedy RB + `H16` 실증 (`34 HTML`)
+- `src/wht_hto/solvers/greedy_rb_surrogate.py` 신설 (`GreedyRBHistoryEntry`, `GreedyRBSurrogate`, `fit_greedy_rb`): `A_q V^T` Matrix-Free 캐시 잔차 인증 + 이중 Modified Gram-Schmidt 정직교화 (`solvers/__init__.py`, `__init__.py` export).
+- 버그 수정: Vandermonde 6항 아핀 분해에서 `CHiDeNNTDSolver3D.matvec`가 `E0`가 아닌 인자로 전달된 `E_3d`를 곱한다는 점 확인 → `e_25`/`e_20` 전달로 정합화 (`0.6869 → 기계 정밀도`).
+- `examples/stage0_hidenn_inference/h16_track_e_greedy_rb_vs_uniform.py` 실측:
+  - 1D `ν`: `Track B(5)` OOD `2.645%` vs `Track E(7)` OOD **`0.0008%`** (`110.4×`, `N_be=7`, 정직교 `1.48e-15`).
+  - 2D `(s_x×ν)`: `Track B(25)` ID `0.203%` / OOD `2.767%` / `33.0×` vs `Track E(14)` ID **`0.0002%`** / OOD **`0.0067%`** / **`110.4×`** (`44%` 스냅샷 절감, `N_be=22`, 정직교 `1.64e-15`).
+- `examples/benchmark_guides.py` 재생성: 총 **`34 HTML`**.
+- 검증: `tests/test_greedy_rb_surrogate.py` 통과, 전체 비-CUDA 회귀 **`201 passed, 2 deselected in 285.53s`**, `ruff check src tests examples app`: `All checks passed!`, `CHECKED: 163 BOM_FILES: 0`.

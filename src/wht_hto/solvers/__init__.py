@@ -6,6 +6,11 @@ from wht_hto.solvers.chidenn_td_solver import (
     decompose_load_vector_3d,
     solve_pgd_separated_3d,
 )
+from wht_hto.solvers.greedy_rb_surrogate import (
+    GreedyRBHistoryEntry,
+    GreedyRBSurrogate,
+    fit_greedy_rb,
+)
 from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D, RAdaptivityResult
 from wht_hto.solvers.itd_sdf_blending import (
     ITDBlendingField,
@@ -50,6 +55,8 @@ __all__ = [
     "AffineTerm4D",
     "AffineTerm5D",
     "CHiDeNNTDSolver3D",
+    "GreedyRBHistoryEntry",
+    "GreedyRBSurrogate",
     "HiDeNNFEMSolver3D",
     "INNTDParametricSurrogate",
     "ITDBlendingField",
@@ -76,6 +83,7 @@ __all__ = [
     "decompose_load_vector_3d",
     "eval_chidenn_1d_weights",
     "evaluate_separated_strain_energy",
+    "fit_greedy_rb",
     "morphed_operator_to_separated",
     "nonneg_cp_hals_3d",
     "predict_and_correct_pcg",

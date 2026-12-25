@@ -503,6 +503,36 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
             "Track D는 순수 Zero-Shot 단독 인증을 금지하고 항상 물리 잔차 검사를 강제합니다.",
         ],
     },
+    "H16": {
+        "intent_summary": "적응형 잔차 기반 Track E(Greedy RB)가 균일 매듭 Track B 대비 더 적은 스냅샷으로 ID/OOD 정밀도와 손익분기를 동시에 개선하는가?",
+        "why_paragraphs": [
+            "균일 격자 기반 Track B는 파라미터 차원이 늘면 스냅샷이 n^d로 급증하고, 변화가 큰 영역(예: 큰 ν나 짧은 링크)에 자원을 집중하지 못합니다.",
+            "H16은 Matrix-Free 아핀 연산자 캐시(A_q V^T)로 전 후보 격자의 정확한 물리 잔차를 평가해 최악 지점만 적응 추가하는 Track E(fit_greedy_rb)를 1D(ν)와 2D(s_x × ν)에서 균일 Track B와 1:1 비교합니다.",
+        ],
+        "test_setup": [
+            "Case 1 (1D ν): ν ∈ [0.15, 0.45], 후보 31점 vs Track B 균일 5점",
+            "Case 2 (2D s_x × ν): 후보 9×9=81점 vs Track B 균일 5×5=25점",
+            "잔차 인증 tol = 1e-4, 이중 Modified Gram-Schmidt 정직교화, Kratos 10.4.4 중심점 교차검증",
+        ],
+        "gate_criteria": (
+            "Go: ID ≤ 1%, OOD ≤ 5%, Speedup ≥ 20×, N_be ≤ 15 | "
+            "Conditional-Go: ID ≤ 3%, Speedup ≥ 5×, N_be ≤ 50 | No-Go: 초과"
+        ),
+        "key_concepts": [
+            ("Residual-Driven Greedy RB", "전체 후보의 물리 잔차를 저비용으로 인증해 가장 큰 지점에만 정밀 풀이를 호출하는 고신뢰 축소 기저법입니다."),
+            ("A_q V^T 캐시", "새 기저 벡터 v_r가 추가될 때마다 Q회만 matvec을 계산해 후보 수백 점 잔차를 밀리초 단위로 평가합니다."),
+        ],
+        "how_to_read": [
+            "①번 곡선에서 기저 수 r이 늘어날수록 최대 잔차가 지수적으로 감소해 1e-4 아래로 떨어지는지 확인하세요.",
+            "②번 산점도에서 Greedy 알고리즘이 스스로 2D 영역 경계·고변화 코너를 우선 선택하는 모습을 확인하세요.",
+        ],
+        "qa_items": [
+            ("Track E는 Track D와 함께 쓸 수 있나요?", "네. predict_and_correct_pcg(rb_surrogate.predict, ...) 형태로 즉시 결합해 비아핀 섭동 시에도 PCG 보정을 받을 수 있습니다."),
+        ],
+        "caveats": [
+            "Track E는 아핀 분해(K(μ) = Σ θ_q(μ) K_q)가 성립하는 파라미터 공간에서 최대 효율을 발휘합니다.",
+        ],
+    },
 }
 
 
@@ -728,6 +758,18 @@ def extract_stage0_dual_gates(bench_id: str, data: dict[str, Any]) -> dict[str, 
             "primary_path": f"Track D (통과 {n_fp}/보정 {n_cor}, u_L2 {max_out:.3f}%)",
             "strict_gate": strict_gate,
             "strict_reason": f"게이트 미적용 Raw 단독 최악 {max_raw:.1f}%",
+        }
+    if bench_id == "H16":
+        rows = data.get("rows", [])
+        r2e = next((r for r in rows if r.get("case") == "2D_sx_nu" and "Track E" in str(r.get("label", ""))), {})
+        ns = int(r2e.get("n_snapshots", 0))
+        ood = float(r2e.get("ood_max_l2", 0.0)) * 100.0
+        nbe = float(r2e.get("n_be", 0.0))
+        return {
+            "primary_gate": str(data.get("primary_gate", "Go")),
+            "primary_path": f"Track E 2D ({ns} snaps, OOD {ood:.4f}%, N_be={nbe:.0f})",
+            "strict_gate": strict_gate,
+            "strict_reason": "Track B/E 전체 최악 비교 기준",
         }
     return {
         "primary_gate": strict_gate,

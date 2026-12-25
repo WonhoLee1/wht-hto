@@ -90,6 +90,7 @@ def test_stage0_generated_artifacts_png_md_json() -> None:
         "h13_thin_plate_and_incompressible_locking",
         "h14_param_2d_inn_vs_5d_apriori",
         "h15_track_d_hub_parametric_sweep",
+        "h16_track_e_greedy_rb_vs_uniform",
         "stage0_scorecard",
     ]
     img_re = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")

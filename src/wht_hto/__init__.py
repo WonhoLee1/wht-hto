@@ -119,6 +119,11 @@ from wht_hto.solvers.chidenn_td_solver import (
     solve_pgd_separated_3d,
     solve_pure_pgd_als,
 )
+from wht_hto.solvers.greedy_rb_surrogate import (
+    GreedyRBHistoryEntry,
+    GreedyRBSurrogate,
+    fit_greedy_rb,
+)
 from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D, RAdaptivityResult
 from wht_hto.solvers.itd_sdf_blending import (
     ITDBlendingField,
@@ -205,6 +210,8 @@ __all__ = [
     "ForceLoadCase",
     "FrameworkConfig",
     "FullTransientAuditResult",
+    "GreedyRBHistoryEntry",
+    "GreedyRBSurrogate",
     "HelmholtzFilter3D",
     "HiDeNNFEMSolver3D",
     "INNTDParametricSurrogate",
@@ -290,6 +297,7 @@ __all__ = [
     "export_unstructured_to_mdpa",
     "extract_motion_feature_vector",
     "extract_voxel_surface_mesh",
+    "fit_greedy_rb",
     "generate_default_70kg_profiles",
     "heaviside_project_with_deriv",
     "is_kratos_available",

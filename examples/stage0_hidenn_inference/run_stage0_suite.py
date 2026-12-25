@@ -45,6 +45,7 @@ _BENCH_SPECS: list[tuple[str, str, str, str]] = [
     ("H13", "h13_thin_plate_and_incompressible_locking", "박판(L/t=20) & 근비압축성 잠김", "P1 FEM vs p=2 vs Track C"),
     ("H14", "h14_param_2d_inn_vs_5d_apriori", "2D 매개변수(s_x × ν) 사전학습", "Track B (25) vs Track C 5D (0)"),
     ("H15", "h15_track_d_hub_parametric_sweep", "Track D (Predict-and-Correct +ITD) 12쿼리 스윕", "Track D (B/C + ITD PCG Gate)"),
+    ("H16", "h16_track_e_greedy_rb_vs_uniform", "Track E (Greedy RB) vs 균일 Track B", "Track B (Uniform) vs Track E (Greedy RB)"),
 ]
 
 
