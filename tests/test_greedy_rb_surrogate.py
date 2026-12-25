@@ -117,3 +117,40 @@ def test_greedy_rb_2d_affine_orthonormality_and_accuracy() -> None:
     assert pc.corrected is True
     assert pc.rel_res_after < 1e-6
     assert pc.bc_leakage_after == 0.0
+
+
+def test_on_the_fly_rb_space_and_to_recycle() -> None:
+    """OnTheFlyRBSpace maintains orthonormality and reduces PCG iterations inside 3D TO."""
+    from wht_hto import DesignProblem, ForceLoadCase, OnTheFlyRBSpace, compute_topology_iou
+
+    rb = OnTheFlyRBSpace(max_basis=4)
+    free_mask = np.ones(12, dtype=bool)
+    free_mask[:2] = False
+    for k in range(6):
+        vec = np.zeros(12, dtype=np.float64)
+        vec[2 + (k % 10)] = 1.0
+        if k >= 2:
+            vec[2 + ((k + 1) % 10)] = 0.5
+        rb.push(vec, free_mask)
+    assert rb.n_basis == 4
+    assert rb.orthonormality_err < 1e-13
+
+    m0 = StructuredHexMesh3D(nx=12, ny=4, nz=4, Lx=120.0, Ly=40.0, Lz=40.0, E0=70_000.0, nu=0.33)
+
+    def _prob() -> DesignProblem:
+        return (
+            DesignProblem(mesh=m0)
+            .set_manufacturing(symmetry="1-pln-y")
+            .add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -800.0)))
+        )
+
+    res_l1 = _prob().solve(vol_frac=0.40, n_iter=18, optimizer="oc", solver_mode="hidenn_pcg", use_chidenn=False, use_rb_recycle=False)
+    res_l12 = _prob().solve(vol_frac=0.40, n_iter=18, optimizer="oc", solver_mode="hidenn_pcg", use_chidenn=False, use_rb_recycle=True, rb_max_basis=8, rb_tol=1e-3)
+
+    assert res_l12.metadata["use_rb_recycle"] is True
+    assert res_l12.metadata["total_pcg_iters"] < res_l1.metadata["total_pcg_iters"]
+    assert compute_topology_iou(res_l12.rho_3d, res_l1.rho_3d) >= 0.95
+    c_l1 = float(res_l1.compliance_history[-1])
+    c_l12 = float(res_l12.compliance_history[-1])
+    c_rel = abs(c_l12 - c_l1) / max(c_l1, 1e-12)
+    assert c_rel < 0.01

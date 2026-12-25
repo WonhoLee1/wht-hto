@@ -280,3 +280,133 @@ def fit_greedy_rb(
         history=history,
         offline_elapsed_s=float(time.perf_counter() - t_off0),
     )
+
+
+class OnTheFlyRBSpace:
+    """Data-free rolling orthonormal basis recycled across topology-optimization iterations.
+
+    Combines ``Track E`` (double-pass MGS orthonormal displacement snapshots) with
+    ``Track D`` (Matrix-Free Galerkin residual certification gate) for high-dimensional
+    SIMP topology optimization where offline 1D ``Track C`` pre-training is infeasible.
+    """
+
+    def __init__(self, max_basis: int = 8) -> None:
+        """Initialize an empty rolling RB subspace.
+
+        Retains a sliding window of raw converged displacement snapshots so that
+        orthonormalization always preserves the span containing the most recent
+        solutions (never discarding the dominant bending mode while leaving only
+        difference vectors).
+
+        Args:
+            max_basis: Maximum number of orthonormal basis vectors retained (``>= 1``).
+        """
+        if max_basis < 1:
+            raise ValueError(f"max_basis must be >= 1, got {max_basis}.")
+        self.max_basis = int(max_basis)
+        self._raw_snaps: list[np.ndarray] = []
+        self._basis: list[np.ndarray] = []
+
+    @property
+    def n_basis(self) -> int:
+        """Return current number of retained orthonormal basis vectors."""
+        return len(self._basis)
+
+    def get_basis_matrix(self) -> np.ndarray | None:
+        """Return stacked ``(r, n_dof)`` orthonormal basis matrix, or ``None`` if empty."""
+        if not self._basis:
+            return None
+        return np.stack(self._basis, axis=0)
+
+    @property
+    def orthonormality_err(self) -> float:
+        """Return ``||V V^T - I||_F`` of the retained basis vectors."""
+        if not self._basis:
+            return 0.0
+        v_mat = np.stack(self._basis, axis=0)
+        gram = v_mat @ v_mat.T
+        return float(np.linalg.norm(gram - np.eye(gram.shape[0], dtype=np.float64)))
+
+    @staticmethod
+    def _reorthonormalize(vecs: list[np.ndarray]) -> list[np.ndarray]:
+        out: list[np.ndarray] = []
+        for raw in vecs:
+            v = raw.copy()
+            v_norm0 = float(np.linalg.norm(v))
+            if v_norm0 <= 1e-30:
+                continue
+            for _ in range(2):
+                for b in out:
+                    v -= float(np.dot(b, v)) * b
+            nrm = float(np.linalg.norm(v))
+            if nrm > 1e-10 * v_norm0:
+                out.append(v / nrm)
+        return out
+
+    def push(self, u_glob: np.ndarray, free_mask: np.ndarray) -> bool:
+        """Append a converged displacement field into the rolling RB window.
+
+        Stores the most recent converged solution at the front of the
+        re-orthonormalization order (``[u_k, u_{k-1}, ...]``) so that the exact
+        latest state is always spanned and ``||V V^T - I|| < 1e-14``.
+
+        Args:
+            u_glob: Global displacement vector (FP64).
+            free_mask: Boolean mask indicating active (unconstrained) DOFs.
+
+        Returns:
+            ``True`` if a new non-zero snapshot was accepted, ``False`` otherwise.
+        """
+        fm = np.asarray(free_mask, dtype=bool).ravel()
+        v_raw = np.where(fm, np.asarray(u_glob, dtype=np.float64).ravel(), 0.0)
+        nrm0 = float(np.linalg.norm(v_raw))
+        if nrm0 <= 1e-30:
+            return False
+        self._raw_snaps.append(v_raw)
+        if len(self._raw_snaps) > self.max_basis:
+            self._raw_snaps.pop(0)
+        # Re-orthonormalize newest-first so u_k is always the anchor basis vector
+        self._basis = self._reorthonormalize(list(reversed(self._raw_snaps)))
+        return True
+
+    def predict_and_residual(
+        self,
+        matvec_fn: Callable[[np.ndarray], np.ndarray],
+        f_glob: np.ndarray,
+        free_mask: np.ndarray,
+    ) -> tuple[np.ndarray, float, int]:
+        """Compute Galerkin RB approximation and exact Matrix-Free relative residual.
+
+        Uses exactly ``r = n_basis`` operator-vector products ``W_i = K v_i`` and checks
+        the equilibrium residual with zero extra matvecs via ``K (V^T q) = W^T q``.
+
+        Args:
+            matvec_fn: Matrix-free operator callable ``v -> K(rho) v``.
+            f_glob: Current global load vector.
+            free_mask: Boolean mask of active (unconstrained) DOFs.
+
+        Returns:
+            Tuple ``(u_rb, rel_res, n_matvecs)``.
+        """
+        r = len(self._basis)
+        fm = np.asarray(free_mask, dtype=bool).ravel()
+        f_free = np.where(fm, np.asarray(f_glob, dtype=np.float64).ravel(), 0.0)
+        if r == 0:
+            return np.zeros_like(f_free), 1.0, 0
+
+        v_mat = np.stack(self._basis, axis=0)
+        w_list = [np.where(fm, np.asarray(matvec_fn(b), dtype=np.float64).ravel(), 0.0) for b in self._basis]
+        w_mat = np.stack(w_list, axis=0)
+
+        a_r = 0.5 * (v_mat @ w_mat.T + w_mat @ v_mat.T)
+        b_r = v_mat @ f_free
+        diag_s = max(float(np.mean(np.abs(np.diag(a_r)))), 1e-30)
+        a_reg = a_r.copy()
+        a_reg[np.diag_indices_from(a_reg)] += 1e-13 * diag_s
+        q = np.linalg.solve(a_reg, b_r)
+
+        u_rb = v_mat.T @ q
+        ku_rb = w_mat.T @ q
+        f_nrm = max(float(np.linalg.norm(f_free)), 1e-30)
+        rel_res = float(np.linalg.norm(f_free - ku_rb) / f_nrm)
+        return u_rb, rel_res, r

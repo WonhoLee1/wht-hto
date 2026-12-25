@@ -27,6 +27,7 @@ _ORDER: list[tuple[str, str]] = [
     ("H14", "stage0/h14_param_2d_5d_guide.html"),
     ("H15", "stage0/h15_track_d_sweep_guide.html"),
     ("H16", "stage0/h16_greedy_rb_guide.html"),
+    ("H17", "stage0/h17_to_accel_3layer_guide.html"),
     ("S01", "stage1/s01_cantilever_guide.html"),
     ("S02", "stage1/s02_mbb_guide.html"),
     ("S03", "stage1/s03_lbracket_guide.html"),
@@ -1319,6 +1320,7 @@ _STAGE0_META: list[tuple[str, str, str, str, str]] = [
     ("H14", "h14_param_2d_inn_vs_5d_apriori", "h14_param_2d_5d_guide.html", "2D 매개변수(s_x × ν) 사전학습", "Track B (25 스냅샷 2D INN-TD) vs Track C 5D (0 스냅샷)"),
     ("H15", "h15_track_d_hub_parametric_sweep", "h15_track_d_sweep_guide.html", "Track D (Predict-and-Correct +ITD) 12쿼리 스윕", "Track B/C 고속 예측 + 잔차 게이트 + +ITD PCG 자동 보정 + Kratos"),
     ("H16", "h16_track_e_greedy_rb_vs_uniform", "h16_greedy_rb_guide.html", "Track E (Greedy RB) vs 균일 Track B", "적응형 잔차 기반 축소 기저(1D ν & 2D s_x×ν) vs 균일 스냅샷"),
+    ("H17", "h17_to_acceleration_3layer", "h17_to_accel_3layer_guide.html", "3계층 TO 고속화 (On-the-Fly RB-TO)", "Track FEM vs L1 (0 B PCG) vs L1+2 (On-the-Fly RB-TO) vs L1+2+3 (Warm+RB-TO)"),
 ]
 
 

@@ -533,6 +533,36 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
             "Track E는 아핀 분해(K(μ) = Σ θ_q(μ) K_q)가 성립하는 파라미터 공간에서 최대 효율을 발휘합니다.",
         ],
     },
+    "H17": {
+        "intent_summary": "N_e차원 자유 형상 SIMP TO에서 3계층 고속화(On-the-Fly RB-TO `Track D+E` + `Track B` Warm-Start)가 정확도를 해치지 않고 PCG 반복수와 시간을 줄이는가?",
+        "why_paragraphs": [
+            "요소마다 개별 밀도 ρ_e를 갖는 SIMP 위상최적화는 설계변수가 N_e차원이라 1D 아핀 사전학습(Track C)으로 직접 추론할 수 없습니다.",
+            "H17은 이를 정면 돌파하는 3계층 TO 고속화 아키텍처를 24×6×8(4,473 DoF) 실제 3D 외팔보 TO(30회)에서 검증합니다: ① Layer 1(Track A 0 B 공간 분리 PCG), ② Layer 2(On-the-Fly RB-TO: 이전 반복 변위 기저 재활용 + 잔차 게이트, 사전학습 0회), ③ Layer 3(Track B 외부 변수 v_f Warm-Start + 12회 물리 마감).",
+        ],
+        "test_setup": [
+            "격자·문제: 24×6×8 외팔보 (360×60×120 mm, 4,473 DoF, vf=0.40, 1-pln-y 대칭, Fz=-1500 N, OC)",
+            "비교 4종: Track FEM(Sparse LU) · L1 hidenn_pcg(1-vec) · L1+2 On-the-Fly RB-TO(rb_max_basis=8, tol=1e-3) · L1+2+3 Warm-Start(12회)",
+            "독립 검증: 전 최종 위상을 동일 Full 3D FEM으로 평가(C_FEM, u_max, IoU, 26-conn) + Kratos 10.4.4 교차검증",
+        ],
+        "gate_criteria": (
+            "Go: IoU ≥ 90%, C_FEM 오차 ≤ 2%, 26-conn OK | "
+            "Conditional-Go: IoU 80~90%, C_FEM 오차 ≤ 8%, 26-conn OK | No-Go: 초과"
+        ),
+        "key_concepts": [
+            ("On-the-Fly RB-TO (Track D+E)", "사전학습 없이 이전 TO 반복에서 수렴한 변위해들을 이중 MGS 정직교 기저로 쌓아, 다음 반복의 초기해로 투영하거나 잔차 허용치 이내면 PCG를 0회로 즉시 통과시키는 기법입니다."),
+            ("3계층 TO 고속화", "Layer 1(공간 1D 분리) + Layer 2(시간/반복 축 기저 재활용) + Layer 3(외부 조건 Warm-Start)를 결합해 고차원 SIMP를 가속합니다."),
+        ],
+        "how_to_read": [
+            "②번 차트에서 후반 반복으로 갈수록 L1+2 RB-TO 곡선이 L1보다 아래로 내려가거나 0회(즉시 통과)를 기록하는 구간을 확인하세요.",
+            "원시 물리량 1:1 대조표에서 C_FEM(N·mm), |u|_max(mm), 총 PCG 반복수와 벽시계 시간을 직접 비교할 수 있습니다.",
+        ],
+        "qa_items": [
+            ("왜 Track C 1D 사전학습을 SIMP에 바로 안 쓰나요?", "SIMP는 요소마다 ρ_e가 독립적으로 변하는 N_e차원 비선형 문제라 저차원 아핀 PDE 사전학습 대상이 아니기 때문입니다. 대신 On-the-Fly RB-TO가 데이터-프리 반복 가속을 담당합니다."),
+        ],
+        "caveats": [
+            "소규모 CPU 격자에서는 Sparse LU(fem_3d)가 절대 시간 면에서 유리할 수 있으며, 0 B + On-the-Fly RB-TO의 진가는 대규모/GPU 격자에서 커집니다.",
+        ],
+    },
 }
 
 
@@ -770,6 +800,16 @@ def extract_stage0_dual_gates(bench_id: str, data: dict[str, Any]) -> dict[str, 
             "primary_path": f"Track E 2D ({ns} snaps, OOD {ood:.4f}%, N_be={nbe:.0f})",
             "strict_gate": strict_gate,
             "strict_reason": "Track B/E 전체 최악 비교 기준",
+        }
+    if bench_id == "H17":
+        drop = float(data.get("pcg_iter_reduction_pct", 0.0))
+        r_l12 = next((r for r in data.get("rows", []) if "L1+2:" in str(r.get("label", ""))), {})
+        iou_p = float(r_l12.get("iou", 0.0)) * 100.0
+        return {
+            "primary_gate": str(data.get("primary_gate", "Go")),
+            "primary_path": f"On-the-Fly RB-TO (PCG {drop:+.1f}%, IoU {iou_p:.1f}%)",
+            "strict_gate": strict_gate,
+            "strict_reason": "3계층 전 조합 최악 Gate 기준",
         }
     return {
         "primary_gate": strict_gate,

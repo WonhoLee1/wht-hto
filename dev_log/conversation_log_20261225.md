@@ -219,3 +219,14 @@
 ## Turn 55 — Stage P (`P01~P12`) 대표 기구설계 12종 파라메트릭 DOE · 최적화 실증 스위트 준비
 - `dev_log/plan_mechanical_doe_opt_12benchmarks_20261225.md` 신설: 1예제 = 2종 보고서(`Report A: DOE 비교` + `Report B: 최적화 비교`) + 4패널 `pasteljet` 대시보드 + `34→46 HTML` 포털 확장 규격 및 12종 라인업(`P01~P12`) 정의.
 - `examples/stage_p_mechanical_doe_opt/common_mech_doe.py` 공용 하니스 및 `tests/test_stage_p_harness.py` 신설 (`ruff` 0, **`1 passed in 3.47s`**, `BOM_FILES: 0`).
+
+## Turn 56 — `v3.16.0`: SIMP $N_e$차원 한계 정리 · 3계층 TO 고속화(`On-the-Fly Deflated/Recycled PCG`) · `H17` 실증(`35 HTML`) · Stage P 4대 축 확정
+- **질문 및 핵심 정리**: 요소별 개별 밀도를 두는 SIMP($N_e$차원)에서는 `Track C` 1D 아핀 사전학습으로 밀도장 $\rho$ 전체를 직접 추론할 수 없음 → **① Layer 1(`Track A` 공간 1D 분리 `0 B`) + ② Layer 2(`On-the-Fly Deflated/Recycled PCG` Data-Free 기저 재활용) + ③ Layer 3(`Track B` 외부 조건 Warm-Start)** 3계층 전략 및 **특징 기반 기구설계 파라메트릭 DOE/최적화(`Stage P: P01~P12`, 4대 축: 치수·모핑·하중·재료)**로 역할 분리.
+- **시행착오 및 수치 발견 (Zero-Mocking)**:
+  - `u_rb`를 `u_init`으로만 넘기면 고대비 SIMP(`1e-9`) 공극 경계 오차로 Block-Jacobi PCG가 오히려 증가(`H17` `-5.1%`, 슬라이딩 원시 스냅샷 FIFO+최신 우선 MGS 수정 후에도 `-0.9%`).
+  - **진성 Deflated/Recycled PCG (Saad 2000 / Tang et al. 2009)** — `p_k = (I - V^T A_r^{-1} W) M^{-1} r_k + β p_{k-1}` — 로 전환해 `H17`에서 **`-48.0%` PCG 반복 / `-44.8%` 총 matvec / `1.46×` vs Sparse LU** 실측 달성!
+- **코드 & 검증**:
+  - `OnTheFlyRBSpace`(`greedy_rb_surrogate.py`), `solve_hybrid_pgd_pcg(..., deflation_basis, deflation_accept_tol)`(`chidenn_td_solver.py`), `DesignProblem.solve(use_rb_recycle=...)`(`api.py`).
+  - `h17_to_acceleration_3layer.py` + `stage0_intent_catalog.py` + `run_stage0_suite.py` + `benchmark_guides.py` (`34→35 HTML`).
+  - `H17` (`24×6×8`, `4,725 DoF`, 30회 TO): `L1` PCG `8,187`(`3.42s`) vs `L1+2 Deflated RB-TO` PCG `4,261`(`2.71s`, `C_FEM` 오차 `8.64e-9%`, `IoU=100%`, **Kratos `1.19e-12`**) vs `L1+2+3 Warm+RB-TO`(12회) PCG `2,370`(`1.44s`, `C 0.370%`, `IoU=88.5%`, 오프라인 `6.62s` 별도).
+  - `MASTER_PLAN_PRD_TDD.md` §4.5.1 신설 및 `F-18`/`F-19`/§8.2 (`v3.16.0`), `plan_mechanical_doe_opt_12benchmarks_20261225.md` 4대 축 확정, `AGENTS.md`/`README.md` 동기화.

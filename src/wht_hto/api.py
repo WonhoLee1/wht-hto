@@ -87,6 +87,7 @@ from wht_hto.optimization.responses import (
     ks_aggregation_with_grad,
 )
 from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
+from wht_hto.solvers.greedy_rb_surrogate import OnTheFlyRBSpace
 from wht_hto.solvers.itd_sdf_blending import (
     ITDBlendingField,
     build_itd_blending_from_fixed_dofs,
@@ -1150,6 +1151,9 @@ class DesignProblem:
         use_chidenn: bool = False,
         chidenn_p1_finish: bool = False,
         use_itd_bc: bool = False,
+        use_rb_recycle: bool = False,
+        rb_max_basis: int = 10,
+        rb_tol: float = 1e-3,
         fast_iter: bool = False,
         normalize_loadcases: bool = False,
         mma_obj_scale: float = 10.0,
@@ -1525,6 +1529,12 @@ class DesignProblem:
         last_revolve_mem_saved: float = 0.0
         fixed_ks_scales: dict[str, float] = {}
         prev_u_cache: dict[str, np.ndarray] = {}
+        rb_spaces: dict[str, OnTheFlyRBSpace] = {}
+        total_pcg_iters: int = 0
+        total_rb_matvecs: int = 0
+        rb_fast_accepts: int = 0
+        rb_total_solves: int = 0
+        pcg_iters_history: list[int] = []
 
         def _eval_beyond_esl(
             rho_field_3d: np.ndarray,
@@ -1676,6 +1686,7 @@ class DesignProblem:
         ) -> tuple[float, np.ndarray, np.ndarray, float, dict[str, float], Any, Any, list[np.ndarray], list[dict[str, np.ndarray] | None]]:
             nonlocal last_cp_rel_err, last_cp_rank, last_pgd_modes, last_pcg_iters, last_backfit_accepted
             nonlocal td_solver, td_solver_p1, p1_switched, last_itd_leakage
+            nonlocal total_pcg_iters, total_rb_matvecs, rb_fast_accepts, rb_total_solves
             if p1_finish_active and global_it >= p1_finish_start and (not p1_switched):
                 td_solver_p1 = CHiDeNNTDSolver3D(
                     nx=mesh.nx,
@@ -1781,18 +1792,51 @@ class DesignProblem:
                     else:
                         max_it_pcg = (400 if u_prev_case is not None else 700) if active_chidenn else 1000
                         pcg_tol_eff = 1e-7
-                    itd_sol = solve_itd_blended_pcg(
-                        td_solver,
-                        E_3d,
-                        f_tot,
-                        blending_case,
-                        pcg_tol=pcg_tol_eff,
-                        max_pcg_iter=max_it_pcg,
-                        u_init=u_prev_case,
-                    )
-                    u = itd_sol.reconstruct_u_glob()
+                    u_rb_hit: np.ndarray | None = None
+                    rb_free_mask = blending_case.phi_3d.ravel() > 0.0
+                    rb_obj: OnTheFlyRBSpace | None = None
+                    if use_rb_recycle and cspec["kind"] != "spcd":
+                        rb_obj = rb_spaces.setdefault(cspec["name"], OnTheFlyRBSpace(max_basis=rb_max_basis))
+                        rb_total_solves += 1
+                        if rb_obj.n_basis >= 1:
+                            e_rb_eff = (
+                                E_3d * np.asarray(blending_case.elem_vol_frac, dtype=np.float64).reshape(mesh.nx, mesh.ny, mesh.nz)
+                                if blending_case.elem_vol_frac is not None
+                                else E_3d
+                            )
+                            u_rb_cand, r_rb, n_mv_rb = rb_obj.predict_and_residual(
+                                lambda v, _e=e_rb_eff: td_solver.matvec(_e, v),
+                                f_tot,
+                                rb_free_mask,
+                            )
+                            total_rb_matvecs += n_mv_rb
+                            tol_gate_rb = min(rb_tol, 1e-5) if is_final_polish else rb_tol
+                            if r_rb <= tol_gate_rb:
+                                u_rb_hit = u_rb_cand
+                            else:
+                                u_prev_case = u_rb_cand
+                    if u_rb_hit is not None:
+                        u = u_rb_hit
+                        last_pcg_iters = 0
+                        rb_fast_accepts += 1
+                        pcg_iters_history.append(0)
+                    else:
+                        itd_sol = solve_itd_blended_pcg(
+                            td_solver,
+                            E_3d,
+                            f_tot,
+                            blending_case,
+                            pcg_tol=pcg_tol_eff,
+                            max_pcg_iter=max_it_pcg,
+                            u_init=u_prev_case,
+                        )
+                        u = itd_sol.reconstruct_u_glob()
+                        last_pcg_iters = int(itd_sol.pcg_iters)
+                        total_pcg_iters += last_pcg_iters
+                        pcg_iters_history.append(last_pcg_iters)
+                        if rb_obj is not None:
+                            rb_obj.push(u, rb_free_mask)
                     prev_u_cache[cspec["name"]] = u
-                    last_pcg_iters = int(itd_sol.pcg_iters)
                     mask_c = blending_case.phi_3d.ravel() <= 0.0
                     if np.any(mask_c):
                         leak_c = float(np.max(np.abs(u[mask_c] - blending_case.lift_g_3d.ravel()[mask_c])))
@@ -1821,24 +1865,47 @@ class DesignProblem:
                     else:
                         max_it_pcg = (300 if u_prev_case is not None else 500) if active_chidenn else 800
                         pcg_tol_eff = 1e-6 if (fast_iter and is_final_polish) else (1e-5 if active_chidenn else 1e-6)
+                    rb_free_mask_h = np.ones(mesh.n_dof, dtype=bool)
+                    rb_free_mask_h[fixed_dofs] = False
+                    rb_obj_h: OnTheFlyRBSpace | None = None
+                    defl_mat: np.ndarray | None = None
+                    defl_acc_tol: float | None = None
+                    pgd_modes_eff = min(pgd_n_modes, 6)
+                    if use_rb_recycle:
+                        rb_obj_h = rb_spaces.setdefault(cspec["name"], OnTheFlyRBSpace(max_basis=rb_max_basis))
+                        rb_total_solves += 1
+                        defl_mat = rb_obj_h.get_basis_matrix()
+                        if defl_mat is not None:
+                            total_rb_matvecs += int(defl_mat.shape[0])
+                            defl_acc_tol = min(rb_tol, 1e-5) if is_final_polish else rb_tol
+                            pgd_modes_eff = 0
                     hyb_sol = td_solver.solve_hybrid_pgd_pcg(
                         E_3d,
                         f_tot,
                         op=op_td,
                         fixed_dofs=fixed_dofs,
                         inn_enhanced=inn_enhanced,
-                        pgd_modes=min(pgd_n_modes, 6),
+                        pgd_modes=pgd_modes_eff,
                         pgd_als=pgd_n_als,
                         pcg_tol=pcg_tol_eff,
                         max_pcg_iter=max_it_pcg,
                         u_init=u_prev_case,
+                        deflation_basis=defl_mat,
+                        deflation_accept_tol=defl_acc_tol,
                     )
                     u = hyb_sol.reconstruct_u_glob()
-                    prev_u_cache[cspec["name"]] = u
                     if hyb_sol.n_modes > 0:
                         last_pgd_modes = int(hyb_sol.n_modes)
                     last_pcg_iters = int(hyb_sol.pcg_iters)
+                    total_pcg_iters += last_pcg_iters
+                    pcg_iters_history.append(last_pcg_iters)
                     last_backfit_accepted = int(hyb_sol.backfit_accepted)
+                    if rb_obj_h is not None:
+                        if last_pcg_iters == 0 and defl_mat is not None:
+                            rb_fast_accepts += 1
+                        else:
+                            rb_obj_h.push(u, rb_free_mask_h)
+                    prev_u_cache[cspec["name"]] = u
                 else:
                     u = np.zeros(mesh.n_dof, dtype=np.float64)
                     u[free_dofs] = lu_loc.solve(f_tot[free_dofs])
@@ -2646,6 +2713,12 @@ class DesignProblem:
                 "effective_cp_rank": last_cp_rank,
                 "pgd_modes": last_pgd_modes,
                 "pgd_pcg_iters": last_pcg_iters,
+                "use_rb_recycle": bool(use_rb_recycle),
+                "total_pcg_iters": int(total_pcg_iters),
+                "total_rb_matvecs": int(total_rb_matvecs),
+                "rb_fast_accepts": int(rb_fast_accepts),
+                "rb_total_solves": int(rb_total_solves),
+                "pcg_iters_history": list(pcg_iters_history),
                 "backfit_accepted": last_backfit_accepted,
                 "active_device": self.compute_context.active_device,
                 "active_backend": self.compute_context.active_backend,

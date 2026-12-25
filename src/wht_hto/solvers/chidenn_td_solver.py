@@ -1646,6 +1646,8 @@ class CHiDeNNTDSolver3D:
         max_pcg_iter: int = 800,
         u_init: np.ndarray | None = None,
         penalty_scale: float = 1e3,
+        deflation_basis: np.ndarray | None = None,
+        deflation_accept_tol: float | None = None,
     ) -> PGDSolution3D:
         """Matrix-free hybrid solver: PGD-ALS warm-start followed by Jacobi-PCG on exact ``K_td(E)``.
 
@@ -1691,7 +1693,32 @@ class CHiDeNNTDSolver3D:
         cp_rank = 0 if op is None else int(op.effective_rank or op.R)
         backfit_acc = 0
         use_u_init = False
-        if u_init is not None:
+        defl_active = False
+        v_defl: np.ndarray | None = None
+        w_defl: np.ndarray | None = None
+        a_defl_inv: np.ndarray | None = None
+        r_defl_init: np.ndarray | None = None
+        if deflation_basis is not None and np.asarray(deflation_basis).size > 0:
+            v_cand = np.asarray(deflation_basis, dtype=np.float64)
+            if v_cand.ndim == 2 and v_cand.shape[0] >= 1:
+                v_defl = v_cand.copy()
+                v_defl[:, fixed_mask] = 0.0
+                w_defl = np.stack(
+                    [np.where(fixed_mask, 0.0, self.matvec(E_arr, v_defl[i]).ravel()) for i in range(v_defl.shape[0])],
+                    axis=0,
+                )
+                a_defl = 0.5 * (v_defl @ w_defl.T + w_defl @ v_defl.T)
+                diag_s = max(float(np.mean(np.abs(np.diag(a_defl)))), 1e-30)
+                a_defl[np.diag_indices_from(a_defl)] += 1e-13 * diag_s
+                a_defl_inv = np.linalg.inv(a_defl)
+                q0 = a_defl_inv @ (v_defl @ f_vec)
+                u = v_defl.T @ q0
+                u[fixed_mask] = 0.0
+                r_defl_init = f_vec - (w_defl.T @ q0)
+                r_defl_init[fixed_mask] = 0.0
+                use_u_init = True
+                defl_active = True
+        if not use_u_init and u_init is not None:
             u_cand = np.asarray(u_init, dtype=np.float64).ravel().copy()
             u_cand[fixed_mask] = 0.0
             ku_cand = self.matvec(E_arr, u_cand).ravel()
@@ -1761,39 +1788,54 @@ class CHiDeNNTDSolver3D:
             out_p[fixed_mask] = 0.0
             return out_p
 
-        r = f_vec - self.matvec(E_arr, u).ravel()
+        r = r_defl_init if (defl_active and r_defl_init is not None) else (f_vec - self.matvec(E_arr, u).ravel())
         r[fixed_mask] = 0.0
-        z = _apply_precond(r)
-        p = z.copy()
-        rz = float(r @ z)
         rel_res = float(np.linalg.norm(r)) / f_free_norm
+        accept_tol = float(deflation_accept_tol) if (defl_active and deflation_accept_tol is not None) else float(pcg_tol)
         energy_hist: list[float] = [float(f_vec @ u)]
         iters = 0
-        for it in range(1, max(1, int(max_pcg_iter)) + 1):
-            if rel_res <= pcg_tol:
-                break
-            Ap = self.matvec(E_arr, p).ravel()
-            Ap[fixed_mask] = 0.0
-            pAp = float(p @ Ap)
-            if pAp <= 1e-30:
-                break
-            alpha = rz / pAp
-            u += alpha * p
-            r -= alpha * Ap
-            iters = it
-            rel_res = float(np.linalg.norm(r)) / f_free_norm
-            if rel_res <= pcg_tol:
-                energy_hist.append(float(f_vec @ u))
-                break
-            # Periodic exact residual refresh guards FP64 drift on high-contrast SIMP
-            if it % 80 == 0:
-                r = f_vec - self.matvec(E_arr, u).ravel()
-                r[fixed_mask] = 0.0
+        if rel_res > accept_tol:
             z = _apply_precond(r)
-            rz_new = float(r @ z)
-            beta = rz_new / max(rz, 1e-300)
-            p = z + beta * p
-            rz = rz_new
+            if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
+                p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z))
+                p[fixed_mask] = 0.0
+            else:
+                p = z.copy()
+            rz = float(r @ z)
+            for it in range(1, max(1, int(max_pcg_iter)) + 1):
+                if rel_res <= pcg_tol:
+                    break
+                Ap = self.matvec(E_arr, p).ravel()
+                Ap[fixed_mask] = 0.0
+                pAp = float(p @ Ap)
+                if pAp <= 1e-30:
+                    break
+                alpha = rz / pAp
+                u += alpha * p
+                r -= alpha * Ap
+                iters = it
+                rel_res = float(np.linalg.norm(r)) / f_free_norm
+                if rel_res <= pcg_tol:
+                    energy_hist.append(float(f_vec @ u))
+                    break
+                # Periodic exact residual refresh guards FP64 drift on high-contrast SIMP
+                if it % 80 == 0:
+                    r = f_vec - self.matvec(E_arr, u).ravel()
+                    r[fixed_mask] = 0.0
+                    if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
+                        dq = a_defl_inv @ (v_defl @ r)
+                        u += v_defl.T @ dq
+                        r -= w_defl.T @ dq
+                        r[fixed_mask] = 0.0
+                z = _apply_precond(r)
+                rz_new = float(r @ z)
+                beta = rz_new / max(rz, 1e-300)
+                if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
+                    p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z)) + beta * p
+                    p[fixed_mask] = 0.0
+                else:
+                    p = z + beta * p
+                rz = rz_new
 
         u_3d = u.reshape(self.nnx, self.nny, self.nnz, 3)
         c_val = float(f_vec @ u)
@@ -1865,6 +1907,8 @@ def solve_hybrid_pgd_pcg(
     max_pcg_iter: int = 800,
     u_init: np.ndarray | None = None,
     penalty_scale: float = 1e3,
+    deflation_basis: np.ndarray | None = None,
+    deflation_accept_tol: float | None = None,
 ) -> PGDSolution3D:
     """Functional entry point for matrix-free hybrid PGD-ALS + Jacobi-PCG solve."""
     return solver.solve_hybrid_pgd_pcg(
@@ -1880,4 +1924,6 @@ def solve_hybrid_pgd_pcg(
         max_pcg_iter=max_pcg_iter,
         u_init=u_init,
         penalty_scale=penalty_scale,
+        deflation_basis=deflation_basis,
+        deflation_accept_tol=deflation_accept_tol,
     )

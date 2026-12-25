@@ -9,6 +9,7 @@ from wht_hto.solvers.chidenn_td_solver import (
 from wht_hto.solvers.greedy_rb_surrogate import (
     GreedyRBHistoryEntry,
     GreedyRBSurrogate,
+    OnTheFlyRBSpace,
     fit_greedy_rb,
 )
 from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D, RAdaptivityResult
@@ -64,6 +65,7 @@ __all__ = [
     "LinearSuperpositionEvaluator",
     "MorphedGrid1D",
     "MorphedSeparatedOperator3D",
+    "OnTheFlyRBSpace",
     "PGDSolution3D",
     "PODReducedOrderModel",
     "ParametricFRFSolution4D",
