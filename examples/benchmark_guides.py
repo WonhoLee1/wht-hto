@@ -28,6 +28,18 @@ _ORDER: list[tuple[str, str]] = [
     ("H15", "stage0/h15_track_d_sweep_guide.html"),
     ("H16", "stage0/h16_greedy_rb_guide.html"),
     ("H17", "stage0/h17_to_accel_3layer_guide.html"),
+    ("P01", "stage_p/p01_cantilever_sizing_guide.html"),
+    ("P02", "stage_p/p02_simply_supported_girder_guide.html"),
+    ("P03", "stage_p/p03_lbracket_corner_stress_guide.html"),
+    ("P04", "stage_p/p04_perforated_plate_hole_guide.html"),
+    ("P05", "stage_p/p05_hollow_torsion_shaft_guide.html"),
+    ("P06", "stage_p/p06_ibeam_section_sizing_guide.html"),
+    ("P07", "stage_p/p07_rib_stiffened_plate_guide.html"),
+    ("P08", "stage_p/p08_bimaterial_sandwich_beam_guide.html"),
+    ("P09", "stage_p/p09_lame_cylinder_housing_guide.html"),
+    ("P10", "stage_p/p10_robot_arm_modal_sizing_guide.html"),
+    ("P11", "stage_p/p11_vibration_mount_frf_guide.html"),
+    ("P12", "stage_p/p12_robot_hub_link_70kg_guide.html"),
     ("S01", "stage1/s01_cantilever_guide.html"),
     ("S02", "stage1/s02_mbb_guide.html"),
     ("S03", "stage1/s03_lbracket_guide.html"),
@@ -1456,13 +1468,147 @@ def _build_stage0_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, st
     return html_paths, index_entries
 
 
+_STAGE_P_META: list[tuple[str, str, str]] = [
+    ("P01", "p01_cantilever_sizing", "p01_cantilever_sizing_guide.html"),
+    ("P02", "p02_simply_supported_girder", "p02_simply_supported_girder_guide.html"),
+    ("P03", "p03_lbracket_corner_stress", "p03_lbracket_corner_stress_guide.html"),
+    ("P04", "p04_perforated_plate_hole", "p04_perforated_plate_hole_guide.html"),
+    ("P05", "p05_hollow_torsion_shaft", "p05_hollow_torsion_shaft_guide.html"),
+    ("P06", "p06_ibeam_section_sizing", "p06_ibeam_section_sizing_guide.html"),
+    ("P07", "p07_rib_stiffened_plate", "p07_rib_stiffened_plate_guide.html"),
+    ("P08", "p08_bimaterial_sandwich_beam", "p08_bimaterial_sandwich_beam_guide.html"),
+    ("P09", "p09_lame_cylinder_housing", "p09_lame_cylinder_housing_guide.html"),
+    ("P10", "p10_robot_arm_modal_sizing", "p10_robot_arm_modal_sizing_guide.html"),
+    ("P11", "p11_vibration_mount_frf", "p11_vibration_mount_frf_guide.html"),
+    ("P12", "p12_robot_hub_link_70kg", "p12_robot_hub_link_70kg_guide.html"),
+]
+
+
+def _format_stage_p_raw_rows(raw_rows: list[dict[str, Any]]) -> tuple[list[str], list[list[str]]]:
+    headers = ["비교 항목 (물리량 · 단위)", "기준값 Ref", "비교값 Test", "절대차 Δ", "상대오차 / 정확도", "차이 원인 요약"]
+    rows: list[list[str]] = []
+    for r in raw_rows:
+        fmt = str(r.get("fmt", ".4f"))
+        unit = str(r.get("unit", ""))
+        item_lbl = f"{r['item']} ({unit})" if unit else str(r["item"])
+        rel_p = float(r["rel_err_pct"])
+        acc_p = float(r["accuracy_pct"])
+        err_s = f"{rel_p:.2e}% ({acc_p:.4f}%)" if (0.0 < rel_p < 1e-3) else f"{rel_p:.3f}% ({acc_p:.2f}%)"
+        dfmt = f"+{fmt}" if not fmt.startswith("+") else fmt
+        rows.append([
+            item_lbl,
+            f"{r['ref_label']}: {format(float(r['ref_val']), fmt)}",
+            f"{r['test_label']}: {format(float(r['test_val']), fmt)}",
+            format(float(r["delta"]), dfmt),
+            err_s,
+            str(r["cause"]),
+        ])
+    return headers, rows
+
+
+def _build_stage_p_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, str]]]:
+    """Generate all 12 Stage P HTML guides from live ``outputs/stage_p/pXX_*.json`` outputs."""
+    stage_p_dir = repo_root / "outputs" / "stage_p"
+    if not stage_p_dir.exists():
+        return [], []
+    html_paths: list[Path] = []
+    index_entries: list[dict[str, str]] = []
+    builder = BenchmarkHtmlReportBuilder()
+
+    for bid, slug, html_name in _STAGE_P_META:
+        jp = stage_p_dir / f"{slug}.json"
+        if not jp.exists():
+            continue
+        data = _load_json(jp)
+        ds = data["doe_summary"]
+        os_ = data["opt_summary"]
+        g = data["gates"]
+        art = data["artifacts"]
+        dvars = data["design_vars"]
+        nbe_s = "∞" if ds["n_break_even"] is None else f"{ds['n_break_even']:.0f}"
+
+        doe_h, doe_r = _format_stage_p_raw_rows(list(data.get("raw_doe_rows", [])))
+        opt_h, opt_r = _format_stage_p_raw_rows(list(data.get("raw_opt_rows", [])))
+        extra_tables: list[tuple[str, list[str], list[list[str]]]] = []
+        if doe_r:
+            extra_tables.append((f"{bid} Report A — DOE 원시 물리량 1:1 대조표", doe_h, doe_r))
+        if opt_r:
+            extra_tables.append((f"{bid} Report B — 최적화 최적해 1:1 대조표", opt_h, opt_r))
+
+        var_desc = ", ".join(f"{v['name']}({v['symbol']}: {v['lower']}~{v['upper']} {v['unit']})" for v in dvars)
+        spec = BenchmarkReportSpec(
+            benchmark_id=bid,
+            stage_label="Stage P · 기구 설계 DOE/Opt",
+            title=f"[{bid}] {data['title']}",
+            subtitle=f"4대 축: {', '.join(data['axis_tags'])} | 주력 트랙: {data['track_label']} | Report A(DOE) + Report B(SLSQP 최적화) 통합 검증",
+            script_rel_path=f"examples/stage_p_mechanical_doe_opt/{slug}.py",
+            run_command=f'$env:MPLBACKEND="Agg"; uv run python examples/stage_p_mechanical_doe_opt/{slug}.py',
+            purpose_paragraphs=[
+                f"[설계 변수] {var_desc}",
+                f"[Report B 정식화] 목적: {data['opt_summary']['objective_desc']} | 제약: {data['opt_summary']['constraints_desc']}",
+                "모든 기준해는 실제 FP64 3D FEM(또는 복소 조화/Lamé 엄밀해·Kratos 10.4.4)로 산출되었으며, HiDeNN 최적해는 반드시 최종 물리 재검증을 거쳤습니다.",
+            ],
+            key_concepts=[(v["name"], f"기호 `{v['symbol']}` · 범위 [{v['lower']}, {v['upper']}] {v['unit']} · {v['train_note']}") for v in dvars],
+            kpi_cards=[
+                ("정확도·최적화 Gate", g["accuracy_opt_gate"], f"종합(속도 포함): {g['overall_gate']}"),
+                ("DOE 오차 (ID / OOD)", f"{ds['id_max_rel_err_pct']:.2f}% / {ds['ood_max_rel_err_pct']:.2f}%", f"R²={ds['r2_all']:.5f} · ρ_s={ds['spearman_rho']:.4f}"),
+                ("온라인 가속비", f"{ds['online_speedup']:.1f}×", f"N_be={nbe_s} · Opt {os_['opt_only_speedup']:.1f}×"),
+                ("최적해 정합", f"편차 {os_['max_param_diff_pct']:.2f}%", f"최종 FEM 제약 {'PASS' if os_['cons_surr_verified_ok'] else 'FAIL'}"),
+            ],
+            figures=[
+                FigureCard(
+                    title=f"{bid} 통합 4패널 대시보드 (3D 형상/응력 · DOE Parity · 시간 비교 · 최적화 수렴)",
+                    rel_src=art["png"],
+                    caption="상단 좌측은 최적 설계의 실제 3D 노출면 솔리드 응력장(pasteljet), 상단 우측은 미학습 ID/OOD DOE Parity, 하단은 시간/가속비와 SLSQP 수렴 이력입니다.",
+                )
+            ],
+            table_title=f"{bid} DOE · 최적화 핵심 KPI 요약",
+            table_headers=["구분", "항목", "실측값"],
+            table_rows=[
+                ["Report A (DOE)", "샘플 수 (ID / OOD)", f"{ds['n_id']} / {ds['n_ood']}"],
+                ["Report A (DOE)", "ID 최대 / 평균 상대오차", f"{ds['id_max_rel_err_pct']:.3f}% / {ds['id_mean_rel_err_pct']:.3f}%"],
+                ["Report A (DOE)", "OOD 최대 상대오차 (보정 후)", f"{ds['ood_max_rel_err_pct']:.3f}%"],
+                ["Report A (DOE)", "R² / Spearman ρ_s / Top-1", f"{ds['r2_all']:.6f} / {ds['spearman_rho']:.5f} / {'OK' if ds['top1_hit'] else 'MISS'}"],
+                ["Report A (DOE)", "단일 온라인 가속비 / N_be", f"{ds['online_speedup']:.1f}× / {nbe_s}"],
+                ["Report B (Opt)", "Direct FEM vs HiDeNN 최적 목적값", f"{os_['f_fem']:.5f} vs {os_['f_surr_verified']:.5f} (재검증)"],
+                ["Report B (Opt)", "최대 변수 편차 / 제약 만족", f"{os_['max_param_diff_pct']:.3f}% / {'PASS' if os_['cons_surr_verified_ok'] else 'FAIL'}"],
+                ["Report B (Opt)", "FEM 호출 절감 (Direct vs 검증)", f"{os_['n_fem_calls_direct']}회 → {os_['n_fem_calls_verify']}회"],
+                ["Report B (Opt)", "Opt 구간 가속비 / End-to-End", f"{os_['opt_only_speedup']:.2f}× / {os_['end_to_end_speedup']:.2f}×"],
+            ],
+            how_to_read=[
+                "Report A 표는 미학습 DOE 검증점(ID 최악점·OOD 코너)의 원시 물리량을 1:1로 비교합니다.",
+                "Report B 표는 SLSQP 최적화로 찾은 HiDeNN 최적해를 Full 3D FEM으로 독립 재검증한 결과입니다.",
+            ],
+            qa_items=[
+                QaItem("왜 최적해를 FEM으로 다시 검증하나요?", "서로게이트 미세 오차로 경계 제약이 깨지는 것을 원천 차단하고, 모든 보고 수치가 물리적으로 보증되도록 하기 위함입니다."),
+            ],
+            caveats=list(data.get("notes", [])),
+            nav_links=_nav_for(bid, "stage_p"),
+            extra_tables=extra_tables,
+        )
+        out_html = builder.render_report(stage_p_dir / html_name, spec)
+        html_paths.append(out_html)
+        index_entries.append({
+            "id": bid,
+            "stage": "Stage P · 기구 설계 DOE/Opt",
+            "title": data["title"],
+            "summary": f"{', '.join(data['axis_tags'])} · {data['track_label']}",
+            "kpi": f"정확/최적: {g['accuracy_opt_gate']} · ID {ds['id_max_rel_err_pct']:.2f}% · Opt편차 {os_['max_param_diff_pct']:.2f}% · {ds['online_speedup']:.1f}×",
+            "guide_href": f"stage_p/{html_name}",
+            "png_src": f"stage_p/{art['png']}",
+        })
+    return html_paths, index_entries
+
+
 def build_all_guides(repo_root: Path | None = None) -> list[Path]:
-    """Generate all 31 individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
+    """Generate all individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
     root = repo_root or Path(__file__).resolve().parents[1]
     s0_paths, s0_entries = _build_stage0_guides(root)
+    sp_paths, sp_entries = _build_stage_p_guides(root)
     generated = [
         build_quickstart_guide(root),
         *s0_paths,
+        *sp_paths,
         build_s01_guide(root),
         build_s02_guide(root),
         build_s03_guide(root),
@@ -1514,6 +1660,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
             "png_src": "quickstart/quickstart_dashboard.png",
         },
         *s0_entries,
+        *sp_entries,
         {
             "id": "S01",
             "stage": "Stage 1 · 정적",

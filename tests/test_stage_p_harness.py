@@ -14,6 +14,7 @@ if str(_STAGE_P_DIR) not in sys.path:
 from common_mech_doe import (
     DesignVarSpec,
     DOEEvalRecord,
+    classify_stage_p_gate,
     evaluate_doe_metrics,
     generate_doe_points,
     make_raw_diff_row,
@@ -93,3 +94,39 @@ def test_stage_p_harness_doe_opt_and_dual_reports(tmp_path: Path) -> None:
         assert f.exists() and not f.read_bytes().startswith(b"\xef\xbb\xbf")
     assert "Report A: 파라메트릭 DOE 비교 보고서" in doe_md.read_text(encoding="utf-8")
     assert "Report B: 파라메트릭 최적화 비교 보고서" in opt_md.read_text(encoding="utf-8")
+    gates = classify_stage_p_gate(doe_sum, opt_res)
+    assert gates["accuracy_opt_gate"] == "Go"
+    assert gates["overall_gate"] == "Go"
+
+
+def test_stage_p_suite_artifacts_integrity() -> None:
+    """Verify all 12 Stage P benchmark JSON/MD/PNG outputs and master scorecard are valid and BOM-free."""
+    import json
+    import math
+
+    out_dir = Path(__file__).resolve().parents[1] / "outputs" / "stage_p"
+    sc_path = out_dir / "stage_p_scorecard.json"
+    if not sc_path.exists():
+        pytest.skip("outputs/stage_p/stage_p_scorecard.json not generated yet.")
+
+    sc = json.loads(sc_path.read_text(encoding="utf-8"))
+    assert sc["n_benchmarks"] == 12
+    assert len(sc["benchmarks"]) == 12
+    for fname in ("stage_p_scorecard.json", "stage_p_scorecard.md", "stage_p_scorecard.png"):
+        p = out_dir / fname
+        assert p.exists() and not p.read_bytes().startswith(b"\xef\xbb\xbf")
+
+    for b in sc["benchmarks"]:
+        art = b["artifacts"]
+        for key in ("json", "png", "doe_md", "opt_md"):
+            fp = out_dir / art[key]
+            assert fp.exists(), f"Missing Stage P artifact {fp}"
+            assert not fp.read_bytes().startswith(b"\xef\xbb\xbf"), f"Unexpected BOM in {fp}"
+        assert len(b["raw_doe_rows"]) >= 3
+        assert len(b["raw_opt_rows"]) >= 2
+        for row in b["raw_doe_rows"] + b["raw_opt_rows"]:
+            assert math.isfinite(float(row["ref_val"]))
+            assert math.isfinite(float(row["test_val"]))
+            assert math.isfinite(float(row["delta"]))
+        assert b["opt_summary"]["cons_surr_verified_ok"] is True
+        assert math.isfinite(float(b["doe_summary"]["r2_all"]))

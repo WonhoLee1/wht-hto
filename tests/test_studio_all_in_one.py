@@ -18,10 +18,32 @@ def test_portal_summary_and_static_mount() -> None:
 
     summary = get_portal_summary()
     assert summary["index_url"] == "/portal/index.html"
+    assert summary["h17_url"] == "/portal/stage0/h17_to_accel_3layer_guide.html"
     assert isinstance(summary["n_html"], int)
     if summary["available"]:
-        assert summary["n_html"] >= 34
-        assert summary["n_stage0_benchmarks"] >= 16
+        assert summary["n_html"] >= 47
+        assert summary["n_stage0_benchmarks"] >= 17
+        assert summary["n_stage_p_benchmarks"] >= 12
+
+
+def test_studio_rb_recycle_flag() -> None:
+    """Studio forwards use_rb_recycle=True through RunJobRequest to solver_info metadata."""
+    req = RunJobRequest(
+        model_id="M01",
+        analysis_type="static",
+        nx=8,
+        ny=3,
+        nz=3,
+        n_iter=3,
+        vol_frac=0.45,
+        optimizer="oc",
+        solver_mode="hidenn_pcg",
+        use_rb_recycle=True,
+    )
+    payload, res_obj, _ = _execute_request_core(req)
+    assert payload["solver_info"]["use_rb_recycle"] is True
+    assert res_obj.metadata["use_rb_recycle"] is True
+    assert payload["solver_info"]["total_pcg_iters"] > 0
 
 
 def test_studio_direct_adjoint_dynamic_method() -> None:

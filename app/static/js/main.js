@@ -1174,6 +1174,7 @@ function buildRunPayload() {
     solver_mode: $("solverMode").value,
     use_chidenn: $("chkChidenn").checked,
     use_itd_bc: $("chkItdBc").checked,
+    use_rb_recycle: $("chkRbRecycle") ? $("chkRbRecycle").checked : false,
     dynamic_method: mode === "dynamic" ? $("dynamicMethod").value : "esl",
     fast_iter: $("chkFastIter").checked,
     include_inertia_sensitivity: $("chkInertiaSens").checked,
@@ -1584,7 +1585,8 @@ async function init() {
           btn.textContent = `📊 검증 포털 (${ps.n_html})`;
           const pc = ps.stage0_primary_counts;
           if (pc) {
-            btn.title = `전 ${ps.n_html} HTML 포털 · Stage 0 주력 Go ${pc.Go} / Cond ${pc["Conditional-Go"]} / No-Go ${pc["No-Go"]}`;
+            const spNote = ps.n_stage_p_benchmarks ? ` · Stage P ${ps.n_stage_p_benchmarks}종` : "";
+            btn.title = `전 ${ps.n_html} HTML 포털 · Stage 0 주력 Go ${pc.Go} / Cond ${pc["Conditional-Go"]} / No-Go ${pc["No-Go"]}${spNote}`;
           }
         }
       })

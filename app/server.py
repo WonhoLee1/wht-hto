@@ -115,6 +115,7 @@ class RunJobRequest(BaseModel):
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto"
     use_chidenn: bool = False
     use_itd_bc: bool = False
+    use_rb_recycle: bool = False
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl"
     fast_iter: bool = False
     include_inertia_sensitivity: bool = True
@@ -467,6 +468,7 @@ def _execute_request_core(
         solver_mode=req.solver_mode,
         use_chidenn=req.use_chidenn,
         use_itd_bc=req.use_itd_bc,
+        use_rb_recycle=req.use_rb_recycle,
         dynamic_method=req.dynamic_method,
         fast_iter=req.fast_iter,
         include_inertia_sensitivity=req.include_inertia_sensitivity,
@@ -797,13 +799,24 @@ def get_portal_summary() -> dict[str, Any]:
         primary_counts = sc.get("primary_counts")
         strict_counts = sc.get("counts")
         n_stage0 = len(sc.get("benchmarks", []))
+    stage_p_path = OUTPUTS_DIR / "stage_p" / "stage_p_scorecard.json"
+    n_stage_p = 0
+    stage_p_counts = None
+    if stage_p_path.exists():
+        sp = json.loads(stage_p_path.read_text(encoding="utf-8"))
+        n_stage_p = len(sp.get("benchmarks", []))
+        stage_p_counts = sp.get("accuracy_opt_counts")
     return {
         "available": bool(index_path.exists()),
         "index_url": "/portal/index.html",
+        "h17_url": "/portal/stage0/h17_to_accel_3layer_guide.html",
+        "stage_p_url": "/portal/stage_p/p01_cantilever_sizing_guide.html",
         "n_html": int(n_html),
         "stage0_primary_counts": primary_counts,
         "stage0_strict_counts": strict_counts,
         "n_stage0_benchmarks": int(n_stage0),
+        "n_stage_p_benchmarks": int(n_stage_p),
+        "stage_p_accuracy_opt_counts": stage_p_counts,
     }
 
 

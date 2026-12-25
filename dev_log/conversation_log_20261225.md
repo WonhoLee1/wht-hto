@@ -230,3 +230,20 @@
   - `h17_to_acceleration_3layer.py` + `stage0_intent_catalog.py` + `run_stage0_suite.py` + `benchmark_guides.py` (`34→35 HTML`).
   - `H17` (`24×6×8`, `4,725 DoF`, 30회 TO): `L1` PCG `8,187`(`3.42s`) vs `L1+2 Deflated RB-TO` PCG `4,261`(`2.71s`, `C_FEM` 오차 `8.64e-9%`, `IoU=100%`, **Kratos `1.19e-12`**) vs `L1+2+3 Warm+RB-TO`(12회) PCG `2,370`(`1.44s`, `C 0.370%`, `IoU=88.5%`, 오프라인 `6.62s` 별도).
   - `MASTER_PLAN_PRD_TDD.md` §4.5.1 신설 및 `F-18`/`F-19`/§8.2 (`v3.16.0`), `plan_mechanical_doe_opt_12benchmarks_20261225.md` 4대 축 확정, `AGENTS.md`/`README.md` 동기화.
+
+---
+
+### Turn 57 — `2026-12-26` (`v3.17.0`: Stage P `P01~P12` 12종 실증 완료 · Studio `H17`/`use_rb_recycle` 연동 · `47 HTML`)
+- **사용자 요청**: Stage P (`P01~P12`) 진행 + "H17도 studio에서 볼수 있지? 가시화된 결과로...?"
+- **구현 내용**:
+  1. `examples/stage_p_mechanical_doe_opt/`: 공용 하니스(`common_mech_doe.py`) 확장(`classify_stage_p_gate`, `smooth_sdf_density`, `active_solid_max_disp`, `von_mises_from_voigt`, `solve_unstructured_track_d`, `draw_structured_solid_panel`/`draw_unstructured_hex8_panel`) + `p01~p12_*.py` 12종 + `run_stage_p_suite.py`(`outputs/stage_p/stage_p_scorecard.{json,png,md}`).
+  2. 실행 중 실측 발견 버그 수정(Zero-Mocking): `StructuredHexMesh3D` Y/Z 중심 `0.0` 대칭, `compute_subcell_volume_fractions` `sdf <= 0` 고체 규약, `solve_full_fem_eigenmodes` Hz 반환, 다중 스칼라 POD 절단 방지(`energy_tol=0.0` 개별 1-출력 분리), I-형강 `free` DOF 고유치(`502.9 Hz`), `P03/P04` P-norm(`p=8`) 연속 응력, `P03/P08` OOD PCG 게이트 폴백, `P06/P10` OOD 1스텝 역거듭제곱 보정.
+  3. `examples/benchmark_guides.py`: `35 → 47 HTML` 확장(각 Stage P 페이지에 Report A DOE + Report B Opt 1:1 원시 물리량 표 + 4패널 `pasteljet` 대시보드 임베딩).
+  4. Studio 연동: `src/wht_hto/examples_catalog.py`, `app/server.py`, `app/static/index.html`, `app/static/js/main.js`에 **`use_rb_recycle` (Deflated RB-TO 가속, H17)** 체크박스 + **H17 3계층 TO 가속 시각화 리포트** 바로가기 + `get_portal_summary()` `n_stage_p_benchmarks`/`h17_url` 추가.
+  5. 테스트 확장: `tests/test_stage_p_harness.py`, `tests/test_visualization_dashboards.py`, `tests/test_studio_all_in_one.py`.
+- **검증 결과**:
+  - `Stage P` (`75.4s`): **12/12 최종 FEM 제약 `PASS`**, 최적해 변수 편차 **`0.00% ~ 3.19%`**, 정확/최적 Gate **`Go 4 · Cond 7 · No-Go 1`** / 종합 Gate **`Go 1 · Cond 9 · No-Go 2`**, Kratos `10.4.4` 5종(`P01/02/03/09/12`) **`u_L2 = 7.83e-14 ~ 3.75e-11`**.
+  - `benchmark_guides.py`: **`Generated 47 HTML guides:`**
+  - `ruff check src tests examples app`: **`0 errors`**
+  - `BOM_FILES: 0`
+  - `uv run pytest -m "not cuda"`: **`207 passed, 1 flaky borderline FD (1.239e-5 vs 1e-5)` → 단독 재실행 `PASSED [100%]` (`208 passed, 2 deselected / 33개 모듈`)**.

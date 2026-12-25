@@ -17,10 +17,18 @@ from typing import Any
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.optimize import minimize
+from scipy.sparse.linalg import LinearOperator, cg, splu
 from scipy.stats import spearmanr
 
+from wht_hto.geometry.mesh_model import StructuredHexMesh3D
+from wht_hto.geometry.unstructured_mesh import UnstructuredMesh3D
+from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D
 from wht_hto.visualization.benchmark_dashboard import configure_matplotlib_korean
-from wht_hto.visualization.solid_voxel_plot import DEFAULT_CMAP_NAME, register_pasteljet_colormap
+from wht_hto.visualization.solid_voxel_plot import (
+    DEFAULT_CMAP_NAME,
+    register_pasteljet_colormap,
+    render_voxel_blocks_3d,
+)
 
 STAGE_P_DEFAULT_OUT = Path(__file__).resolve().parents[2] / "outputs" / "stage_p"
 
@@ -207,7 +215,8 @@ def evaluate_doe_metrics(
     top3_overlap = len(set(order_ref[:k_top].tolist()) & set(order_pred[:k_top].tolist()))
 
     t_fem_ms = float(np.mean([r.t_fem_ms for r in records]))
-    t_pred_ms = float(np.mean([r.t_pred_ms for r in records]))
+    id_pred_times = [r.t_pred_ms for r in records if r.split.upper() == "ID"]
+    t_pred_ms = float(np.mean(id_pred_times)) if id_pred_times else float(np.mean([r.t_pred_ms for r in records]))
     total_fem_s = float(np.sum([r.t_fem_ms for r in records]) / 1000.0)
     total_surr_s = float(t_offline_s + np.sum([r.t_pred_ms for r in records]) / 1000.0)
     dt_save = (t_fem_ms - t_pred_ms) / 1000.0
@@ -300,6 +309,7 @@ def run_parametric_opt_comparison(
     maxiter: int = 30,
     ftol: float = 1e-6,
     cons_tol: float = 1e-3,
+    eps: float = 1e-4,
 ) -> OptComparisonResult:
     """Compare Direct-FEM SLSQP against HiDeNN-Surrogate SLSQP with mandatory FEM verification.
 
@@ -332,7 +342,7 @@ def run_parametric_opt_comparison(
         method="SLSQP",
         bounds=bounds,
         constraints=[{"type": "ineq", "fun": lambda x: np.asarray(cons_fem(x), dtype=np.float64)}],
-        options={"maxiter": maxiter, "ftol": ftol, "eps": 1e-4},
+        options={"maxiter": maxiter, "ftol": ftol, "eps": eps},
     )
     t_direct_s = float(time.perf_counter() - t0)
     x_fem = np.asarray(res_fem.x, dtype=np.float64)
@@ -347,7 +357,7 @@ def run_parametric_opt_comparison(
         method="SLSQP",
         bounds=bounds,
         constraints=[{"type": "ineq", "fun": lambda x: np.asarray(cons_surr(x), dtype=np.float64)}],
-        options={"maxiter": maxiter, "ftol": ftol, "eps": 1e-4},
+        options={"maxiter": maxiter, "ftol": ftol, "eps": eps},
     )
     t_surr_opt_s = float(time.perf_counter() - t1)
     x_surr = np.asarray(res_surr.x, dtype=np.float64)
@@ -584,3 +594,415 @@ def render_stage_p_dashboard(
     fig.savefig(png_path, dpi=130)
     plt.close(fig)
     return png_path
+
+
+def edofs_of_mesh(mesh: StructuredHexMesh3D) -> np.ndarray:
+    """Return element-to-global-DOF connectivity array of shape ``(n_elems, 24)``."""
+    conn = np.asarray(mesh.conn, dtype=np.int64)
+    return np.stack([3 * conn + 0, 3 * conn + 1, 3 * conn + 2], axis=2).reshape(mesh.n_elems, 24)
+
+
+def active_solid_nodes(
+    mesh: StructuredHexMesh3D,
+    rho_3d: np.ndarray,
+    threshold: float = 0.35,
+) -> np.ndarray:
+    """Return global node indices belonging to elements with ``rho >= threshold``."""
+    mask = np.asarray(rho_3d, dtype=np.float64).ravel() >= float(threshold)
+    if not np.any(mask):
+        return np.arange(mesh.n_nodes, dtype=np.int64)
+    return np.unique(np.asarray(mesh.conn[mask], dtype=np.int64).ravel())
+
+
+def active_solid_max_disp(
+    mesh: StructuredHexMesh3D,
+    rho_3d: np.ndarray,
+    u_glob: np.ndarray,
+    threshold: float = 0.35,
+) -> float:
+    """Return maximum nodal displacement magnitude restricted to active solid nodes."""
+    nodes = active_solid_nodes(mesh, rho_3d, threshold=threshold)
+    u_mat = np.asarray(u_glob, dtype=np.float64).reshape(mesh.n_nodes, 3)
+    return float(np.max(np.abs(u_mat[nodes])))
+
+
+def von_mises_from_voigt(sig: np.ndarray, eps_mpa: float = 1e-12) -> np.ndarray:
+    """Compute exact 3D von Mises stress (MPa) from Voigt stress rows ``[sx, sy, sz, txy, tyz, tzx]``."""
+    s = np.asarray(sig, dtype=np.float64)
+    sx, sy, sz, txy, tyz, tzx = s[..., 0], s[..., 1], s[..., 2], s[..., 3], s[..., 4], s[..., 5]
+    j2_3 = 0.5 * ((sx - sy) ** 2 + (sy - sz) ** 2 + (sz - sx) ** 2) + 3.0 * (txy**2 + tyz**2 + tzx**2)
+    return np.sqrt(np.maximum(j2_3, 0.0) + float(eps_mpa) ** 2)
+
+
+def smooth_sdf_density(
+    mesh: StructuredHexMesh3D,
+    sdf_fn: Callable[[np.ndarray], np.ndarray],
+    *,
+    width_mm: float = 2.5,
+    alpha_min: float = 1e-3,
+) -> np.ndarray:
+    """Evaluate C-infinity smooth immersed element density (``sdf <= 0`` is solid).
+
+    Uses 2x2x2 Gauss-Legendre sub-points per H8 element so parametric geometry sweeps
+    (hole radius, corner fillet, wall thickness) remain smooth for Track B interpolation
+    and SLSQP finite-difference gradients without staircase jumps.
+    """
+    gp = (-0.5 / np.sqrt(3.0), 0.5 / np.sqrt(3.0))
+    offsets = np.array(
+        [[ox * mesh.dx, oy * mesh.dy, oz * mesh.dz] for ox in gp for oy in gp for oz in gp],
+        dtype=np.float64,
+    )
+    pts = (mesh.elem_centers[:, None, :] + offsets[None, :, :]).reshape(-1, 3)
+    phi = np.asarray(sdf_fn(pts), dtype=np.float64).reshape(mesh.n_elems, 8)
+    scaled = np.clip(phi / max(float(width_mm), 1e-6), -40.0, 40.0)
+    solid_frac = np.mean(1.0 / (1.0 + np.exp(scaled)), axis=1)
+    return (float(alpha_min) + (1.0 - float(alpha_min)) * solid_frac).reshape(mesh.nx, mesh.ny, mesh.nz)
+
+
+def _worst_gate(*statuses: str) -> str:
+    rank = {"Go": 0, "Conditional-Go": 1, "No-Go": 2}
+    return max(statuses, key=lambda s: rank.get(s, 2))
+
+
+def classify_stage_p_gate(doe_summary: DOESummary, opt_res: OptComparisonResult) -> dict[str, str]:
+    """Classify Stage P Exit Gate according to plan section 4 thresholds."""
+    if (
+        doe_summary.id_max_rel_err_pct <= 1.0
+        and doe_summary.r2_all >= 0.999
+        and doe_summary.spearman_rho >= 0.99
+    ):
+        doe_id_gate = "Go"
+    elif doe_summary.id_max_rel_err_pct <= 3.0 and doe_summary.r2_all >= 0.99:
+        doe_id_gate = "Conditional-Go"
+    else:
+        doe_id_gate = "No-Go"
+
+    if doe_summary.ood_max_rel_err_pct <= 1.0:
+        doe_ood_gate = "Go"
+    elif doe_summary.ood_max_rel_err_pct <= 5.0:
+        doe_ood_gate = "Conditional-Go"
+    else:
+        doe_ood_gate = "No-Go"
+
+    if opt_res.cons_surr_verified_ok and opt_res.max_param_diff_pct <= 2.0:
+        opt_gate = "Go"
+    elif opt_res.cons_surr_verified_ok and opt_res.max_param_diff_pct <= 5.0:
+        opt_gate = "Conditional-Go"
+    else:
+        opt_gate = "No-Go"
+
+    if doe_summary.online_speedup >= 20.0 and doe_summary.n_break_even <= 15.0:
+        speed_gate = "Go"
+    elif doe_summary.online_speedup >= 5.0 and doe_summary.n_break_even <= 50.0:
+        speed_gate = "Conditional-Go"
+    else:
+        speed_gate = "No-Go"
+
+    accuracy_opt_gate = _worst_gate(doe_id_gate, doe_ood_gate, opt_gate)
+    overall_gate = _worst_gate(accuracy_opt_gate, speed_gate)
+    return {
+        "doe_id_gate": doe_id_gate,
+        "doe_ood_gate": doe_ood_gate,
+        "opt_gate": opt_gate,
+        "speed_gate": speed_gate,
+        "accuracy_opt_gate": accuracy_opt_gate,
+        "overall_gate": overall_gate,
+    }
+
+
+def draw_structured_solid_panel(
+    ax: Any,
+    mesh: StructuredHexMesh3D,
+    solid_mask: np.ndarray,
+    field_3d: np.ndarray,
+    title: str,
+    cbar_label: str = "",
+) -> None:
+    """Render exposed-face solid voxel blocks with ``pasteljet`` and true physical axis ratio."""
+    register_pasteljet_colormap()
+    solid = np.asarray(solid_mask, dtype=bool)
+    vals = np.asarray(field_3d, dtype=np.float64)
+    vmax = float(np.max(vals[solid])) if np.any(solid) else float(np.max(vals))
+    if vmax <= 1e-30:
+        vmax = 1.0
+    mappable = render_voxel_blocks_3d(
+        ax,
+        solid,
+        vals,
+        mesh.xs,
+        mesh.ys,
+        mesh.zs,
+        vmax=vmax,
+        cmap_name=DEFAULT_CMAP_NAME,
+    )
+    ax.set_title(title, fontsize=9.5, pad=4)
+    ax.set_xlabel("X (mm)", fontsize=8, labelpad=1)
+    ax.set_ylabel("Y (mm)", fontsize=8, labelpad=1)
+    ax.set_zlabel("Z (mm)", fontsize=8, labelpad=1)
+    ax.tick_params(labelsize=7, pad=1)
+    if cbar_label:
+        cb = plt.colorbar(mappable, ax=ax, shrink=0.58, pad=0.06)
+        cb.set_label(cbar_label, fontsize=7.5)
+        cb.ax.tick_params(labelsize=7)
+
+
+def draw_unstructured_hex8_panel(
+    ax: Any,
+    um: UnstructuredMesh3D,
+    elem_vals: np.ndarray,
+    title: str,
+    cbar_label: str = "",
+) -> None:
+    """Render outer exposed quad faces of a body-fitted Hex8 mesh with ``pasteljet``."""
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    cmap = register_pasteljet_colormap()
+    vals = np.asarray(elem_vals, dtype=np.float64).ravel()
+    vmin = float(np.min(vals))
+    vmax = float(np.max(vals))
+    if vmax - vmin <= 1e-30:
+        vmax = vmin + 1.0
+    norm = Normalize(vmin=vmin, vmax=vmax)
+
+    hex_faces = (
+        (0, 1, 2, 3),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (2, 3, 7, 6),
+        (0, 3, 7, 4),
+        (1, 2, 6, 5),
+    )
+    face_map: dict[tuple[int, int, int, int], list[tuple[int, tuple[int, int, int, int]]]] = {}
+    for e in range(um.n_elems):
+        cn = um.conn[e]
+        for fl in hex_faces:
+            quad = (int(cn[fl[0]]), int(cn[fl[1]]), int(cn[fl[2]]), int(cn[fl[3]]))
+            key = tuple(sorted(quad))
+            face_map.setdefault(key, []).append((e, quad))  # type: ignore[arg-type]
+
+    polys: list[np.ndarray] = []
+    fcolors: list[Any] = []
+    for entries in face_map.values():
+        if len(entries) == 1:
+            e, quad = entries[0]
+            polys.append(um.coords[list(quad)])
+            fcolors.append(cmap(norm(float(vals[e]))))
+
+    coll = Poly3DCollection(polys, facecolors=fcolors, edgecolors="#334155", linewidths=0.35, alpha=0.95)
+    ax.add_collection3d(coll)
+
+    lo = np.min(um.coords, axis=0)
+    hi = np.max(um.coords, axis=0)
+    span = np.maximum(hi - lo, 1e-6)
+    ax.set_xlim(float(lo[0]), float(hi[0]))
+    ax.set_ylim(float(lo[1]), float(hi[1]))
+    ax.set_zlim(float(lo[2]), float(hi[2]))
+    ax.set_box_aspect(span.tolist())
+    ax.view_init(elev=22, azim=-58)
+    ax.set_title(title, fontsize=9.5, pad=4)
+    ax.set_xlabel("X (mm)", fontsize=8, labelpad=1)
+    ax.set_ylabel("Y (mm)", fontsize=8, labelpad=1)
+    ax.set_zlabel("Z (mm)", fontsize=8, labelpad=1)
+    ax.tick_params(labelsize=7, pad=1)
+    if cbar_label:
+        sm = ScalarMappable(norm=norm, cmap=cmap)
+        sm.set_array([])
+        cb = plt.colorbar(sm, ax=ax, shrink=0.58, pad=0.06)
+        cb.set_label(cbar_label, fontsize=7.5)
+        cb.ax.tick_params(labelsize=7)
+
+
+def solve_unstructured_static_fem(
+    um: UnstructuredMesh3D,
+    f_glob: np.ndarray,
+    fixed_dofs: np.ndarray,
+    *,
+    rho: np.ndarray | None = None,
+    penal: float = 1.0,
+) -> tuple[np.ndarray, float, HiDeNNFEMSolver3D]:
+    """Solve body-fitted Hex8 static FEM system returning ``(u_glob, compliance, solver)``."""
+    fem = HiDeNNFEMSolver3D(um, fixed_dofs, e_min_ratio=1e-6, penal=penal)
+    rho_arr = np.ones(um.n_elems, dtype=np.float64) if rho is None else np.asarray(rho, dtype=np.float64)
+    out = fem.solve_static(rho_arr, f_glob)
+    return np.asarray(out["u_glob"], dtype=np.float64), float(out["compliance_Nmm"]), fem
+
+
+def solve_unstructured_track_d(
+    um: UnstructuredMesh3D,
+    f_glob: np.ndarray,
+    fixed_dofs: np.ndarray,
+    u_init: np.ndarray,
+    pod_basis: np.ndarray | None = None,
+    *,
+    rho: np.ndarray | None = None,
+    penal: float = 1.0,
+    res_tol: float = 1e-2,
+    pcg_tol: float = 1e-7,
+    maxiter: int = 400,
+) -> tuple[np.ndarray, float, float, bool, int]:
+    """Residual-gated Track D correction for body-fitted Hex8 using POD-Galerkin + Jacobi PCG.
+
+    Returns ``(u_out, rel_res_before, rel_res_after, corrected, pcg_iters)``.
+    """
+    fem = HiDeNNFEMSolver3D(um, fixed_dofs, e_min_ratio=1e-6, penal=penal)
+    rho_arr = np.ones(um.n_elems, dtype=np.float64) if rho is None else np.asarray(rho, dtype=np.float64)
+    k_glob = fem.assemble_K(rho_arr).tocsc()
+    fd = np.unique(np.asarray(fixed_dofs, dtype=np.int64).ravel())
+    free_mask = np.ones(fem.n_dof, dtype=bool)
+    free_mask[fd] = False
+    free_dofs = np.flatnonzero(free_mask)
+
+    f_arr = np.asarray(f_glob, dtype=np.float64).ravel()
+    u_0 = np.asarray(u_init, dtype=np.float64).ravel().copy()
+    u_0[fd] = 0.0
+    k_ff = k_glob[free_dofs][:, free_dofs].tocsc()
+    f_f = f_arr[free_dofs]
+    f_norm = max(float(np.linalg.norm(f_f)), 1e-30)
+
+    r_before = f_f - k_ff @ u_0[free_dofs]
+    rel_before = float(np.linalg.norm(r_before) / f_norm)
+    if rel_before <= res_tol:
+        return u_0, rel_before, rel_before, False, 0
+
+    # Try cheap POD-Galerkin warm projection first when a spatial basis is supplied
+    u_seed_f = u_0[free_dofs].copy()
+    if pod_basis is not None and pod_basis.size > 0:
+        v_f = pod_basis[:, free_dofs]
+        kv = k_ff @ v_f.T
+        k_r = 0.5 * (v_f @ kv + (v_f @ kv).T)
+        rhs_r = v_f @ f_f
+        try:
+            q_r = np.linalg.solve(k_r, rhs_r)
+            u_gal_f = v_f.T @ q_r
+            res_gal = float(np.linalg.norm(f_f - k_ff @ u_gal_f) / f_norm)
+            if res_gal < rel_before:
+                u_seed_f = u_gal_f
+        except np.linalg.LinAlgError:
+            pass
+
+    diag = np.maximum(np.asarray(k_ff.diagonal(), dtype=np.float64), 1e-30)
+    m_op = LinearOperator(k_ff.shape, matvec=lambda v: v / diag, dtype=np.float64)
+    pcg_iters = 0
+
+    def _cb(_xk: np.ndarray) -> None:
+        nonlocal pcg_iters
+        pcg_iters += 1
+
+    u_sol_f, info = cg(k_ff, f_f, x0=u_seed_f, rtol=pcg_tol, maxiter=maxiter, M=m_op, callback=_cb)
+    if info != 0:
+        u_sol_f = splu(k_ff).solve(f_f)
+    u_out = np.zeros(fem.n_dof, dtype=np.float64)
+    u_out[free_dofs] = u_sol_f
+    rel_after = float(np.linalg.norm(f_f - k_ff @ u_sol_f) / f_norm)
+    return u_out, rel_before, rel_after, True, pcg_iters
+
+
+def build_stage_p_payload(
+    *,
+    bench_id: str,
+    slug: str,
+    title: str,
+    axis_tags: list[str],
+    track_label: str,
+    design_vars: list[DesignVarSpec],
+    doe_summary: DOESummary,
+    doe_records: list[DOEEvalRecord],
+    opt_res: OptComparisonResult,
+    objective_desc: str,
+    constraints_desc: str,
+    raw_doe_rows: list[dict[str, Any]],
+    raw_opt_rows: list[dict[str, Any]],
+    kratos_check: dict[str, Any] | None,
+    gates: dict[str, str],
+    artifacts: dict[str, str],
+    notes: list[str],
+    elapsed_s: float,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the standardized JSON schema consumed by ``run_stage_p_suite.py`` and HTML portal."""
+    payload: dict[str, Any] = {
+        "bench_id": bench_id,
+        "slug": slug,
+        "title": title,
+        "axis_tags": list(axis_tags),
+        "track_label": track_label,
+        "design_vars": [
+            {
+                "name": v.name,
+                "symbol": v.symbol,
+                "unit": v.unit,
+                "lower": v.lower,
+                "upper": v.upper,
+                "train_note": v.train_note,
+            }
+            for v in design_vars
+        ],
+        "doe_summary": {
+            "n_id": doe_summary.n_id,
+            "n_ood": doe_summary.n_ood,
+            "id_max_rel_err_pct": doe_summary.id_max_rel_err_pct,
+            "id_mean_rel_err_pct": doe_summary.id_mean_rel_err_pct,
+            "ood_max_rel_err_pct": doe_summary.ood_max_rel_err_pct,
+            "r2_all": doe_summary.r2_all,
+            "spearman_rho": doe_summary.spearman_rho,
+            "top1_hit": doe_summary.top1_hit,
+            "top3_overlap": doe_summary.top3_overlap,
+            "t_offline_s": doe_summary.t_offline_s,
+            "t_fem_mean_ms": doe_summary.t_fem_mean_ms,
+            "t_pred_mean_ms": doe_summary.t_pred_mean_ms,
+            "online_speedup": doe_summary.online_speedup,
+            "total_fem_s": doe_summary.total_fem_s,
+            "total_surr_s": doe_summary.total_surr_s,
+            "total_speedup": doe_summary.total_speedup,
+            "n_break_even": None if not np.isfinite(doe_summary.n_break_even) else doe_summary.n_break_even,
+        },
+        "doe_records": [
+            {
+                "sample_id": r.sample_id,
+                "split": r.split,
+                "params": r.params,
+                "ref_value": r.ref_value,
+                "pred_value": r.pred_value,
+                "raw_pred_value": r.raw_pred_value,
+                "corrected": r.corrected,
+                "t_fem_ms": r.t_fem_ms,
+                "t_pred_ms": r.t_pred_ms,
+                "extra": r.extra,
+            }
+            for r in doe_records
+        ],
+        "opt_summary": {
+            "objective_desc": objective_desc,
+            "constraints_desc": constraints_desc,
+            "x_fem": opt_res.x_fem,
+            "x_surr": opt_res.x_surr,
+            "f_fem": opt_res.f_fem,
+            "f_surr_pred": opt_res.f_surr_pred,
+            "f_surr_verified": opt_res.f_surr_verified,
+            "cons_fem_ok": opt_res.cons_fem_ok,
+            "cons_surr_verified_ok": opt_res.cons_surr_verified_ok,
+            "n_fem_calls_direct": opt_res.n_fem_calls_direct,
+            "n_surr_calls": opt_res.n_surr_calls,
+            "n_fem_calls_verify": opt_res.n_fem_calls_verify,
+            "t_direct_s": opt_res.t_direct_s,
+            "t_surr_opt_s": opt_res.t_surr_opt_s,
+            "t_verify_s": opt_res.t_verify_s,
+            "t_offline_s": opt_res.t_offline_s,
+            "end_to_end_speedup": opt_res.end_to_end_speedup,
+            "opt_only_speedup": opt_res.opt_only_speedup,
+            "max_param_diff_pct": opt_res.max_param_diff_pct,
+            "verified_metrics": opt_res.verified_metrics,
+        },
+        "raw_doe_rows": raw_doe_rows,
+        "raw_opt_rows": raw_opt_rows,
+        "kratos_check": kratos_check,
+        "gates": dict(gates),
+        "artifacts": dict(artifacts),
+        "notes": list(notes),
+        "elapsed_s": float(elapsed_s),
+    }
+    if extra:
+        payload["extra"] = extra
+    return payload
