@@ -49,6 +49,12 @@ _ORDER: list[tuple[str, str]] = [
     ("S07", "stage1/s07_arch_bridge_guide.html"),
     ("S08", "stage1/s08_torsion_michell_guide.html"),
     ("S09", "stage1/s09_robot_hub_guide.html"),
+    ("S10", "stage1/s10_table_canopy_guide.html"),
+    ("S11", "stage1/s11_ge_jet_bracket_guide.html"),
+    ("S12", "stage1/s12_void_torsion_frame_guide.html"),
+    ("S13", "stage1/s13_cframe_press_guide.html"),
+    ("S14", "stage1/s14_bellcrank_rocker_guide.html"),
+    ("S15", "stage1/s15_portal_gantry_guide.html"),
     ("D01", "stage2/d01_eigenfreq_frf_guide.html"),
     ("D02", "stage2/d02_transient_pulse_guide.html"),
     ("D03", "stage2/d03_robot_frame_guide.html"),
@@ -63,18 +69,21 @@ def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _nav_for(bench_id: str, subdir: str) -> list[tuple[str, str]]:
+def _nav_for(bench_id: str, subdir: str, available_ids: set[str] | None = None) -> list[tuple[str, str]]:
     """Build relative navigation links (`전체 목차`, `이전`, `다음`) for any guide page."""
     prefix = "../"
     links: list[tuple[str, str]] = [("전체 목차", f"{prefix}index.html")]
-    ids = [k for k, _ in _ORDER]
+    order_eff = [item for item in _ORDER if available_ids is None or item[0] in available_ids or item[0] == bench_id]
+    ids = [k for k, _ in order_eff]
+    if bench_id not in ids:
+        return links
     idx = ids.index(bench_id)
     if idx > 0:
-        prev_id, prev_rel = _ORDER[idx - 1]
+        prev_id, prev_rel = order_eff[idx - 1]
         href = Path(prev_rel).name if prev_rel.startswith(f"{subdir}/") else f"{prefix}{prev_rel}"
         links.append((f"← {prev_id}", href))
-    if idx + 1 < len(_ORDER):
-        next_id, next_rel = _ORDER[idx + 1]
+    if idx + 1 < len(order_eff):
+        next_id, next_rel = order_eff[idx + 1]
         href = Path(next_rel).name if next_rel.startswith(f"{subdir}/") else f"{prefix}{next_rel}"
         links.append((f"{next_id} →", href))
     return links
@@ -1600,11 +1609,114 @@ def _build_stage_p_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
     return html_paths, index_entries
 
 
+_S10_S15_META: list[tuple[str, str, str]] = [
+    ("S10", "s10_table_canopy", "s10_table_canopy_guide.html"),
+    ("S11", "s11_ge_jet_bracket", "s11_ge_jet_bracket_guide.html"),
+    ("S12", "s12_void_torsion_frame", "s12_void_torsion_frame_guide.html"),
+    ("S13", "s13_cframe_press", "s13_cframe_press_guide.html"),
+    ("S14", "s14_bellcrank_rocker", "s14_bellcrank_rocker_guide.html"),
+    ("S15", "s15_portal_gantry", "s15_portal_gantry_guide.html"),
+]
+
+
+def _build_s10_s15_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, str]]]:
+    """Generate HTML guides for high-resolution 3-way TO benchmarks S10~S15."""
+    s1_dir = repo_root / "outputs" / "stage1"
+    if not s1_dir.exists():
+        return [], []
+    html_paths: list[Path] = []
+    index_entries: list[dict[str, str]] = []
+    builder = BenchmarkHtmlReportBuilder()
+    available_s10 = {bid for bid, slug, _ in _S10_S15_META if (s1_dir / f"{slug}_summary.json").exists()}
+    existing_all = {k for k, _ in _ORDER if not k.startswith(("S10", "S11", "S12", "S13", "S14", "S15"))} | available_s10
+    for bid, slug, html_name in _S10_S15_META:
+        jp = s1_dir / f"{slug}_summary.json"
+        if not jp.exists():
+            continue
+        data = _load_json(jp)
+        sf = data["solvers"]["fem_3d"]
+        st = data["solvers"]["hidenn_td_inn"]
+        sp = data["solvers"]["hidenn_pcg_rb"]
+        art = data["artifacts"]
+        ver_label = "Kratos 10.4.4 독립 검증" if data.get("kratos_verified", False) else "Python 3D FEM 자체 검증"
+        raw_h, raw_r = _format_stage_p_raw_rows(list(data.get("raw_comparisons", [])))
+        extra_tables = [(f"{bid} 원시 물리량 1:1 대조표 (fem_3d 기준 vs TD INN=ON / PCG RB-TO)", raw_h, raw_r)] if raw_r else []
+        spec = BenchmarkReportSpec(
+            benchmark_id=bid,
+            stage_label="Stage 1 · 고해상도 3-Way TO",
+            title=f"[{bid}] {data['title']} ({data['mesh']}, {data['n_elems']:,} el)",
+            subtitle=f"{data['subtitle']} | Studio 프리셋 `{data['model_id']}` | {ver_label}",
+            script_rel_path=f"examples/stage1_static/{bid.lower()}_3d_{slug.split('_', 1)[1]}.py",
+            run_command=f'$env:MPLBACKEND="Agg"; uv run python examples/stage1_static/run_s10_s15_highres_suite.py --only {bid}',
+            purpose_paragraphs=[
+                f"고해상도 3D 위상최적화 대표 문제 `{bid}` (`{data['model_id']}`, `{data['mesh']}` = `{data['n_elems']:,}` 요소, `{data['n_dof']:,}` DoF)에서 3가지 솔버를 동일 조건(`vf={data['vol_frac']}`, `symmetry={data['symmetry']}`, `n_iter={data['n_iter']}`)으로 공정 비교합니다.",
+                f"비교 대상: `fem_3d` (기준해) vs `hidenn_td (INN=ON)` (비조립 1D 분리 PGD + Backfitting, 0 B K) vs `hidenn_pcg (Deflated RB-TO + ITD)` (비조립 PCG 재활용, 0 B K). 최종 형상은 {ver_label}으로 재평가됩니다.",
+            ],
+            key_concepts=[
+                ("fem_3d", f"Full 3D Sparse LU 기준해 (3D K ≈ {sf['k_mem_mb']:.2f} MB)."),
+                ("hidenn_td (INN=ON)", "1D 분리 C-HiDeNN-TD + INN Backfitting (3D K = 0 B, 저랭크 근사 오차·CPU 시간 정직 측정)."),
+                ("hidenn_pcg (RB-TO)", "On-the-Fly Deflated/Recycled PCG + +ITD 하드 경계 (3D K = 0 B)."),
+            ],
+            kpi_cards=[
+                ("fem_3d 기준", f"C_Kr {sf['c_kratos_Nmm']:.1f}", f"{sf['elapsed_s']:.1f}s · {sf['k_mem_mb']:.2f} MB"),
+                ("hidenn_td (INN=ON)", f"IoU {st['iou_vs_fem_pct']:.1f}%", f"오차 {st['c_kratos_rel_err_pct']:.2f}% · {st['elapsed_s']:.1f}s · 0 B"),
+                ("hidenn_pcg (RB-TO)", f"IoU {sp['iou_vs_fem_pct']:.1f}%", f"오차 {sp['c_kratos_rel_err_pct']:.2f}% · {sp['elapsed_s']:.1f}s · 0 B"),
+                ("연결성 (26-conn)", f"{'OK' if sf['connected_26'] else 'W'}/{'OK' if st['connected_26'] else 'W'}/{'OK' if sp['connected_26'] else 'W'}", f"Mnd {sf['grayness_mnd_pct']:.1f}/{st['grayness_mnd_pct']:.1f}/{sp['grayness_mnd_pct']:.1f}%"),
+            ],
+            figures=[
+                FigureCard(
+                    title=f"{bid} 3-Way 고해상도 위상최적화 비교 대시보드",
+                    rel_src=art["png"],
+                    caption=f"동일 응력 컬러바(pasteljet, {ver_label}) 위에서 fem_3d, hidenn_td (INN=ON), hidenn_pcg (RB-TO) 결과를 1:1 비교합니다.",
+                )
+            ],
+            table_title=f"{bid} 3-Way 정량 요약 ({ver_label})",
+            table_headers=["Solver", "3D K", "C_Kratos (N·mm)", "C 오차", "IoU", "u_max (mm)", "σ_vM P99", "Mnd%", "Time", "Conn"],
+            table_rows=[
+                [
+                    s["label"],
+                    f"{s['k_mem_mb']:.2f} MB" if s["k_mem_mb"] > 0 else "0 B",
+                    f"{s['c_kratos_Nmm']:.2f}",
+                    f"{s['c_kratos_rel_err_pct']:.2f}%",
+                    f"{s['iou_vs_fem_pct']:.1f}%",
+                    f"{s['max_disp_mm']:.5f}",
+                    f"{s['vm_p99_mpa']:.3f}",
+                    f"{s['grayness_mnd_pct']:.1f}%",
+                    f"{s['elapsed_s']:.1f}s",
+                    "OK" if s["connected_26"] else "WARN",
+                ]
+                for s in (sf, st, sp)
+            ],
+            how_to_read=[
+                "상단 3개 3D 솔리드 패널은 모두 동일한 Kratos 응력 컬러바로 그려져 하중 경로 차이를 즉시 비교할 수 있습니다.",
+                "하단 수렴 곡선으로 fem_3d 대비 hidenn_td (INN=ON) 및 hidenn_pcg (RB-TO)의 반복 안정성을 확인하세요.",
+            ],
+            qa_items=[
+                QaItem("왜 hidenn_td (INN=ON)이 hidenn_pcg보다 느리거나 IoU가 낮을 수 있나요?", "비분리 3D 위상에서 매 반복 CP 분해와 1D ALS+Backfitting을 수행하기 때문에 CPU 환경에서는 희소 직접해·PCG보다 오버헤드가 큽니다. 실전 정밀 TO는 hidenn_pcg (RB-TO)를 권장합니다."),
+            ],
+            caveats=["CPU-Only 실측 결과이며, GPU(CUDA) 장비에서는 대규모 비조립 연산 가속 폭이 달라집니다."],
+            nav_links=_nav_for(bid, "stage1", existing_all),
+            extra_tables=extra_tables,
+        )
+        html_paths.append(builder.render_report(s1_dir / html_name, spec))
+        index_entries.append({
+            "id": bid,
+            "stage": "Stage 1 · 고해상도 3-Way TO",
+            "title": f"{data['title']} ({data['mesh']})",
+            "summary": f"{data['model_id']} · {data['n_elems']:,} el · fem_3d vs TD(INN=ON) vs PCG(RB-TO)",
+            "kpi": f"TD IoU {st['iou_vs_fem_pct']:.1f}% ({st['c_kratos_rel_err_pct']:.2f}%) · PCG IoU {sp['iou_vs_fem_pct']:.1f}% ({sp['c_kratos_rel_err_pct']:.2f}%)",
+            "guide_href": f"stage1/{html_name}",
+            "png_src": f"stage1/{art['png']}",
+        })
+    return html_paths, index_entries
+
+
 def build_all_guides(repo_root: Path | None = None) -> list[Path]:
     """Generate all individual benchmark HTML guides and the master ``outputs/index.html`` portal."""
     root = repo_root or Path(__file__).resolve().parents[1]
     s0_paths, s0_entries = _build_stage0_guides(root)
     sp_paths, sp_entries = _build_stage_p_guides(root)
+    s10_paths, s10_entries = _build_s10_s15_guides(root)
     generated = [
         build_quickstart_guide(root),
         *s0_paths,
@@ -1618,6 +1730,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
         build_s07_guide(root),
         build_s08_guide(root),
         build_s09_guide(root),
+        *s10_paths,
         build_d01_guide(root),
         build_d02_guide(root),
         build_d03_guide(root),
@@ -1742,6 +1855,7 @@ def build_all_guides(repo_root: Path | None = None) -> list[Path]:
             "guide_href": "stage1/s09_robot_hub_guide.html",
             "png_src": "stage1/s09_robot_hub_dashboard.png",
         },
+        *s10_entries,
         {
             "id": "D01",
             "stage": "Stage 2 · 동적",

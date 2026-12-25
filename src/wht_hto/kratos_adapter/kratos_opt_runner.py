@@ -260,6 +260,9 @@ def run_kratos_only_case(
         E_init, rho_m_init = compute_simp_element_materials(mesh, rho, penal=penal)
 
         class _LiveKratosAnalysis(StructuralMechanicsAnalysis):
+            def ModifyAfterSolverInitialize(self) -> None:
+                pass
+
             def ModifyInitialProperties(self) -> None:
                 super().ModifyInitialProperties()
                 assign_simp_element_properties(self.model.GetModelPart("Structure"), mesh, E_init, rho_m_init)
@@ -288,7 +291,7 @@ def run_kratos_only_case(
                     pl_var, [float(f_mat[nid0, 0]), float(f_mat[nid0, 1]), float(f_mat[nid0, 2])]
                 )
 
-        def _solve_kratos_field(rho_phys_3d: np.ndarray) -> tuple[float, np.ndarray, float]:
+        def _solve_kratos_field(rho_phys_3d: np.ndarray, *, return_vm: bool = False) -> tuple[Any, ...]:
             rf = rho_phys_3d.ravel()
             E_el = E_min + (rf**penal) * (mesh.E0 - E_min)
             dE_dr = penal * (rf ** (penal - 1.0)) * (mesh.E0 - E_min)
@@ -298,6 +301,7 @@ def run_kratos_only_case(
             obj_c = 0.0
             dc_tot = np.zeros(mesh.n_elems, dtype=np.float64)
             max_disp = 0.0
+            vm_env: np.ndarray | None = None
             for cspec in solver_cases:
                 f_glob = np.asarray(cspec["f_base"], dtype=np.float64)
                 _set_point_loads(f_glob)
@@ -320,6 +324,13 @@ def run_kratos_only_case(
                 w = float(cspec["weight"]) / max(total_w, 1e-18)
                 obj_c += w * float(np.sum(E_el * ce))
                 dc_tot += w * (-dE_dr * ce)
+                if return_vm:
+                    vm_k = _extract_elem_vm_3d(mp, mesh, SMA)
+                    vm_env = vm_k if vm_env is None else np.maximum(vm_env, vm_k)
+            if return_vm:
+                if vm_env is None:
+                    vm_env = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=np.float64)
+                return obj_c, dc_tot.reshape(mesh.nx, mesh.ny, mesh.nz), max_disp, vm_env
             return obj_c, dc_tot.reshape(mesh.nx, mesh.ny, mesh.nz), max_disp
 
         if process_axis is not None:
@@ -481,28 +492,36 @@ def run_kratos_only_case(
                 rho_full[problem.non_design_mask] = 1.0
                 rho_full[problem.void_mask] = rho_min
                 rt_nl, fv_nl = _filter_forward_and_vjp(rho_full)
+                eta_vp_nl: tuple[float, np.ndarray] | None = None
                 if reg.enable_heaviside_projection:
                     eta_nl = (
                         volume_preserving_eta(rt_nl, beta=beta_stage, design_mask=design_mask)
                         if reg.enable_volume_preserving_eta
                         else reg.eta_projection
                     )
-                    rp_raw_nl, drp_raw_nl, _ = heaviside_project_with_eta_deriv(rt_nl, beta=beta_stage, eta=eta_nl)
+                    rp_raw_nl, drp_raw_nl, drp_deta_raw_nl = heaviside_project_with_eta_deriv(rt_nl, beta=beta_stage, eta=eta_nl)
                     rp_nl, drho_nl = _affine_floor(rp_raw_nl, drp_raw_nl)
+                    if reg.enable_volume_preserving_eta and 0.025 < eta_nl < 0.975:
+                        drp_deta_eff_nl = (1.0 - rho_min) * drp_deta_raw_nl
+                        drp_deta_eff_nl[problem.non_design_mask | problem.void_mask] = 0.0
+                        sum_deta_nl = float(np.sum(drp_deta_eff_nl[design_mask]))
+                        if abs(sum_deta_nl) > 1e-12:
+                            eta_vp_nl = (sum_deta_nl, drp_deta_eff_nl)
                 else:
                     rp_nl, drho_nl = _affine_floor(rt_nl, np.ones_like(rt_nl))
-                return rp_nl, drho_nl, fv_nl
+                return rp_nl, drho_nl, fv_nl, eta_vp_nl
 
             def _forward_eval_nl(x_vec: np.ndarray, beta_stage: float) -> dict[str, Any]:
                 key_nl = (np.asarray(x_vec, dtype=np.float64) + 0.0).tobytes() + f"|{beta_stage:.12g}".encode()
                 if _cache_nl["key"] == key_nl and _cache_nl["state"] is not None:
                     return _cache_nl["state"]
-                rp_nl, drho_nl, fv_nl = _forward_phys_nl(x_vec, beta_stage)
+                rp_nl, drho_nl, fv_nl, eta_vp_nl = _forward_phys_nl(x_vec, beta_stage)
                 obj_nl, dc_phys_nl, md_nl = _solve_kratos_field(rp_nl)
                 st_nl = {
                     "rho_phys": rp_nl,
                     "drho_bar": drho_nl,
                     "filter_vjp": fv_nl,
+                    "eta_vp_info": eta_vp_nl,
                     "obj_c": float(obj_nl),
                     "dc_phys": dc_phys_nl,
                     "max_disp": float(md_nl),
@@ -512,7 +531,14 @@ def run_kratos_only_case(
                 return st_nl
 
             def _pullback_nl(dg_phys_nl: np.ndarray, st_nl: dict[str, Any]) -> np.ndarray:
-                return st_nl["filter_vjp"](dg_phys_nl * st_nl["drho_bar"])[design_mask].astype(np.float64)
+                dg_t_nl = dg_phys_nl * st_nl["drho_bar"]
+                vp_nl = st_nl.get("eta_vp_info")
+                if vp_nl is not None:
+                    sum_deta_nl, drp_deta_eff_nl = vp_nl
+                    num_eta_nl = float(np.sum(dg_phys_nl[design_mask] * drp_deta_eff_nl[design_mask]))
+                    dg_t_nl = dg_t_nl.copy()
+                    dg_t_nl[design_mask] += (num_eta_nl / sum_deta_nl) * ((1.0 - rho_min) - st_nl["drho_bar"][design_mask])
+                return st_nl["filter_vjp"](dg_t_nl)[design_mask].astype(np.float64)
 
             for _stage, _n_inner in enumerate(_cycle_counts):
                 if not reg.enable_beta_continuation:
@@ -550,12 +576,12 @@ def run_kratos_only_case(
                     _ineq_nl.append(_maxdim_fn_nl)
 
                 _x0 = np.clip(rho[design_mask].astype(np.float64), rho_min, 1.0)
-                _rp0, _, _ = _forward_phys_nl(_x0, _beta_stage)
+                _rp0, _, _, _ = _forward_phys_nl(_x0, _beta_stage)
                 if float(np.mean(_rp0[nonvoid_mask])) > float(vol_frac) - 1e-4:
                     _lo_s, _hi_s = rho_min, 0.99
                     for _ in range(28):
                         _mid_s = 0.5 * (_lo_s + _hi_s)
-                        _rp_t, _, _ = _forward_phys_nl(np.full(_des_count, _mid_s), _beta_stage)
+                        _rp_t, _, _, _ = _forward_phys_nl(np.full(_des_count, _mid_s), _beta_stage)
                         if float(np.mean(_rp_t[nonvoid_mask])) > float(vol_frac) - 1e-4:
                             _hi_s = _mid_s
                         else:
@@ -580,10 +606,9 @@ def run_kratos_only_case(
                 if not comp_history or abs(comp_history[-1] - float(_st_fin["obj_c"])) > 1e-9:
                     comp_history.append(float(_st_fin["obj_c"]))
 
-        # Final post-sync Kratos solve + Gauss-point von Mises stress extraction
-        final_c, _, max_disp_mm = _solve_kratos_field(rho_phys)
+        # Final post-sync Kratos solve + Gauss-point von Mises stress envelope across all load cases
+        final_c, _, max_disp_mm, elem_vm_3d = _solve_kratos_field(rho_phys, return_vm=True)
         comp_history[-1] = float(final_c)
-        elem_vm_3d = _extract_elem_vm_3d(mp, mesh, SMA)
         vm_max, vm_p99 = _solid_stress_stats(elem_vm_3d, rho_phys, solid_threshold)
         analysis.Finalize()
 

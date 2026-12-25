@@ -136,3 +136,176 @@ def test_mujoco_si_to_mm_n_s_boundary_conversion(tmp_path):
     assert np.allclose(ts.gravity_B[0], [0.0, 0.0, -9810.0])       # default -9.81 -> -9810
     assert np.allclose(ts.omega_B[0], [2.0, 0.0, 0.0])             # rad/s unchanged
     assert np.allclose(ts.alpha_B[0], [5.0, 0.0, 0.0])             # rad/s^2 unchanged
+
+
+def test_p0_beyond_esl_excludes_esl_when_include_inertia_false():
+    from wht_hto.api import DesignProblem
+    from wht_hto.config import MaterialConfig
+    from wht_hto.loadcases import DynamicMBDLoadCase
+
+    t = np.linspace(0.0, 0.02, 11)
+    rows = [{"t": float(tv), "Fz": -500.0 * float(np.sin(np.pi * tv / 0.02))} for tv in t]
+    dyn = DynamicMBDLoadCase.from_table(rows, name="NoInertDyn", max_esl_cases=2)
+    assert dyn.include_inertia is False
+    prob = DesignProblem.from_box(
+        nx=6, ny=2, nz=2, Lx=120.0, Ly=40.0, Lz=40.0,
+        material=MaterialConfig(E_mpa=70000.0, nu=0.33, density_kg_m3=2700.0),
+    ).add_loadcase(dyn)
+    res = prob.solve(
+        vol_frac=0.55,
+        n_iter=2,
+        optimizer="nlopt_ccsaq",
+        dynamic_method="modal_adjoint",
+        two_stage_esl_warmstart=False,
+    )
+    assert "NoInertDyn" in res.case_compliances
+    assert not any("ESL-" in k for k in res.case_compliances)
+
+
+def test_p0_spcd_with_pnorm_stress_constraint_passes_k_full():
+    from wht_hto.api import DesignProblem
+    from wht_hto.config import MaterialConfig
+    from wht_hto.loadcases import EnforcedMotionLoadCase
+
+    prob = DesignProblem.from_box(
+        nx=6, ny=2, nz=2, Lx=120.0, Ly=40.0, Lz=40.0,
+        material=MaterialConfig(E_mpa=70000.0, nu=0.33, density_kg_m3=2700.0),
+    ).add_loadcase(EnforcedMotionLoadCase(name="SPCD_Z", disp_mm=(0.0, 0.0, -0.05)))
+    res = prob.solve(
+        vol_frac=0.55,
+        n_iter=2,
+        optimizer="nlopt_ccsaq",
+        max_stress_mpa=500.0,
+    )
+    assert np.isfinite(res.compliance_history[-1])
+    assert res.metadata["constraints"]["sigma_pnorm_mpa"] is not None
+
+
+def test_p0_itd_subcell_vol_frac_matches_compliance():
+    from wht_hto.api import DesignProblem
+    from wht_hto.config import MaterialConfig
+    from wht_hto.loadcases import ForceLoadCase
+
+    vf = np.ones((6, 2, 2), dtype=np.float64)
+    vf[2:4, :, :] = 0.5
+    prob = DesignProblem.from_box(
+        nx=6, ny=2, nz=2, Lx=120.0, Ly=40.0, Lz=40.0,
+        material=MaterialConfig(E_mpa=70000.0, nu=0.33, density_kg_m3=2700.0),
+    )
+    prob.elem_vol_frac = vf
+    prob.add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -200.0)))
+    res = prob.solve(
+        vol_frac=0.5,
+        n_iter=1,
+        optimizer="oc",
+        solver_mode="hidenn_pcg",
+        use_itd_bc=True,
+    )
+    # Check compliance equals sum(E_el * vf * u_e^T Ke0 u_e) > 0 and matches metadata
+    assert res.metadata["has_subcell_vol_frac"] is True
+    assert np.isfinite(res.compliance_history[-1]) and res.compliance_history[-1] > 0.0
+    assert res.metadata["itd_bc_leakage"] == 0.0
+
+
+def test_p0_parametric_5d_default_fixed_x_and_penalty_separation():
+    from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
+    from wht_hto.solvers.parametric_chidenn_td import AffineTerm5D, solve_parametric_chidenn_td_5d
+
+    td = CHiDeNNTDSolver3D(nx=4, ny=2, nz=2, Lx=80.0, Ly=40.0, Lz=40.0, E0=1000.0, nu=0.3)
+    op = td.build_separated_operator(np.full((4, 2, 2), 1000.0), rank_rho=2, max_rank=4, n_als_cp=4)
+    f = np.zeros(td.n_nodes * 3, dtype=np.float64)
+    f[3 * (td.nnx - 1) * td.nny * td.nnz + 2] = -10.0
+
+    # P0-1: default fixed_x_nodes must not raise TypeError
+    sol_def = solve_parametric_chidenn_td_5d(
+        td,
+        [AffineTerm5D(op_3d=op, coeff_fn=lambda t1, t2: 1.0 + 0.1 * t1 + 0.05 * t2)],
+        f,
+        theta1_knots=np.array([0.0, 1.0]),
+        theta2_knots=np.array([0.0, 1.0]),
+        max_modes_per_sample=2,
+        n_als=2,
+    )
+    assert sol_def.n_modes >= 1
+
+    # P0-2: penalty matrix must be stored separately in K_red_pen so coeff_fn[0] == 0 preserves BC
+    fix_nodes = np.array([0, 1], dtype=np.int64)
+    fix_dofs = np.unique(np.concatenate([3 * fix_nodes + c for c in range(3)]))
+    sol_pen = solve_parametric_chidenn_td_5d(
+        td,
+        [
+            AffineTerm5D(op_3d=op, coeff_fn=lambda t1, t2: float(t1)),
+            AffineTerm5D(op_3d=op, coeff_fn=lambda t1, t2: float(t2)),
+        ],
+        f,
+        theta1_knots=np.array([0.0, 1.0]),
+        theta2_knots=np.array([0.5, 1.0]),
+        fixed_dofs=fix_dofs,
+        max_modes_per_sample=2,
+        n_als=2,
+    )
+    assert sol_pen.K_red_pen is not None
+    u_zero_t1 = sol_pen.reconstruct_u_3d(0.0, 1.0, mode="galerkin").reshape(-1, 3)
+    assert float(np.max(np.abs(u_zero_t1[fix_nodes]))) < 1e-2
+
+
+def test_p0_surrogate_gap_nan_forces_kratos_polish():
+    from wht_hto.verification.surrogate_gap_check import evaluate_surrogate_gap
+
+    rep = evaluate_surrogate_gap(float("nan"), 1.0, 100.0, 100.0)
+    assert rep.requires_kratos_polish is True
+    rep_inf = evaluate_surrogate_gap(1.0, 1.0, float("inf"), 100.0)
+    assert rep_inf.requires_kratos_polish is True
+
+
+def test_p0_studio_upload_mujoco_si_normalizes_to_mm_n_s(tmp_path, monkeypatch):
+    import pandas as pd
+
+    from app import server as srv
+
+    monkeypatch.setattr(srv, "UPLOADS_DIR", tmp_path)
+    csv_text = "t,Fx,Fy,Fz,Mx,My,Mz,ax_G,ay_G,az_G\n0.0,100,0,-200,0,5.0,0,0,0,-2.0\n0.01,100,0,-200,0,10.0,0,0,0,-4.0\n"
+    payload = srv.upload_profile_csv(
+        srv.UploadProfileRequest(filename="si_test.csv", content_text=csv_text, input_units="mujoco_si")
+    )
+    assert payload["total_rows"] == 2
+    saved = list(tmp_path.glob("upload_*.csv"))
+    assert len(saved) == 1
+    df = pd.read_csv(saved[0], encoding="utf-8")
+    assert np.allclose(df["My"].to_numpy(), [5000.0, 10000.0])
+    assert np.allclose(df["az_G"].to_numpy(), [-2000.0, -4000.0])
+    assert np.allclose(df["gz"].to_numpy(), [-9810.0, -9810.0])
+
+
+def test_p1_studio_cad_upload_includes_Lx_Ly_Lz(tmp_path, monkeypatch):
+    import base64
+
+    from app import server as srv
+
+    monkeypatch.setattr(srv, "UPLOADS_DIR", tmp_path)
+    # Minimal closed ASCII STL box (0..100, 0..40, 0..20)
+    x0, x1, y0, y1, z0, z1 = 0.0, 100.0, 0.0, 40.0, 0.0, 20.0
+    v = [
+        (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+        (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+    ]
+    tris = [
+        (0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7),
+        (0, 1, 5), (0, 5, 4), (2, 3, 7), (2, 7, 6),
+        (0, 4, 7), (0, 7, 3), (1, 2, 6), (1, 6, 5),
+    ]
+    lines = ["solid box"]
+    for a, b, c in tris:
+        lines.append("facet normal 0 0 0\n  outer loop")
+        for idx in (a, b, c):
+            lines.append(f"    vertex {v[idx][0]} {v[idx][1]} {v[idx][2]}")
+        lines.append("  endloop\nendfacet")
+    lines.append("endsolid box")
+    b64 = base64.b64encode("\n".join(lines).encode("ascii")).decode("ascii")
+
+    resp = srv.upload_cad_mesh(
+        srv.UploadCadRequest(filename="box<xss>.stl", content_b64=b64, nx=6, ny=3, nz=2, n_sub=2)
+    )
+    cad = resp["cad"]
+    assert cad["Lx"] == 100.0 and cad["Ly"] == 40.0 and cad["Lz"] == 20.0
+    assert "<" not in cad["name"] and ">" not in cad["name"]

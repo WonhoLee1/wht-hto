@@ -5,8 +5,7 @@
 
 ProjectParameters.json (`processes.loads_process_list`) 연동 예:
 {
-    "python_module": "apply_esl_nodal_load_process",
-    "kratos_module": "",
+    "python_module": "wht_hto.kratos_adapter.apply_esl_nodal_load_process",
     "process_name": "ApplyESLNodalLoadProcess",
     "Parameters": {
         "model_part_name": "Structure",
@@ -19,8 +18,8 @@ ProjectParameters.json (`processes.loads_process_list`) 연동 예:
     }
 }
 
-`python_module` 이름으로 import되므로 이 파일의 폴더(`src/wht_hto/kratos_adapter`)를
-Kratos 실행 시 `PYTHONPATH`에 포함하거나 파일을 해당 작업 폴더로 복사해 사용하세요.
+주의: Kratos `10.4.4`의 `process_factory.py`는 `"kratos_module": ""` 빈 문자열이 존재하면
+`"KratosMultiphysics.."` import 오류를 일으키므로 `"kratos_module"` 키를 반드시 생략하세요.
 """
 
 from __future__ import annotations

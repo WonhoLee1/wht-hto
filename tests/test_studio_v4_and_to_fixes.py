@@ -377,7 +377,7 @@ def test_studio_v4_fastapi_endpoints_and_static_contract() -> None:
     assert "loadTableBody" not in html  # row-editing table removed per requirement
 
     mods = get_models()
-    assert len(mods["models"]) == 8
+    assert len(mods["models"]) == 14
 
     prev = get_model_preview("M08", nx=None, ny=None, nz=None)
     assert len(prev["fixed_points"]) > 0

@@ -1708,16 +1708,20 @@ class CHiDeNNTDSolver3D:
                     axis=0,
                 )
                 a_defl = 0.5 * (v_defl @ w_defl.T + w_defl @ v_defl.T)
-                diag_s = max(float(np.mean(np.abs(np.diag(a_defl)))), 1e-30)
-                a_defl[np.diag_indices_from(a_defl)] += 1e-13 * diag_s
-                a_defl_inv = np.linalg.inv(a_defl)
-                q0 = a_defl_inv @ (v_defl @ f_vec)
-                u = v_defl.T @ q0
-                u[fixed_mask] = 0.0
-                r_defl_init = f_vec - (w_defl.T @ q0)
-                r_defl_init[fixed_mask] = 0.0
-                use_u_init = True
-                defl_active = True
+                evals_d, evecs_d = np.linalg.eigh(a_defl)
+                ev_max = float(np.max(evals_d)) if evals_d.size else 0.0
+                if ev_max > 0.0:
+                    keep_ev = evals_d > 1e-10 * ev_max
+                    if np.any(keep_ev):
+                        ev_inv = np.where(keep_ev, 1.0 / np.where(keep_ev, evals_d, 1.0), 0.0)
+                        a_defl_inv = (evecs_d * ev_inv[None, :]) @ evecs_d.T
+                        q0 = a_defl_inv @ (v_defl @ f_vec)
+                        u = v_defl.T @ q0
+                        u[fixed_mask] = 0.0
+                        r_defl_init = f_vec - (w_defl.T @ q0)
+                        r_defl_init[fixed_mask] = 0.0
+                        use_u_init = True
+                        defl_active = True
         if not use_u_init and u_init is not None:
             u_cand = np.asarray(u_init, dtype=np.float64).ravel().copy()
             u_cand[fixed_mask] = 0.0
@@ -1808,7 +1812,7 @@ class CHiDeNNTDSolver3D:
                 Ap = self.matvec(E_arr, p).ravel()
                 Ap[fixed_mask] = 0.0
                 pAp = float(p @ Ap)
-                if pAp <= 1e-30:
+                if not np.isfinite(pAp) or pAp <= 0.0:
                     break
                 alpha = rz / pAp
                 u += alpha * p
@@ -1829,7 +1833,9 @@ class CHiDeNNTDSolver3D:
                         r[fixed_mask] = 0.0
                 z = _apply_precond(r)
                 rz_new = float(r @ z)
-                beta = rz_new / max(rz, 1e-300)
+                if not np.isfinite(rz_new) or rz_new <= 0.0 or rz <= 0.0:
+                    break
+                beta = rz_new / rz
                 if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
                     p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z)) + beta * p
                     p[fixed_mask] = 0.0

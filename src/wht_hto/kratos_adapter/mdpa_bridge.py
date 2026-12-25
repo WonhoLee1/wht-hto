@@ -50,7 +50,7 @@ def export_structured_hex_to_mdpa(
     ld_arr = mesh.axis_B_nodes if load_nodes is None else np.asarray(load_nodes, dtype=np.int64)
 
     lines: list[str] = [
-        "Begin ModelPartData\nEnd ModelPartData\n\nBegin Properties 1\nEnd Properties\n",
+        "Begin ModelPartData\nEnd ModelPartData\n\nBegin Properties 0\nEnd Properties\n",
         "Begin Nodes",
     ]
     for nid, (x, y, z) in enumerate(mesh.coords, start=1):
@@ -60,13 +60,13 @@ def export_structured_hex_to_mdpa(
     lines.append("Begin Elements SmallDisplacementElement3D8N")
     for eid, conn in enumerate(mesh.conn, start=1):
         nids = " ".join(str(int(c) + 1) for c in conn)
-        lines.append(f"  {eid} 1 {nids}")
+        lines.append(f"  {eid} 0 {nids}")
     lines.append("End Elements\n")
 
     if include_point_load_conditions:
         lines.append("Begin Conditions PointLoadCondition3D1N")
         for nid in range(1, mesh.n_nodes + 1):
-            lines.append(f"  {nid} 1 {nid}")
+            lines.append(f"  {nid} 0 {nid}")
         lines.append("End Conditions\n")
 
     lines.append("Begin SubModelPart AxisA_Fixed\n  Begin SubModelPartNodes")

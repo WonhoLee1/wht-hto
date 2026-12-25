@@ -192,13 +192,28 @@ def solve_itd_blended_pcg(
     blocks = solver.block_diag_stiffness(e_eff)
     phi_n = blending.phi_3d.reshape(solver.n_nodes, 3)
     blocks = blocks * (phi_n[:, :, None] * phi_n[:, None, :])
+    diag_vals = np.diagonal(blocks, axis1=1, axis2=2)
+    max_diag = float(np.max(np.abs(diag_vals))) if diag_vals.size else 1.0
+    tol_diag = max(1e-15 * max_diag, 1e-30)
     for c in range(3):
-        zero_c = np.abs(blocks[:, c, c]) <= 1e-30
+        zero_c = np.abs(blocks[:, c, c]) <= tol_diag
         if np.any(zero_c):
             blocks[zero_c, c, :] = 0.0
             blocks[zero_c, :, c] = 0.0
             blocks[zero_c, c, c] = 1.0
-    b_inv = np.linalg.inv(blocks)
+    try:
+        b_inv = np.linalg.inv(blocks)
+    except np.linalg.LinAlgError:
+        b_inv = np.zeros_like(blocks)
+        for c in range(3):
+            dc = blocks[:, c, c]
+            b_inv[:, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
+    bad_blk = ~np.all(np.isfinite(b_inv), axis=(1, 2))
+    if np.any(bad_blk):
+        b_inv[bad_blk] = 0.0
+        for c in range(3):
+            dc = blocks[bad_blk, c, c]
+            b_inv[bad_blk, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
 
     def _matvec_itd(v: np.ndarray) -> np.ndarray:
         pv = phi * v
@@ -241,7 +256,7 @@ def solve_itd_blended_pcg(
             break
         ap = _matvec_itd(p)
         pap = float(p @ ap)
-        if pap <= 1e-30:
+        if not np.isfinite(pap) or pap <= 0.0:
             break
         alpha = rz / pap
         u_tilde += alpha * p
@@ -255,7 +270,9 @@ def solve_itd_blended_pcg(
             r[~active] = 0.0
         z = _precond(r)
         rz_new = float(r @ z)
-        beta = rz_new / max(rz, 1e-300)
+        if not np.isfinite(rz_new) or rz_new <= 0.0 or rz <= 0.0:
+            break
+        beta = rz_new / rz
         p = z + beta * p
         rz = rz_new
 

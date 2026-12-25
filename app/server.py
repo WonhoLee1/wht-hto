@@ -5,6 +5,7 @@ import asyncio
 import base64
 import io
 import json
+import math
 import re
 import tempfile
 import threading
@@ -278,6 +279,21 @@ def _build_profile_preview_payload(
     }
 
 
+def _sanitize_json_obj(obj: Any) -> Any:
+    """Recursively replace NaN/Inf floats with None so SSE JSON is strictly RFC-8259 compliant."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_obj(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_obj(v) for v in obj]
+    return obj
+
+
+def _safe_json_dumps(obj: Any) -> str:
+    return json.dumps(_sanitize_json_obj(obj), ensure_ascii=False, allow_nan=False)
+
+
 def _encode_u8_b64(arr_01: np.ndarray) -> str:
     u8 = np.clip(np.rint(np.asarray(arr_01, dtype=np.float64) * 255.0), 0.0, 255.0).astype(np.uint8)
     return base64.b64encode(u8.tobytes()).decode("ascii")
@@ -400,10 +416,13 @@ def _execute_request_core(
     if req.warm_start_job_id:
         with _JOBS_LOCK:
             prev_js = _JOBS.get(req.warm_start_job_id)
-            prev_result = prev_js.result_obj if prev_js is not None else None
-            prev_status = prev_js.status if prev_js is not None else None
-            prev_request = prev_js.request if prev_js is not None else None
-        if prev_js is None or prev_result is None or prev_status not in ("done", "cancelled"):
+        if prev_js is None:
+            raise ValueError(f"Warm-start job not found: {req.warm_start_job_id}")
+        with prev_js.lock:
+            prev_result = prev_js.result_obj
+            prev_status = prev_js.status
+            prev_request = prev_js.request
+        if prev_result is None or prev_status not in ("done", "cancelled"):
             raise ValueError(
                 f"Warm-start job not found or not completed/cancelled: {req.warm_start_job_id} "
                 f"(status={prev_status!r})."
@@ -547,12 +566,15 @@ def upload_cad_mesh(req: UploadCadRequest) -> dict[str, Any]:
     if req.nx * req.ny * req.nz > 20_000:
         raise HTTPException(status_code=400, detail="Requested voxel grid exceeds 20,000 limit.")
     base_name = Path(req.filename).name
+    display_name = re.sub(r"[\x00-\x1f<>\"'&]+", "_", base_name).strip() or "part.stl"
     ext = Path(base_name).suffix.lower()
     if ext not in (".stl", ".obj", ".ply", ".off"):
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported CAD extension {ext!r}; allowed: .stl, .obj, .ply, .off.",
         )
+    if len(req.content_b64) > (_MAX_UPLOAD_BYTES * 4 // 3 + 16):
+        raise HTTPException(status_code=413, detail="CAD mesh exceeds 10 MB upload limit.")
     try:
         raw_bytes = base64.b64decode(req.content_b64.encode("ascii"), validate=True)
     except Exception as exc:
@@ -578,7 +600,7 @@ def upload_cad_mesh(req: UploadCadRequest) -> dict[str, Any]:
         bbox_len = np.max(verts, axis=0) - np.min(verts, axis=0)
         preset = register_uploaded_cad(
             cad_id=cad_id,
-            name=base_name,
+            name=display_name,
             path=dest,
             bbox=(float(bbox_len[0]), float(bbox_len[1]), float(bbox_len[2])),
             default_nx=req.nx,
@@ -599,6 +621,9 @@ def upload_cad_mesh(req: UploadCadRequest) -> dict[str, Any]:
         "name": preset.name,
         "description": preset.description,
         "bbox": [round(float(v), 2) for v in bbox_len],
+        "Lx": round(float(bbox_len[0]), 2),
+        "Ly": round(float(bbox_len[1]), 2),
+        "Lz": round(float(bbox_len[2]), 2),
         "nx": req.nx,
         "ny": req.ny,
         "nz": req.nz,
@@ -652,10 +677,32 @@ def upload_profile_csv(req: UploadProfileRequest) -> dict[str, Any]:
         df = pd.read_csv(io.StringIO(req.content_text))
         if "t" not in df.columns or len(df) < 2:
             raise ValueError("CSV must contain column 't' and at least 2 rows.")
-        dest.write_text(req.content_text, encoding="utf-8")
+        if req.input_units == "mujoco_si":
+            # Normalize SI inputs (N*m, m/s^2) to internal mm-N-s standard before saving.
+            df = df.copy()
+            for col in ("Mx", "My", "Mz", "ax_G", "ay_G", "az_G", "gx", "gy", "gz"):
+                if col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors="raise") * 1000.0
+            if not all(c in df.columns for c in ("gx", "gy", "gz")):
+                df["gx"] = 0.0
+                df["gy"] = 0.0
+                df["gz"] = -9810.0
+            df.to_csv(dest, index=False, encoding="utf-8")
+            preview_units: Literal["mm_N_s", "mujoco_si"] = "mm_N_s"
+        else:
+            dest.write_text(req.content_text, encoding="utf-8")
+            preview_units = req.input_units
+        # Bound uploaded CSVs on disk to latest 16 files.
+        csv_files = sorted(UPLOADS_DIR.glob("upload_*.csv"), key=lambda p: p.stat().st_mtime)
+        while len(csv_files) > 16:
+            old_p = csv_files.pop(0)
+            if old_p != dest:
+                old_p.unlink(missing_ok=True)
         payload = _build_profile_preview_payload(
-            dest, display_name=base_name, input_units=req.input_units, max_points=250
+            dest, display_name=base_name, input_units=preview_units, max_points=250
         )
+        payload["input_units"] = req.input_units
+        payload["normalized_to_mm_N_s"] = req.input_units == "mujoco_si"
         return payload
     except Exception as exc:
         if dest.exists():
@@ -669,8 +716,11 @@ def create_job(req: RunJobRequest) -> dict[str, Any]:
     with _JOBS_LOCK:
         if _ACTIVE_JOB_ID is not None:
             active = _JOBS.get(_ACTIVE_JOB_ID)
-            if active is not None and active.status in ("queued", "running"):
-                raise HTTPException(status_code=409, detail="Another optimization job is already running.")
+            if active is not None:
+                with active.lock:
+                    is_busy = active.status in ("queued", "running")
+                if is_busy:
+                    raise HTTPException(status_code=409, detail="Another optimization job is already running.")
         job_id = uuid.uuid4().hex[:12]
         js = JobState(job_id=job_id, request=req)
         _JOBS[job_id] = js
@@ -687,7 +737,8 @@ def create_job(req: RunJobRequest) -> dict[str, Any]:
 
 @app.get("/api/jobs/{job_id}/events")
 async def stream_job_events(job_id: str) -> StreamingResponse:
-    js = _JOBS.get(job_id)
+    with _JOBS_LOCK:
+        js = _JOBS.get(job_id)
     if js is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
 
@@ -701,12 +752,12 @@ async def stream_job_events(job_id: str) -> StreamingResponse:
                 res_payload = js.result_payload
                 err = js.error_detail
             for ev in events:
-                yield f"event: progress\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                yield f"event: progress\ndata: {_safe_json_dumps(ev)}\n\n"
             if status in ("done", "cancelled") and res_payload is not None:
-                yield f"event: done\ndata: {json.dumps({'status': status, 'result': res_payload}, ensure_ascii=False)}\n\n"
+                yield f"event: done\ndata: {_safe_json_dumps({'status': status, 'result': res_payload})}\n\n"
                 return
             if status == "error":
-                yield f"event: error_event\ndata: {json.dumps({'detail': err or 'Optimization failed'}, ensure_ascii=False)}\n\n"
+                yield f"event: error_event\ndata: {_safe_json_dumps({'detail': err or 'Optimization failed'})}\n\n"
                 return
             await asyncio.sleep(0.12)
 
@@ -719,7 +770,8 @@ async def stream_job_events(job_id: str) -> StreamingResponse:
 
 @app.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str) -> dict[str, Any]:
-    js = _JOBS.get(job_id)
+    with _JOBS_LOCK:
+        js = _JOBS.get(job_id)
     if js is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
     js.cancel_event.set()
@@ -728,7 +780,8 @@ def cancel_job(job_id: str) -> dict[str, Any]:
 
 @app.get("/api/jobs/{job_id}/frame/{frame_idx}")
 def get_job_frame(job_id: str, frame_idx: int) -> dict[str, Any]:
-    js = _JOBS.get(job_id)
+    with _JOBS_LOCK:
+        js = _JOBS.get(job_id)
     if js is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
     with js.lock:
@@ -739,10 +792,14 @@ def get_job_frame(job_id: str, frame_idx: int) -> dict[str, Any]:
 
 @app.get("/api/jobs/{job_id}/export/{fmt}")
 def export_job_artifact(job_id: str, fmt: Literal["stl", "vtk", "kratos"]) -> Response:
-    js = _JOBS.get(job_id)
-    if js is None or js.result_obj is None:
+    with _JOBS_LOCK:
+        js = _JOBS.get(job_id)
+    if js is None:
         raise HTTPException(status_code=404, detail=f"Completed job not found: {job_id}")
-    res_obj = js.result_obj
+    with js.lock:
+        res_obj = js.result_obj
+    if res_obj is None:
+        raise HTTPException(status_code=404, detail=f"Completed job not found: {job_id}")
     stem = f"wht_hto_{js.request.model_id}_{job_id[:6]}"
     with tempfile.TemporaryDirectory() as tmp:
         tdir = Path(tmp)
@@ -775,11 +832,16 @@ def export_job_artifact(job_id: str, fmt: Literal["stl", "vtk", "kratos"]) -> Re
 
 @app.post("/api/jobs/{job_id}/verify/kratos")
 def verify_job_kratos(job_id: str) -> dict[str, Any]:
-    js = _JOBS.get(job_id)
-    if js is None or js.result_obj is None:
+    with _JOBS_LOCK:
+        js = _JOBS.get(job_id)
+    if js is None:
+        raise HTTPException(status_code=404, detail=f"Completed job not found: {job_id}")
+    with js.lock:
+        res_obj = js.result_obj
+    if res_obj is None:
         raise HTTPException(status_code=404, detail=f"Completed job not found: {job_id}")
     try:
-        rep = js.result_obj.verify_with_kratos(n_modes=6)
+        rep = res_obj.verify_with_kratos(n_modes=6)
         return rep.to_dict()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -950,17 +1012,29 @@ def run_job(req: RunJobRequest) -> dict[str, Any]:
     Honors the same single-active-job guard as ``POST /api/jobs`` so a sync
     request cannot run concurrently with (or uncancellably alongside) an async job.
     """
+    global _ACTIVE_JOB_ID
+    sync_id = f"sync_{uuid.uuid4().hex[:8]}"
+    sync_js = JobState(job_id=sync_id, request=req, status="running")
     with _JOBS_LOCK:
-        active_id = _ACTIVE_JOB_ID
-    if active_id is not None:
-        active = _JOBS.get(active_id)
-        if active is not None and active.status in ("queued", "running"):
-            raise HTTPException(status_code=409, detail="Another optimization job is already running.")
+        if _ACTIVE_JOB_ID is not None:
+            active = _JOBS.get(_ACTIVE_JOB_ID)
+            if active is not None:
+                with active.lock:
+                    is_busy = active.status in ("queued", "running")
+                if is_busy:
+                    raise HTTPException(status_code=409, detail="Another optimization job is already running.")
+        _JOBS[sync_id] = sync_js
+        _ACTIVE_JOB_ID = sync_id
     try:
         payload, _, _ = _execute_request_core(req, job_state=None)
         return payload
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(sync_id, None)
+            if _ACTIVE_JOB_ID == sync_id:
+                _ACTIVE_JOB_ID = None
 
 
 if __name__ == "__main__":

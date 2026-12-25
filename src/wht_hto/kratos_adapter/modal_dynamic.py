@@ -150,6 +150,7 @@ def run_kratos_eigenvalue_verification(
     material_mode: Literal["simp", "binary"] = "simp",
     solid_threshold: float = 0.45,
     fixed_nodes: np.ndarray | None = None,
+    fixed_dofs: np.ndarray | None = None,
     work_dir: str | Path | None = None,
 ) -> KratosModalResult:
     """Run live Kratos 10.4.4 eigenvalue verification on a 3D SIMP/binary topology.
@@ -186,6 +187,9 @@ def run_kratos_eigenvalue_verification(
     )
 
     class _SimpModalAnalysis(StructuralMechanicsAnalysis):
+        def ModifyAfterSolverInitialize(self) -> None:
+            pass
+
         def ModifyInitialProperties(self) -> None:
             super().ModifyInitialProperties()
             mp_loc = self.model.GetModelPart("Structure")
@@ -208,9 +212,23 @@ def run_kratos_eigenvalue_verification(
             materials_filename=str(mat_path),
             echo_level=0,
         )
+        if fixed_dofs is not None:
+            params_dict["processes"]["constraints_process_list"] = []
         model = KM.Model()
         sim = _SimpModalAnalysis(model, KM.Parameters(json.dumps(params_dict)))
-        sim.Run()
+        if fixed_dofs is not None:
+            sim.Initialize()
+            mp = model.GetModelPart("Structure")
+            comp_vars = (KM.DISPLACEMENT_X, KM.DISPLACEMENT_Y, KM.DISPLACEMENT_Z)
+            for dof in np.unique(np.asarray(fixed_dofs, dtype=np.int64)):
+                nd = mp.GetNode(int(dof // 3) + 1)
+                var = comp_vars[int(dof % 3)]
+                nd.Fix(var)
+                nd.SetSolutionStepValue(var, 0.0)
+            sim.RunSolutionLoop()
+            sim.Finalize()
+        else:
+            sim.Run()
         mp = model.GetModelPart("Structure")
         eigenvalues = sorted(float(v) for v in mp.ProcessInfo[SMA.EIGENVALUE_VECTOR])
         freqs_hz = [math.sqrt(max(ev, 0.0)) / (2.0 * math.pi) for ev in eigenvalues]

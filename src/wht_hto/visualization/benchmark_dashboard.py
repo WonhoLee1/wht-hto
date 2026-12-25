@@ -125,7 +125,9 @@ class BenchmarkDashboardBuilder:
             solid = cls._compute_solid_mask(panel)
             if np.any(solid):
                 vals = np.asarray(panel.field_3d, dtype=np.float64)[solid]
-                vmax = max(vmax, float(np.max(vals)))
+                vals_fin = vals[np.isfinite(vals)]
+                if vals_fin.size:
+                    vmax = max(vmax, float(np.max(vals_fin)))
         return max(vmax, 1e-12)
 
     def render_topology_panel(
@@ -268,57 +270,59 @@ class BenchmarkDashboardBuilder:
         configure_matplotlib_korean(self.font_size)
         n_panels = len(panels)
         fig = plt.figure(figsize=figsize or DEFAULT_FIGSIZE_DASHBOARD, dpi=self.dpi)
-        gs = GridSpec(2, n_panels, figure=fig, height_ratios=[1.22, 1.0], hspace=0.34, wspace=0.18)
+        try:
+            gs = GridSpec(2, n_panels, figure=fig, height_ratios=[1.22, 1.0], hspace=0.34, wspace=0.18)
 
-        vmax = self._compute_global_vmax(panels)
-        mappable = None
-        for idx, panel in enumerate(panels):
-            ax_3d = fig.add_subplot(gs[0, idx], projection="3d")
-            mappable = self.render_topology_panel(ax_3d, panel, vmax=vmax, cmap_name=cmap_name)
+            vmax = self._compute_global_vmax(panels)
+            mappable = None
+            for idx, panel in enumerate(panels):
+                ax_3d = fig.add_subplot(gs[0, idx], projection="3d")
+                mappable = self.render_topology_panel(ax_3d, panel, vmax=vmax, cmap_name=cmap_name)
 
-        if plot_callback is not None and n_panels >= 2:
-            ax_plot = fig.add_subplot(gs[1, 0])
-            plot_callback(ax_plot)
-            ax_tbl = fig.add_subplot(gs[1, 1:])
-        elif plot_callback is not None and n_panels == 1:
-            gs_bot = gs[1, 0].subgridspec(1, 2, wspace=0.22)
-            ax_plot = fig.add_subplot(gs_bot[0, 0])
-            plot_callback(ax_plot)
-            ax_tbl = fig.add_subplot(gs_bot[0, 1])
-        else:
-            ax_tbl = fig.add_subplot(gs[1, :])
+            if plot_callback is not None and n_panels >= 2:
+                ax_plot = fig.add_subplot(gs[1, 0])
+                plot_callback(ax_plot)
+                ax_tbl = fig.add_subplot(gs[1, 1:])
+            elif plot_callback is not None and n_panels == 1:
+                gs_bot = gs[1, 0].subgridspec(1, 2, wspace=0.22)
+                ax_plot = fig.add_subplot(gs_bot[0, 0])
+                plot_callback(ax_plot)
+                ax_tbl = fig.add_subplot(gs_bot[0, 1])
+            else:
+                ax_tbl = fig.add_subplot(gs[1, :])
 
-        self.render_metrics_table(
-            ax_tbl,
-            title=table_title,
-            headers=table_headers,
-            rows=table_rows,
-            col_widths=col_widths,
-            table_fontsize=table_fontsize,
-        )
+            self.render_metrics_table(
+                ax_tbl,
+                title=table_title,
+                headers=table_headers,
+                rows=table_rows,
+                col_widths=col_widths,
+                table_fontsize=table_fontsize,
+            )
 
-        fig.suptitle(suptitle, fontsize=self.font_size + 3, fontweight="bold", y=0.972)
-        if subtitle:
-            fig.text(0.45, 0.930, subtitle, ha="center", va="center", fontsize=self.font_size, color="#334155")
+            fig.suptitle(suptitle, fontsize=self.font_size + 3, fontweight="bold", y=0.972)
+            if subtitle:
+                fig.text(0.45, 0.930, subtitle, ha="center", va="center", fontsize=self.font_size, color="#334155")
 
-        right_rect = 0.835 if n_panels >= 3 else 0.885
-        cax_left = 0.912
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fig.tight_layout(rect=(0.01, 0.095, right_rect, 0.895))
-        if n_panels >= 3:
-            fig.subplots_adjust(left=0.06, right=0.84, bottom=0.13, top=0.875, hspace=0.38, wspace=0.20)
-        if mappable is not None:
-            cax = fig.add_axes((cax_left, 0.49 if n_panels >= 3 else 0.50, 0.015, 0.37 if n_panels >= 3 else 0.36))
-            cbar = fig.colorbar(mappable, cax=cax)
-            cbar.set_label(cbar_label, fontsize=self.font_size)
-            cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
+            right_rect = 0.835 if n_panels >= 3 else 0.885
+            cax_left = 0.912
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                fig.tight_layout(rect=(0.01, 0.095, right_rect, 0.895))
+            if n_panels >= 3:
+                fig.subplots_adjust(left=0.06, right=0.84, bottom=0.13, top=0.875, hspace=0.38, wspace=0.20)
+            if mappable is not None:
+                cax = fig.add_axes((cax_left, 0.49 if n_panels >= 3 else 0.50, 0.015, 0.37 if n_panels >= 3 else 0.36))
+                cbar = fig.colorbar(mappable, cax=cax)
+                cbar.set_label(cbar_label, fontsize=self.font_size)
+                cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
 
-        out = Path(out_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(out, dpi=self.dpi, facecolor="white")
-        plt.close(fig)
-        return out
+            out = Path(out_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(out, dpi=self.dpi, facecolor="white")
+            return out
+        finally:
+            plt.close(fig)
 
     def render_multi_topology_dashboard(
         self,
@@ -367,53 +371,55 @@ class BenchmarkDashboardBuilder:
 
         configure_matplotlib_korean(self.font_size)
         fig = plt.figure(figsize=figsize or DEFAULT_FIGSIZE_MULTI_GRID, dpi=self.dpi)
-        gs = GridSpec(2, 3, figure=fig, height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.28)
+        try:
+            gs = GridSpec(2, 3, figure=fig, height_ratios=[1.05, 1.0], hspace=0.40, wspace=0.28)
 
-        coords_3d = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)]
-        vmax = self._compute_global_vmax(panels)
-        mappable = None
-        for idx, panel in enumerate(panels):
-            r_i, c_i = coords_3d[idx]
-            ax_3d = fig.add_subplot(gs[r_i, c_i], projection="3d")
-            mappable = self.render_topology_panel(ax_3d, panel, vmax=vmax, cmap_name=cmap_name)
+            coords_3d = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)]
+            vmax = self._compute_global_vmax(panels)
+            mappable = None
+            for idx, panel in enumerate(panels):
+                r_i, c_i = coords_3d[idx]
+                ax_3d = fig.add_subplot(gs[r_i, c_i], projection="3d")
+                mappable = self.render_topology_panel(ax_3d, panel, vmax=vmax, cmap_name=cmap_name)
 
-        if len(panels) == 5:
-            ax_tbl = fig.add_subplot(gs[1, 2])
-        elif plot_callback is not None:
-            ax_plot = fig.add_subplot(gs[1, 1])
-            plot_callback(ax_plot)
-            ax_tbl = fig.add_subplot(gs[1, 2])
-        else:
-            ax_tbl = fig.add_subplot(gs[1, 1:])
+            if len(panels) == 5:
+                ax_tbl = fig.add_subplot(gs[1, 2])
+            elif plot_callback is not None:
+                ax_plot = fig.add_subplot(gs[1, 1])
+                plot_callback(ax_plot)
+                ax_tbl = fig.add_subplot(gs[1, 2])
+            else:
+                ax_tbl = fig.add_subplot(gs[1, 1:])
 
-        self.render_metrics_table(
-            ax_tbl,
-            title=table_title,
-            headers=table_headers,
-            rows=table_rows,
-            col_widths=col_widths,
-            table_fontsize=table_fontsize,
-        )
+            self.render_metrics_table(
+                ax_tbl,
+                title=table_title,
+                headers=table_headers,
+                rows=table_rows,
+                col_widths=col_widths,
+                table_fontsize=table_fontsize,
+            )
 
-        fig.suptitle(suptitle, fontsize=self.font_size + 3, fontweight="bold", y=0.972)
-        if subtitle:
-            fig.text(0.45, 0.930, subtitle, ha="center", va="center", fontsize=self.font_size, color="#334155")
+            fig.suptitle(suptitle, fontsize=self.font_size + 3, fontweight="bold", y=0.972)
+            if subtitle:
+                fig.text(0.45, 0.930, subtitle, ha="center", va="center", fontsize=self.font_size, color="#334155")
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fig.tight_layout(rect=(0.01, 0.04, 0.875, 0.895))
-        fig.subplots_adjust(left=0.02, right=0.855, bottom=0.08, top=0.865, hspace=0.42, wspace=0.26)
-        if mappable is not None:
-            cax = fig.add_axes((0.918, 0.22, 0.015, 0.56))
-            cbar = fig.colorbar(mappable, cax=cax)
-            cbar.set_label(cbar_label, fontsize=self.font_size)
-            cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                fig.tight_layout(rect=(0.01, 0.04, 0.875, 0.895))
+            fig.subplots_adjust(left=0.02, right=0.855, bottom=0.08, top=0.865, hspace=0.42, wspace=0.26)
+            if mappable is not None:
+                cax = fig.add_axes((0.918, 0.22, 0.015, 0.56))
+                cbar = fig.colorbar(mappable, cax=cax)
+                cbar.set_label(cbar_label, fontsize=self.font_size)
+                cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
 
-        out = Path(out_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(out, dpi=self.dpi, facecolor="white")
-        plt.close(fig)
-        return out
+            out = Path(out_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(out, dpi=self.dpi, facecolor="white")
+            return out
+        finally:
+            plt.close(fig)
 
     def render_paired_comparison_dashboard(
         self,
@@ -469,100 +475,102 @@ class BenchmarkDashboardBuilder:
         configure_matplotlib_korean(self.font_size)
         default_size = (14.4, 11.4) if n_cols == 2 else DEFAULT_FIGSIZE_PAIRED
         fig = plt.figure(figsize=figsize or default_size, dpi=self.dpi)
-        gs = GridSpec(3, n_cols, figure=fig, height_ratios=[1.12, 1.12, 1.02 if len(table_rows) >= 10 else 0.92])
+        try:
+            gs = GridSpec(3, n_cols, figure=fig, height_ratios=[1.12, 1.12, 1.02 if len(table_rows) >= 10 else 0.92])
 
-        all_panels = [*panels_top, *panels_bottom]
-        global_vmax = self._compute_global_vmax(all_panels)
-        mappable = None
-        col_mappables: list[Any] = []
-        top_axes: list[Any] = []
-        bot_axes: list[Any] = []
-        for col_idx in range(n_cols):
-            col_vmax = (
-                self._compute_global_vmax([panels_top[col_idx], panels_bottom[col_idx]])
-                if per_column_colorbar
-                else global_vmax
-            )
-            ax_top = fig.add_subplot(gs[0, col_idx], projection="3d")
-            m_top = self.render_topology_panel(ax_top, panels_top[col_idx], vmax=col_vmax, cmap_name=cmap_name)
-            ax_bot = fig.add_subplot(gs[1, col_idx], projection="3d")
-            mappable = self.render_topology_panel(ax_bot, panels_bottom[col_idx], vmax=col_vmax, cmap_name=cmap_name)
-            col_mappables.append(mappable if mappable is not None else m_top)
-            top_axes.append(ax_top)
-            bot_axes.append(ax_bot)
-
-        if plot_callback is not None:
-            if n_cols == 2:
-                sub_gs = gs[2, :].subgridspec(1, 2, width_ratios=[1.0, 1.72], wspace=0.18)
-                ax_plot = fig.add_subplot(sub_gs[0, 0])
-                ax_tbl = fig.add_subplot(sub_gs[0, 1])
-            else:
-                ax_plot = fig.add_subplot(gs[2, 0])
-                ax_tbl = fig.add_subplot(gs[2, 1:])
-            plot_callback(ax_plot)
-        else:
-            ax_tbl = fig.add_subplot(gs[2, :])
-
-        self.render_metrics_table(
-            ax_tbl,
-            title=table_title,
-            headers=table_headers,
-            rows=table_rows,
-            col_widths=col_widths,
-            table_fontsize=table_fontsize,
-        )
-
-        fig.suptitle(suptitle, fontsize=self.font_size + 3.5, fontweight="bold", y=0.972)
-        if subtitle:
-            fig.text(0.47, 0.938, subtitle, ha="center", va="center", fontsize=self.font_size, color="#334155")
-
-        if per_column_colorbar:
-            fig.subplots_adjust(left=0.045, right=0.845, bottom=0.065, top=0.892, hspace=0.38, wspace=0.52)
-        else:
-            fig.subplots_adjust(left=0.055, right=0.865, bottom=0.065, top=0.892, hspace=0.38, wspace=0.18)
-
-        fig.text(
-            0.018,
-            0.755,
-            row_labels[0],
-            ha="center",
-            va="center",
-            rotation=90,
-            fontsize=self.font_size + 0.5,
-            fontweight="bold",
-            color="#0F766E",
-            bbox={"boxstyle": "round,pad=0.35", "facecolor": "#CCFBF1", "edgecolor": "#0F766E", "lw": 0.9},
-        )
-        fig.text(
-            0.018,
-            0.445,
-            row_labels[1],
-            ha="center",
-            va="center",
-            rotation=90,
-            fontsize=self.font_size + 0.5,
-            fontweight="bold",
-            color="#1E3A8A",
-            bbox={"boxstyle": "round,pad=0.35", "facecolor": "#DBEAFE", "edgecolor": "#1E3A8A", "lw": 0.9},
-        )
-
-        if per_column_colorbar:
+            all_panels = [*panels_top, *panels_bottom]
+            global_vmax = self._compute_global_vmax(all_panels)
+            mappable = None
+            col_mappables: list[Any] = []
+            top_axes: list[Any] = []
+            bot_axes: list[Any] = []
             for col_idx in range(n_cols):
-                p_top = top_axes[col_idx].get_position()
-                p_bot = bot_axes[col_idx].get_position()
-                cax = fig.add_axes((p_top.x1 + 0.068, p_bot.y0 + 0.01, 0.013, (p_top.y1 - p_bot.y0) - 0.02))
-                cbar = fig.colorbar(col_mappables[col_idx], cax=cax)
-                lbl = cbar_labels[col_idx] if (cbar_labels is not None and col_idx < len(cbar_labels)) else cbar_label
-                cbar.set_label(lbl, fontsize=self.font_size)
-                cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
-        elif mappable is not None:
-            cax = fig.add_axes((0.908, 0.355, 0.015, 0.505))
-            cbar = fig.colorbar(mappable, cax=cax)
-            cbar.set_label(cbar_label, fontsize=self.font_size)
-            cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
+                col_vmax = (
+                    self._compute_global_vmax([panels_top[col_idx], panels_bottom[col_idx]])
+                    if per_column_colorbar
+                    else global_vmax
+                )
+                ax_top = fig.add_subplot(gs[0, col_idx], projection="3d")
+                m_top = self.render_topology_panel(ax_top, panels_top[col_idx], vmax=col_vmax, cmap_name=cmap_name)
+                ax_bot = fig.add_subplot(gs[1, col_idx], projection="3d")
+                mappable = self.render_topology_panel(ax_bot, panels_bottom[col_idx], vmax=col_vmax, cmap_name=cmap_name)
+                col_mappables.append(mappable if mappable is not None else m_top)
+                top_axes.append(ax_top)
+                bot_axes.append(ax_bot)
 
-        out = Path(out_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(out, dpi=self.dpi, facecolor="white")
-        plt.close(fig)
-        return out
+            if plot_callback is not None:
+                if n_cols == 2:
+                    sub_gs = gs[2, :].subgridspec(1, 2, width_ratios=[1.0, 1.72], wspace=0.18)
+                    ax_plot = fig.add_subplot(sub_gs[0, 0])
+                    ax_tbl = fig.add_subplot(sub_gs[0, 1])
+                else:
+                    ax_plot = fig.add_subplot(gs[2, 0])
+                    ax_tbl = fig.add_subplot(gs[2, 1:])
+                plot_callback(ax_plot)
+            else:
+                ax_tbl = fig.add_subplot(gs[2, :])
+
+            self.render_metrics_table(
+                ax_tbl,
+                title=table_title,
+                headers=table_headers,
+                rows=table_rows,
+                col_widths=col_widths,
+                table_fontsize=table_fontsize,
+            )
+
+            fig.suptitle(suptitle, fontsize=self.font_size + 3.5, fontweight="bold", y=0.972)
+            if subtitle:
+                fig.text(0.47, 0.938, subtitle, ha="center", va="center", fontsize=self.font_size, color="#334155")
+
+            if per_column_colorbar:
+                fig.subplots_adjust(left=0.045, right=0.845, bottom=0.065, top=0.892, hspace=0.38, wspace=0.52)
+            else:
+                fig.subplots_adjust(left=0.055, right=0.865, bottom=0.065, top=0.892, hspace=0.38, wspace=0.18)
+
+            fig.text(
+                0.018,
+                0.755,
+                row_labels[0],
+                ha="center",
+                va="center",
+                rotation=90,
+                fontsize=self.font_size + 0.5,
+                fontweight="bold",
+                color="#0F766E",
+                bbox={"boxstyle": "round,pad=0.35", "facecolor": "#CCFBF1", "edgecolor": "#0F766E", "lw": 0.9},
+            )
+            fig.text(
+                0.018,
+                0.445,
+                row_labels[1],
+                ha="center",
+                va="center",
+                rotation=90,
+                fontsize=self.font_size + 0.5,
+                fontweight="bold",
+                color="#1E3A8A",
+                bbox={"boxstyle": "round,pad=0.35", "facecolor": "#DBEAFE", "edgecolor": "#1E3A8A", "lw": 0.9},
+            )
+
+            if per_column_colorbar:
+                for col_idx in range(n_cols):
+                    p_top = top_axes[col_idx].get_position()
+                    p_bot = bot_axes[col_idx].get_position()
+                    cax = fig.add_axes((p_top.x1 + 0.068, p_bot.y0 + 0.01, 0.013, (p_top.y1 - p_bot.y0) - 0.02))
+                    cbar = fig.colorbar(col_mappables[col_idx], cax=cax)
+                    lbl = cbar_labels[col_idx] if (cbar_labels is not None and col_idx < len(cbar_labels)) else cbar_label
+                    cbar.set_label(lbl, fontsize=self.font_size)
+                    cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
+            elif mappable is not None:
+                cax = fig.add_axes((0.908, 0.355, 0.015, 0.505))
+                cbar = fig.colorbar(mappable, cax=cax)
+                cbar.set_label(cbar_label, fontsize=self.font_size)
+                cbar.ax.tick_params(labelsize=max(self.font_size - 1, 7))
+
+            out = Path(out_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(out, dpi=self.dpi, facecolor="white")
+            return out
+        finally:
+            plt.close(fig)

@@ -88,8 +88,12 @@ class SpaceTimePGDConfig:
             raise ValueError("Rayleigh damping coefficients alpha_m and beta_k must be >= 0.")
         if self.newmark_gamma < 0.5:
             raise ValueError(f"newmark_gamma must be >= 0.5 for stability, got {self.newmark_gamma}.")
-        if self.newmark_beta < 0.25:
-            raise ValueError(f"newmark_beta must be >= 0.25 for unconditional stability, got {self.newmark_beta}.")
+        beta_min_stab = 0.25 * (self.newmark_gamma + 0.5) ** 2
+        if self.newmark_beta < beta_min_stab - 1e-12:
+            raise ValueError(
+                f"newmark_beta must be >= 0.25*(gamma+0.5)^2={beta_min_stab:.6f} for unconditional stability, "
+                f"got {self.newmark_beta}."
+            )
         if self.shift_scale < 0.0:
             raise ValueError(f"shift_scale must be >= 0.0, got {self.shift_scale}.")
 
@@ -868,6 +872,9 @@ def solve_spacetime_pgd_slab(
             q_mat = T_cur.reshape(dim_c, -1)
             e_slab = float(np.trapezoid(np.maximum(0.5 * np.sum(q_mat * (K_cache[:dim_c, :dim_c] @ q_mat), axis=0), 0.0), times_slab))
             energy_history.append(e_slab)
+        else:
+            boundary_u_jump = float(np.sqrt(max(float(q_end_prev @ (prev_slab.M_red @ q_end_prev)), 0.0)))
+            boundary_v_jump = float(np.sqrt(max(float(v_end_prev @ (prev_slab.M_red @ v_end_prev)), 0.0)))
 
     rng = np.random.default_rng(cfg.seed + 37 * slab_index)
     prev_e = energy_history[-1] if energy_history else 0.0

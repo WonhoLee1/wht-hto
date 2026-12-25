@@ -338,6 +338,15 @@ def _esc(text: object) -> str:
     return html.escape(str(text), quote=True)
 
 
+def _safe_url(url: object) -> str:
+    """Reject unsafe URL schemes (javascript/vbscript/data) and HTML-escape attribute value."""
+    raw = str(url).strip()
+    compact = "".join(ch for ch in raw if ord(ch) > 32).lower()
+    if compact.startswith(("javascript:", "vbscript:", "data:")):
+        return "#"
+    return html.escape(raw, quote=True)
+
+
 class BenchmarkHtmlReportBuilder:
     """Builder for self-contained offline HTML guides referencing relative PNG dashboards."""
 
@@ -380,7 +389,7 @@ class BenchmarkHtmlReportBuilder:
                 self._verify_relative_asset(out.parent, fig.rel_src)
 
         nav_html = "".join(
-            f'<a href="{_esc(href)}">{_esc(label)}</a>' for label, href in spec.nav_links
+            f'<a href="{_safe_url(href)}">{_esc(label)}</a>' for label, href in spec.nav_links
         )
         purpose_html = "".join(f"<p>{_esc(p)}</p>" for p in spec.purpose_paragraphs)
         kpi_html = "".join(
@@ -399,10 +408,10 @@ class BenchmarkHtmlReportBuilder:
             f'<div class="figure-card">'
             f'<div class="figure-head">'
             f"<h3>{_esc(fig.title)}</h3>"
-            f'<a href="{_esc(fig.rel_src)}" target="_blank" rel="noopener">원본 PNG 열기 ↗</a>'
+            f'<a href="{_safe_url(fig.rel_src)}" target="_blank" rel="noopener">원본 PNG 열기 ↗</a>'
             f"</div>"
-            f'<a href="{_esc(fig.rel_src)}" target="_blank" rel="noopener">'
-            f'<img src="{_esc(fig.rel_src)}" alt="{_esc(fig.title)}" loading="lazy">'
+            f'<a href="{_safe_url(fig.rel_src)}" target="_blank" rel="noopener">'
+            f'<img src="{_safe_url(fig.rel_src)}" alt="{_esc(fig.title)}" loading="lazy">'
             f"</a>"
             f'<p class="figure-caption">{_esc(fig.caption)}</p>'
             f"</div>"
@@ -545,8 +554,8 @@ class BenchmarkHtmlReportBuilder:
 
         cards_html = "".join(
             f'<article class="idx-card">'
-            f'<a class="idx-thumb" href="{_esc(item["guide_href"])}">'
-            f'<img src="{_esc(item["png_src"])}" alt="{_esc(item["id"])} 미리보기" loading="lazy">'
+            f'<a class="idx-thumb" href="{_safe_url(item["guide_href"])}">'
+            f'<img src="{_safe_url(item["png_src"])}" alt="{_esc(item["id"])} 미리보기" loading="lazy">'
             f"</a>"
             f'<div class="idx-body">'
             f'<span class="idx-stage">{_esc(item["stage"])} · {_esc(item["id"])}</span>'
@@ -554,8 +563,8 @@ class BenchmarkHtmlReportBuilder:
             f'<p>{_esc(item["summary"])}</p>'
             f'<div class="idx-kpi">{_esc(item["kpi"])}</div>'
             f'<div class="idx-actions">'
-            f'<a class="btn btn-primary" href="{_esc(item["guide_href"])}">설명 HTML 보기</a>'
-            f'<a class="btn btn-secondary" href="{_esc(item["png_src"])}" target="_blank" rel="noopener">원본 PNG</a>'
+            f'<a class="btn btn-primary" href="{_safe_url(item["guide_href"])}">설명 HTML 보기</a>'
+            f'<a class="btn btn-secondary" href="{_safe_url(item["png_src"])}" target="_blank" rel="noopener">원본 PNG</a>'
             f"</div>"
             f"</div>"
             f"</article>"

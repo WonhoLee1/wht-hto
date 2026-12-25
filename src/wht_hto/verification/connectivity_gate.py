@@ -30,6 +30,13 @@ def check_and_clean_connectivity(
     6-connected and 26-connected hub_A <-> hub_B connectivity metrics.
     """
     rho = np.asarray(rho_3d, dtype=np.float64).copy()
+    rho = np.nan_to_num(rho, nan=0.0, posinf=1.0, neginf=0.0)
+    ha_mask = None if hub_a_mask is None else np.asarray(hub_a_mask, dtype=bool)
+    hb_mask = None if hub_b_mask is None else np.asarray(hub_b_mask, dtype=bool)
+    if ha_mask is not None and ha_mask.shape != rho.shape:
+        raise ValueError(f"hub_a_mask shape {ha_mask.shape} != rho_3d shape {rho.shape}")
+    if hb_mask is not None and hb_mask.shape != rho.shape:
+        raise ValueError(f"hub_b_mask shape {hb_mask.shape} != rho_3d shape {rho.shape}")
     solid = rho >= solid_threshold
     labeled, n_comp = label(solid)  # 6-connectivity default (face-adjacent)
     if n_comp == 0:
@@ -38,8 +45,8 @@ def check_and_clean_connectivity(
     labeled26, n_comp26 = label(solid, structure=np.ones((3, 3, 3), dtype=int))
 
     # Keep 26-connected component(s) containing hub_a (or largest component if no hub mask given)
-    if hub_a_mask is not None and np.any(labeled26[hub_a_mask] > 0):
-        main_labels26 = set(np.unique(labeled26[hub_a_mask])) - {0}
+    if ha_mask is not None and np.any(labeled26[ha_mask] > 0):
+        main_labels26 = set(np.unique(labeled26[ha_mask])) - {0}
     else:
         counts26 = np.bincount(labeled26.ravel())[1:]
         main_labels26 = {int(np.argmax(counts26)) + 1}
@@ -49,13 +56,16 @@ def check_and_clean_connectivity(
     n_removed = int(np.sum(floating))
     rho[floating] = 1e-3
 
-    if hub_a_mask is not None and hub_b_mask is not None:
-        labels_a = set(np.unique(labeled[hub_a_mask])) - {0}
-        labels_b = set(np.unique(labeled[hub_b_mask])) - {0}
+    if ha_mask is not None and hb_mask is not None:
+        labels_a = set(np.unique(labeled[ha_mask])) - {0}
+        labels_b = set(np.unique(labeled[hb_mask])) - {0}
         hubs_connected = len(labels_a.intersection(labels_b)) > 0
-        labels26_a = set(np.unique(labeled26[hub_a_mask])) - {0}
-        labels26_b = set(np.unique(labeled26[hub_b_mask])) - {0}
+        labels26_a = set(np.unique(labeled26[ha_mask])) - {0}
+        labels26_b = set(np.unique(labeled26[hb_mask])) - {0}
         hubs_connected_26 = len(labels26_a.intersection(labels26_b)) > 0
+    elif ha_mask is not None:
+        hubs_connected = (n_comp == 1) and bool(np.any(labeled[ha_mask] > 0))
+        hubs_connected_26 = (n_comp26 == 1) and bool(np.any(labeled26[ha_mask] > 0))
     else:
         hubs_connected = n_comp == 1
         hubs_connected_26 = n_comp26 == 1

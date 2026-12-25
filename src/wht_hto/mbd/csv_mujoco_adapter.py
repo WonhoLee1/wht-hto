@@ -61,7 +61,7 @@ def load_mbd_csv(
     input_units: Literal["mm_N_s", "mujoco_si"] = "mm_N_s",
 ) -> MBDTimeSeries:
     """Load MBD 6-DoF load & motion CSV into internal body-frame mm-N-s MBDTimeSeries."""
-    df = pd.read_csv(path)
+    df = pd.read_csv(path, encoding="utf-8")
     t = df["t"].to_numpy(dtype=np.float64)
     nt = len(t)
 

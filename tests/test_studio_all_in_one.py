@@ -21,7 +21,7 @@ def test_portal_summary_and_static_mount() -> None:
     assert summary["h17_url"] == "/portal/stage0/h17_to_accel_3layer_guide.html"
     assert isinstance(summary["n_html"], int)
     if summary["available"]:
-        assert summary["n_html"] >= 47
+        assert summary["n_html"] >= 53
         assert summary["n_stage0_benchmarks"] >= 17
         assert summary["n_stage_p_benchmarks"] >= 12
 

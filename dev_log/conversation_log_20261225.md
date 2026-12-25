@@ -247,3 +247,20 @@
   - `ruff check src tests examples app`: **`0 errors`**
   - `BOM_FILES: 0`
   - `uv run pytest -m "not cuda"`: **`207 passed, 1 flaky borderline FD (1.239e-5 vs 1e-5)` → 단독 재실행 `PASSED [100%]` (`208 passed, 2 deselected / 33개 모듈`)**.
+
+
+---
+
+### Turn 58 — `2026-12-26` (`v3.18.0`: `S10~S15` 고해상도 3-Way TO 6종 · `M09~M14` · `53 HTML` · 전 저장소 코드 리뷰 `P0 11건` 전수 수정)
+- **사용자 요청**: 고해상도 TO 벤치마크 6종(`S10~S15`) 확장 + 전체 코드 리뷰 수행.
+- **코드 리뷰 결과 (`dev_log/code_review_20261226.md`)**: 4개 독립 병렬 리뷰어 전수 검토 → **`P0=11, P1=37, P2=28, P3=18`**.
+  - **`P0` 11건 전수 수정**: `api.py`(Beyond-ESL `is_esl`, SPCD 응력 수반 `K_full`/`spcd_dofs_list`, `+ITD` 서브-셀 `elem_vol_frac`), `parametric_chidenn_td.py`(5D `fixed_x_nodes`/`K_red_pen`), `surrogate_gap_check.py`(`NaN` 강제 polish), `static_vs_dynamic.py`·`modal_dynamic.py`·`implicit_dynamic.py`(`fixed_dofs`/`penal`/`axis_scales`), `kratos_opt_runner.py`(`volume_preserving_eta` 음함수 미분), `common_to_highres.py`·`examples_catalog.py`(`ref_point=None`/`arrow_origin` 도심 정렬), `app/server.py`(`mujoco_si` CSV 저장 전 `mm_N_s` 정규화).
+  - **핵심 `P1` 및 Kratos 경고 2종 제거**: DOM XSS `escapeHtml`, `/api/run` 동시성 가드, Three.js `.dispose()`, CAD `Lx/Ly/Lz`, `axis_scales` 전 경로 통일, `volume_preserving_eta` `(1-rho_min)`, `signal_conditioning` 경계, CSV `utf-8`, `Deflated PCG` `eigh`, `fit_greedy_rb` 상대 MGS, 바이너리 `.msh` 헤더 판별, `SpaceTimePGD` Newmark 안정성/경계점프, `connectivity_gate`, `_safe_url`, `plt.close`, Kratos `Properties 0` & `ModifyAfterSolverInitialize` 억제.
+- **`S10~S15` 고해상도 3-Way 실측 (`S11,S13` 재실행 반영, `OK/OK/OK`, 전 6종 `c_opt == c_py == c_kratos` 소수점 3자리 일치)**:
+  - `S10` (`M09`, `20×20×10`): `fem_3d 1.931/42.9s` | `TD 2.414(25.01%)/80.3%/79.4s` | `PCG RB-TO 1.931(0.00%)/100.0%/10.0s`
+  - `S11` (`M10`, `32×12×12`): `fem_3d 2.452/43.6s` | `TD 2.564(4.57%)/87.8%/96.6s` | `PCG RB-TO 2.452(0.00%)/100.0%/13.6s`
+  - `S12` (`M11`, `36×10×10`): `fem_3d 87.524/44.0s` | `TD 119.721(36.79%)/73.4%/162.9s` | `PCG RB-TO 87.524(0.00%)/100.0%/33.0s`
+  - `S13` (`M12`, `24×8×20`): `fem_3d 67.368/37.5s` | `TD 621.218(822.13%)/54.8%/87.9s` | `PCG RB-TO 67.368(0.00%)/100.0%/16.0s`
+  - `S14` (`M13`, `28×8×16`): `fem_3d 45.696/49.3s` | `TD 49.812(9.01%)/89.1%/101.8s` | `PCG RB-TO 45.696(0.00%)/100.0%/19.2s`
+  - `S15` (`M14`, `40×8×12`): `fem_3d 2.013/22.4s` | `TD 2.034(1.04%)/95.2%/361.8s` | `PCG RB-TO 2.013(0.00%)/100.0%/10.8s`
+- **품질 게이트**: `53 HTML`, `ruff` `0 errors`, `node --check` OK, `BOM_FILES: 0` (`228`파일), 신규 회귀 테스트 +7건(`test_code_review_hardening.py` `15 passed`), 전체 CPU 회귀 `215 passed, 2 deselected`.

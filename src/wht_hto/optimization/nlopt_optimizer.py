@@ -183,7 +183,11 @@ class NLoptMMAOptimizer:
             elif (not found_feasible) and (not opt_feasible) and math.isfinite(best_viol):
                 x_opt = best_viol_x
             self.last_opt_val = opt_val
-        except (nlopt.RoundoffLimited, nlopt.ForcedStop, RuntimeError):
+        except nlopt.ForcedStop:
+            x_opt = best_feasible_x if found_feasible else best_viol_x
+            self.last_opt_val = float(best_feasible_obj) if found_feasible else None
+            self.last_result_code = int(nlopt.FORCED_STOP)
+        except nlopt.RoundoffLimited:
             x_opt = best_feasible_x if found_feasible else best_viol_x
             self.last_opt_val = float(best_feasible_obj) if found_feasible else None
             self.last_result_code = int(nlopt.ROUNDOFF_LIMITED)

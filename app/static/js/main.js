@@ -24,6 +24,15 @@ import { CAEViewer3D, decodeUint8Base64 } from "./viewer3d.js";
 
 const $ = (id) => document.getElementById(id);
 
+function escapeHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function showToast(msg, kind = "info", timeoutMs = 4200) {
   const box = $("toastContainer");
   if (!box) return;
@@ -47,6 +56,8 @@ const state = {
   lastResult: null,
   isPreview: true,
   currentJobId: null,
+  activeJobId: null,
+  completedJobId: null,
   activeSSE: null,
   running: false,
   profileData: null,       // { name, total_rows, has_inertia, t_ms, Fx, Fy, Fz, Mx, My, Mz, esl_t_ms }
@@ -246,7 +257,7 @@ function updateLoadSelInfo() {
   if (sel) {
     el.textContent = `선택 하중 영역: 요소 ${state.loadSelected.size}개 → RBE2 절점 ${sel.points.length}개 (중심 ${sel.centroid.map((v) => v.toFixed(1)).join(", ")})`;
   } else {
-    el.textContent = "기본 하중면 (+x 끝단면) 사용 중 · 편집 모드에서 요소를 클릭해 영역 조정";
+    el.textContent = "기본 하중면 사용 중 · 편집 모드에서 요소를 클릭해 영역 조정";
   }
 }
 
@@ -507,6 +518,8 @@ function resetOptimizationResults() {
   state.lastResult = null;
   state.isPreview = true;
   state.currentJobId = null;
+  state.activeJobId = null;
+  state.completedJobId = null;
   state.loadSelected.clear();
   viewer?.setSelectedElements([]);
   if (state.selectionMode) {
@@ -567,18 +580,18 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
 
   if (state.isPreview) {
     $("hud").innerHTML =
-      `<b>[${res.model.id}] ${res.model.name} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
+      `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
       + ` · [초기 설계영역] 활성 복셀: ${count} (파랑=설계영역, 주황=비설계)`
-      + (res.metrics?.mass_g ? ` · 원질량: ${res.metrics.mass_g} g` : "");
+      + (res.metrics?.mass_g ? ` · 원질량: ${escapeHtml(res.metrics.mass_g)} g` : "");
   } else {
     const si = res.solver_info;
-    const siTxt = si ? ` · ${si.effective_solver}/${si.optimizer} (${si.elapsed_s}s)` : "";
+    const siTxt = si ? ` · ${escapeHtml(si.effective_solver)}/${escapeHtml(si.optimizer)} (${escapeHtml(si.elapsed_s)}s)` : "";
     const frTxt = frameMeta
-      ? ` · Frame ${state.activeFrameIdx + 1}/${state.frames.length} (O${(frameMeta.outer_cycle ?? 0) + 1}·E${frameMeta.eval_idx ?? state.activeFrameIdx + 1}, β=${frameMeta.beta ?? "-"}, M_nd=${frameMeta.mnd ?? "-"}%)`
+      ? ` · Frame ${state.activeFrameIdx + 1}/${state.frames.length} (O${(frameMeta.outer_cycle ?? 0) + 1}·E${frameMeta.eval_idx ?? state.activeFrameIdx + 1}, β=${escapeHtml(frameMeta.beta ?? "-")}, M_nd=${escapeHtml(frameMeta.mnd ?? "-")}%)`
       : "";
     $("hud").innerHTML =
-      `<b>[${res.model.id}] ${res.model.name} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
-      + ` · 표시 복셀: ${count} · 질량: ${res.metrics.mass_g} g · f1: ${res.metrics.f1_hz} Hz · 최대변위: ${res.metrics.max_disp_mm} mm${siTxt}${frTxt}`;
+      `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
+      + ` · 표시 복셀: ${count} · 질량: ${escapeHtml(res.metrics.mass_g)} g · f1: ${escapeHtml(res.metrics.f1_hz)} Hz · 최대변위: ${escapeHtml(res.metrics.max_disp_mm)} mm${siTxt}${frTxt}`;
   }
 }
 
@@ -598,6 +611,8 @@ async function loadModelPreview(modelId, forceFit = true) {
   state.meshApplied = { nx, ny, nz };
   state.isPreview = true;
   state.currentJobId = null;
+  state.activeJobId = null;
+  state.completedJobId = null;
   state.lastResult = data;
   state.regionByElem = new Map((data.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || v.role || "design"]));
   state.loadSelected.clear();
@@ -652,7 +667,7 @@ function addLoadCase(preset = {}) {
   const r = preset.rot_deg || [0, 0, 0];
   div.innerHTML = `
     <div class="lc-head">
-      <input class="lc-name" type="text" value="${preset.name || "LC-" + id}" style="width:74px;font-weight:700" />
+      <input class="lc-name" type="text" value="${escapeHtml(preset.name || "LC-" + id)}" style="width:74px;font-weight:700" />
       <select class="lc-type" style="width:120px">
         <option value="force" ${bcType === "force" ? "selected" : ""}>6-DoF 하중(N)</option>
         <option value="displacement" ${bcType === "displacement" ? "selected" : ""}>6-DoF 변위(SPCD)</option>
@@ -939,10 +954,10 @@ function renderAdvisories(advisories) {
     div.className = "audit-item";
     div.title = a.recommendation || "";
     div.innerHTML =
-      `<div><div style="font-weight:600;font-size:10.5px">[${a.code}] ${a.title}</div>`
-      + `<div class="hint" style="font-size:9.5px">${a.message}</div>`
-      + (a.recommendation ? `<div class="hint" style="font-size:9.5px;color:var(--accent)">→ ${a.recommendation}</div>` : "")
-      + `</div><span class="badge ${badgeCls}">${sev}</span>`;
+      `<div><div style="font-weight:600;font-size:10.5px">[${escapeHtml(a.code)}] ${escapeHtml(a.title)}</div>`
+      + `<div class="hint" style="font-size:9.5px">${escapeHtml(a.message)}</div>`
+      + (a.recommendation ? `<div class="hint" style="font-size:9.5px;color:var(--accent)">→ ${escapeHtml(a.recommendation)}</div>` : "")
+      + `</div><span class="badge ${escapeHtml(badgeCls)}">${escapeHtml(sev)}</span>`;
     box.appendChild(div);
   });
 }
@@ -953,7 +968,7 @@ function renderAudit(checks) {
   (checks || []).forEach((c) => {
     const div = document.createElement("div");
     div.className = "audit-item";
-    div.innerHTML = `<div><div style="font-weight:600">${c.name}</div><div class="hint" style="font-size:10px">${c.value}</div></div><span class="badge ${c.status}">${c.status}</span>`;
+    div.innerHTML = `<div><div style="font-weight:600">${escapeHtml(c.name)}</div><div class="hint" style="font-size:10px">${escapeHtml(c.value)}</div></div><span class="badge ${escapeHtml(c.status)}">${escapeHtml(c.status)}</span>`;
     box.appendChild(div);
   });
 }
@@ -985,7 +1000,7 @@ function renderEslTable(cases, arrows) {
     const tr = document.createElement("tr");
     tr.className = "esl-row" + (idx === 0 ? " active" : "");
     const myDisp = c.mode === "SPCD" ? `${c.My_Nmm}°` : `${(c.My_Nmm / 1000).toFixed(1)}`;
-    tr.innerHTML = `<td style="text-align:left"><b>${c.esl_id}</b></td><td>${c.t_ms}</td><td>${c.Fx_N}</td><td>${c.Fz_N}</td><td>${myDisp}</td><td>${c.inertia_norm_N}</td>`;
+    tr.innerHTML = `<td style="text-align:left"><b>${escapeHtml(c.esl_id)}</b></td><td>${escapeHtml(c.t_ms)}</td><td>${escapeHtml(c.Fx_N)}</td><td>${escapeHtml(c.Fz_N)}</td><td>${escapeHtml(myDisp)}</td><td>${escapeHtml(c.inertia_norm_N)}</td>`;
     tr.onclick = () => {
       document.querySelectorAll(".esl-row").forEach((el) => el.classList.remove("active"));
       tr.classList.add("active");
@@ -1032,17 +1047,20 @@ async function selectFrame(idx) {
     if (fr.rho_u8) {
       decoded = { rhoU8: decodeUint8Base64(fr.rho_u8), valU8: decodeUint8Base64(fr.val_u8) };
       state.frameCache.set(idx, decoded);
-    } else if (state.currentJobId) {
+    } else if (state.completedJobId) {
       try {
-        const fetched = await fetchJobFrame(state.currentJobId, idx);
+        const fetched = await fetchJobFrame(state.completedJobId, idx);
+        if (state.activeFrameIdx !== idx) return;
         decoded = { rhoU8: decodeUint8Base64(fetched.rho_u8), valU8: decodeUint8Base64(fetched.val_u8) };
         state.frameCache.set(idx, decoded);
       } catch (err) {
+        if (state.activeFrameIdx !== idx) return;
         showToast(`프레임 로드 실패: ${err.message}`, "error");
         return;
       }
     }
   }
+  if (state.activeFrameIdx !== idx) return;
   if (decoded) {
     const vox = decodeFrameVoxels(idx, fr, decoded.rhoU8, decoded.valU8);
     if (vox) renderCurrentScene(vox, fr);
@@ -1187,7 +1205,7 @@ function buildRunPayload() {
 }
 
 function canContinueOptimization() {
-  return Boolean(state.lastResult && !state.isPreview && state.currentJobId);
+  return Boolean(state.lastResult && !state.isPreview && state.completedJobId);
 }
 
 function updateContinueState() {
@@ -1208,6 +1226,8 @@ function setRunningUI(running) {
 
 function applyFinishedResult(jobId, data) {
   state.currentJobId = jobId;
+  state.completedJobId = jobId;
+  state.activeJobId = null;
   state.lastResult = data;
   state.isPreview = false;
   state.meshApplied = { nx: data.model.nx, ny: data.model.ny, nz: data.model.nz };
@@ -1273,7 +1293,7 @@ async function launchOptimizationJob(payload, label = "") {
   try {
     const startResp = await startOptimizationJob(payload);
     const jobId = startResp.job_id;
-    state.currentJobId = jobId;
+    state.activeJobId = jobId;
     state.activeSSE?.close();
     state.activeSSE = subscribeJobEvents(jobId, {
       onProgress: (ev) => {
@@ -1289,6 +1309,8 @@ async function launchOptimizationJob(payload, label = "") {
       },
       onError: (ev) => {
         state.activeSSE = null;
+        state.activeJobId = null;
+        state.currentJobId = state.completedJobId;
         setRunningUI(false);
         showToast(`오류: ${ev.detail || "작업 실패"}`, "error", 6000);
       },
@@ -1319,7 +1341,7 @@ $("btnContinue").onclick = async () => {
     payload.outer_esl_iters = 1;
     payload.inner_esl_iters = 1;
   }
-  payload.warm_start_job_id = state.currentJobId;
+  payload.warm_start_job_id = state.completedJobId;
   await launchOptimizationJob(payload, "+1 반복");
 };
 
@@ -1361,7 +1383,7 @@ $("btnSelectMode").onclick = () => {
   btn.classList.toggle("select-mode", state.selectionMode);
   $("mouseHint").textContent = state.selectionMode
     ? "하중 영역 편집: 요소를 클릭해 선택/취소 (드래그 회전 비활성)"
-    : "HyperMesh: 휠버튼 회전 · 우클릭 이동 · 휠 줌";
+    : (MOUSE_HINTS[$("mousePreset").value] || MOUSE_HINTS.hypermesh);
 };
 
 $("btnClearLoadSel").onclick = () => {
@@ -1370,9 +1392,10 @@ $("btnClearLoadSel").onclick = () => {
 };
 
 $("btnCancel").onclick = async () => {
-  if (!state.currentJobId) return;
+  const targetId = state.activeJobId || state.currentJobId;
+  if (!targetId) return;
   try {
-    await cancelOptimizationJob(state.currentJobId);
+    await cancelOptimizationJob(targetId);
     $("progressText").textContent = "중지 요청됨 — 현재 반복 종료 후 최적해 저장 중...";
     showToast("중지 요청을 전달했습니다.", "warn");
   } catch (err) {
@@ -1381,17 +1404,17 @@ $("btnCancel").onclick = async () => {
 };
 
 // ---------- Exports & Kratos Independent Verification ----------
-$("btnExportStl").onclick = () => { if (state.currentJobId) window.open(getExportUrl(state.currentJobId, "stl"), "_blank"); };
-$("btnExportVtk").onclick = () => { if (state.currentJobId) window.open(getExportUrl(state.currentJobId, "vtk"), "_blank"); };
-$("btnExportKratos").onclick = () => { if (state.currentJobId) window.open(getExportUrl(state.currentJobId, "kratos"), "_blank"); };
+$("btnExportStl").onclick = () => { if (state.completedJobId) window.open(getExportUrl(state.completedJobId, "stl"), "_blank"); };
+$("btnExportVtk").onclick = () => { if (state.completedJobId) window.open(getExportUrl(state.completedJobId, "vtk"), "_blank"); };
+$("btnExportKratos").onclick = () => { if (state.completedJobId) window.open(getExportUrl(state.completedJobId, "kratos"), "_blank"); };
 
 $("btnVerifyKratos").onclick = async () => {
-  if (!state.currentJobId) return;
+  if (!state.completedJobId) return;
   const btn = $("btnVerifyKratos");
   btn.disabled = true;
   btn.textContent = "검증중";
   try {
-    const rep = await verifyJobWithKratos(state.currentJobId);
+    const rep = await verifyJobWithKratos(state.completedJobId);
     const f1Kr = rep.modal?.frequencies_hz?.[0];
     const gapF = rep.surrogate_gap?.freq_gap_pct;
     $("kratosBadge").style.display = "inline-block";

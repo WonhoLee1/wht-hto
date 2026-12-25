@@ -446,24 +446,29 @@ def _parse_gmsh_with_meshio(path: Path) -> tuple[np.ndarray, np.ndarray, CellTyp
 
 def _parse_gmsh_msh(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
     """Parse Gmsh v2.2 ASCII `.msh` files (`4` = tet4, `5` = hex8) with optional `meshio` fallback."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-
     version = ""
     file_type = -1
-    idx = 0
-    while idx < len(lines):
-        stripped = lines[idx].strip()
-        idx += 1
-        if stripped == "$MeshFormat" and idx < len(lines):
-            parts = lines[idx].strip().split()
+    with path.open("rb") as fb:
+        head = fb.read(4096).decode("ascii", errors="ignore").splitlines()
+    h_idx = 0
+    while h_idx < len(head):
+        stripped = head[h_idx].strip()
+        h_idx += 1
+        if stripped == "$MeshFormat" and h_idx < len(head):
+            parts = head[h_idx].strip().split()
             if len(parts) >= 2:
                 version = parts[0]
-                file_type = int(parts[1])
+                try:
+                    file_type = int(parts[1])
+                except ValueError:
+                    file_type = -1
             break
 
     is_v2_ascii = version.startswith("2.") and file_type == 0
     if not is_v2_ascii:
         return _parse_gmsh_with_meshio(path)
+
+    lines = path.read_text(encoding="utf-8").splitlines()
 
     node_ids: list[int] = []
     node_coords: list[tuple[float, float, float]] = []

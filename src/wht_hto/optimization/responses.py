@@ -301,8 +301,9 @@ def evaluate_pnorm_stress_constraint(
             from scipy.sparse.linalg import splu as _splu
 
             free_k = np.setdiff1d(free_dofs, np.asarray(spcd_k, dtype=np.int64), assume_unique=False)
-            lu_k = _splu(K_full[free_k][:, free_k].tocsc())
-            lam[free_k] = lu_k.solve(r_adj[free_k])
+            if free_k.size > 0:
+                lu_k = _splu(K_full[free_k][:, free_k].tocsc())
+                lam[free_k] = lu_k.solve(r_adj[free_k])
         else:
             lam[free_dofs] = lu_ff.solve(r_adj[free_dofs])
         dg_k = dpn_drho - dE_dr * np.einsum("ij,jk,ik->i", lam[edofs], mesh.Ke_unit, u_k[edofs])

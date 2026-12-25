@@ -235,7 +235,7 @@ def generate_default_70kg_profiles(output_dir: str | Path, body_mass_kg: float =
     for fname, fn in builders.items():
         df = fn(body_mass_kg=body_mass_kg)
         fpath = out / fname
-        df.to_csv(fpath, index=False, float_format="%.6g")
+        df.to_csv(fpath, index=False, float_format="%.6g", encoding="utf-8")
         paths[fname] = fpath
     return paths
 

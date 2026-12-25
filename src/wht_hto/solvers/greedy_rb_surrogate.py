@@ -207,10 +207,11 @@ def fit_greedy_rb(
         truth_dt = float(time.perf_counter() - t_tr0)
 
         v_new, nrm_orth = _mgs_double_pass(u_truth, basis_list)
+        u_norm = float(np.linalg.norm(u_truth))
         selected_mus.append(mu_sel)
         selected_set.add(next_idx)
 
-        if nrm_orth <= 1e-12:
+        if nrm_orth <= 1e-12 * max(u_norm, 1e-30):
             history.append(
                 GreedyRBHistoryEntry(
                     iter_idx=it,
@@ -239,6 +240,8 @@ def fit_greedy_rb(
         best_res = -1.0
         best_idx = -1
         for i in range(n_cand):
+            if i in selected_set:
+                continue
             k_eff = np.tensordot(ck_table[i], k_red_terms, axes=([0], [0]))
             k_eff = 0.5 * (k_eff + k_eff.T)
             f_eff = np.tensordot(cf_table[i], f_red_terms, axes=([0], [0]))

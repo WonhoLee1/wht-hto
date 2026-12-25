@@ -84,6 +84,7 @@ def run_static_vs_dynamic_kratos_proof(
         dynamic_case,
         vol_frac=vol_frac,
         n_iter=n_iter,
+        penal=penal,
         optimizer=optimizer,
         min_freq_hz=min_freq_hz,
         max_stress_mpa=max_stress_mpa,
@@ -93,6 +94,7 @@ def run_static_vs_dynamic_kratos_proof(
     label = profile_name or dynamic_case.name
 
     if use_kratos and is_kratos_available():
+        ts_scaled = dynamic_case.axis_scaled_timeseries()
         kr_st_modal = run_kratos_eigenvalue_verification(
             problem.mesh,
             res_static.cleaned_rho_3d,
@@ -101,6 +103,7 @@ def run_static_vs_dynamic_kratos_proof(
             material_mode=material_mode,
             solid_threshold=solid_threshold,
             fixed_nodes=problem.fixed_nodes,
+            fixed_dofs=problem.fixed_dofs,
         )
         kr_dy_modal = run_kratos_eigenvalue_verification(
             problem.mesh,
@@ -110,6 +113,7 @@ def run_static_vs_dynamic_kratos_proof(
             material_mode=material_mode,
             solid_threshold=solid_threshold,
             fixed_nodes=problem.fixed_nodes,
+            fixed_dofs=problem.fixed_dofs,
         )
         st_f1_f2 = (
             kr_st_modal.frequencies_hz[0],
@@ -122,7 +126,7 @@ def run_static_vs_dynamic_kratos_proof(
         kr_st_dyn = run_kratos_implicit_dynamic_verification(
             problem.mesh,
             res_static.cleaned_rho_3d,
-            dynamic_case.timeseries,
+            ts_scaled,
             penal=penal,
             material_mode=material_mode,
             solid_threshold=solid_threshold,
@@ -131,13 +135,14 @@ def run_static_vs_dynamic_kratos_proof(
             load_scale=dynamic_case.load_scale,
             max_steps=kratos_max_steps,
             fixed_nodes=problem.fixed_nodes,
+            fixed_dofs=problem.fixed_dofs,
             load_nodes=problem.load_nodes,
             f1_f2_hz=st_f1_f2,
         )
         kr_dy_dyn = run_kratos_implicit_dynamic_verification(
             problem.mesh,
             res_dynamic.cleaned_rho_3d,
-            dynamic_case.timeseries,
+            ts_scaled,
             penal=penal,
             material_mode=material_mode,
             solid_threshold=solid_threshold,
@@ -146,6 +151,7 @@ def run_static_vs_dynamic_kratos_proof(
             load_scale=dynamic_case.load_scale,
             max_steps=kratos_max_steps,
             fixed_nodes=problem.fixed_nodes,
+            fixed_dofs=problem.fixed_dofs,
             load_nodes=problem.load_nodes,
             f1_f2_hz=dy_f1_f2,
         )

@@ -121,7 +121,7 @@ def test_studio_cad_upload_preview_and_run_pipeline(tmp_path: Path) -> None:
     assert len(resp["preview"]["voxels"]) > 0
 
     models_info = get_models()
-    assert len(models_info["models"]) == 8
+    assert len(models_info["models"]) == 14
     assert any(c["id"] == cad_id for c in models_info["uploaded_cads"])
 
     payload, res_obj, _ = _execute_request_core(

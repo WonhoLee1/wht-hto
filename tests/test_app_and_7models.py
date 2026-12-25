@@ -1,4 +1,4 @@
-"""End-to-end verification of all 8 representative TO models (M01-M08) and custom dynamic table input."""
+"""End-to-end verification of all 14 representative TO models (M01-M14) and custom dynamic table input."""
 from __future__ import annotations
 
 from wht_hto.examples_catalog import MODEL_CATALOG, list_models, run_interactive_to_job
@@ -6,17 +6,21 @@ from wht_hto.examples_catalog import MODEL_CATALOG, list_models, run_interactive
 
 def test_catalog_contains_7_representative_models():
     models = list_models()
-    assert len(models) == 8
-    assert set(MODEL_CATALOG.keys()) == {"M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08"}
+    assert len(models) == 14
+    assert set(MODEL_CATALOG.keys()) == {f"M{i:02d}" for i in range(1, 15)}
 
 
 def test_all_7_models_run_real_physics_end_to_end():
     for mid, preset in MODEL_CATALOG.items():
+        # Use compact test grid for high-res M09-M14 presets to keep unit-test runtime fast.
+        dims = {"nx": 12, "ny": 6, "nz": 6} if preset.geometry_kind != "box" else {}
         res = run_interactive_to_job(
             model_id=mid,
             analysis_type=preset.category,
             n_iter=3,
             vol_frac=preset.default_vol_frac,
+            symmetry=preset.default_symmetry,
+            **dims,
         )
         assert res["metrics"]["solid_voxels"] > 0
         assert res["metrics"]["final_compliance_Nmm"] > 0.0
@@ -129,7 +133,7 @@ def test_preview_model_geometry_all_presets():
         assert len(voxels) > 0
         roles = {v["role"] for v in voxels}
         assert roles == {"design", "non_design"}
-        if preset.l_bracket_cutout or preset.robot_hub_link:
+        if preset.l_bracket_cutout or preset.robot_hub_link or preset.has_void:
             assert len(voxels) < preset.nx * preset.ny * preset.nz
         else:
             assert len(voxels) == preset.nx * preset.ny * preset.nz

@@ -181,6 +181,7 @@ export class CAEViewer3D {
       this.scene.remove(this.selectionMesh);
       this.selectionMesh.geometry.dispose();
       this.selectionMesh.material.dispose();
+      this.selectionMesh.dispose();
       this.selectionMesh = null;
     }
     const ids = [...this._selectedElements].filter((id) => this._voxelByIdAll.has(id) || this._lastVoxelById.has(id));
@@ -439,6 +440,7 @@ export class CAEViewer3D {
       this.scene.remove(this.voxelMesh);
       this.voxelMesh.geometry.dispose();
       this.voxelMesh.material.dispose();
+      this.voxelMesh.dispose();
       this.voxelMesh = null;
     }
     if (count <= 0) return;
@@ -559,6 +561,7 @@ export class CAEViewer3D {
       this.scene.remove(this.ghostMesh);
       this.ghostMesh.geometry.dispose();
       this.ghostMesh.material.dispose();
+      this.ghostMesh.dispose();
       this.ghostMesh = null;
     }
     if (showGhost && !isPreview && voxels.length > 0 && voxels.length <= 12000) {
@@ -587,7 +590,9 @@ export class CAEViewer3D {
       this.bboxWire = null;
     }
     if (showBBox) {
-      const bgeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(Lx, Ly, Lz));
+      const tmpBox = new THREE.BoxGeometry(Lx, Ly, Lz);
+      const bgeo = new THREE.EdgesGeometry(tmpBox);
+      tmpBox.dispose();
       const bmat = new THREE.LineBasicMaterial({ color: this.theme === "light" ? 0x64748b : 0x475569 });
       this.bboxWire = new THREE.LineSegments(bgeo, bmat);
       this.bboxWire.position.set(Lx * 0.5, 0, 0);
@@ -618,6 +623,7 @@ export class CAEViewer3D {
       cone.position.set(pt[0] - h * 0.55, pt[1], pt[2]);
       this.spcGroup.add(cone);
     }
+    mat.dispose();
     this.requestRender();
   }
 

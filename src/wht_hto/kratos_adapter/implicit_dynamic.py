@@ -223,6 +223,9 @@ def run_kratos_static_verification(
     )
 
     class _SimpStaticAnalysis(StructuralMechanicsAnalysis):
+        def ModifyAfterSolverInitialize(self) -> None:
+            pass
+
         def ModifyInitialProperties(self) -> None:
             super().ModifyInitialProperties()
             assign_simp_element_properties(self.model.GetModelPart("Structure"), mesh, E_elem, rho_mass_elem)
@@ -338,6 +341,7 @@ def run_kratos_implicit_dynamic_verification(
     stride: int | None = None,
     max_steps: int | None = 60,
     fixed_nodes: np.ndarray | None = None,
+    fixed_dofs: np.ndarray | None = None,
     load_nodes: np.ndarray | None = None,
     f1_f2_hz: tuple[float, float] | None = None,
     work_dir: str | Path | None = None,
@@ -396,8 +400,10 @@ def run_kratos_implicit_dynamic_verification(
     if sample_idx.size < 2:
         sample_idx = np.array([0, t_all.size - 1], dtype=np.int64)
     dt_s = float(t_all[sample_idx[1]] - t_all[sample_idx[0]])
+    if not math.isfinite(dt_s) or dt_s <= 0.0:
+        raise ValueError(f"Non-positive or non-finite time step dt_s={dt_s} in MBDTimeSeries.")
     n_steps = int(sample_idx.size - 1)
-    end_time = float(n_steps * dt_s)
+    end_time = float((n_steps + 0.5) * dt_s)
 
     if rayleigh_alpha is None or rayleigh_beta is None:
         if f1_f2_hz is None:
@@ -410,6 +416,7 @@ def run_kratos_implicit_dynamic_verification(
                 material_mode=material_mode,
                 solid_threshold=solid_threshold,
                 fixed_nodes=fixed_nodes,
+                fixed_dofs=fixed_dofs,
             )
             f1_v = modal_ref.frequencies_hz[0]
             f2_v = modal_ref.frequencies_hz[1] if len(modal_ref.frequencies_hz) > 1 else 1.5 * f1_v
@@ -459,6 +466,9 @@ def run_kratos_implicit_dynamic_verification(
     )
 
     class _SimpDynamicAnalysis(StructuralMechanicsAnalysis):
+        def ModifyAfterSolverInitialize(self) -> None:
+            pass
+
         def ModifyInitialProperties(self) -> None:
             super().ModifyInitialProperties()
             assign_simp_element_properties(self.model.GetModelPart("Structure"), mesh, E_elem, rho_mass_elem)
@@ -484,10 +494,19 @@ def run_kratos_implicit_dynamic_verification(
             rayleigh_beta=r_beta,
             echo_level=0,
         )
+        if fixed_dofs is not None:
+            params_dict["processes"]["constraints_process_list"] = []
         model = KM.Model()
         sim = _SimpDynamicAnalysis(model, KM.Parameters(json.dumps(params_dict)))
         sim.Initialize()
         mp = model.GetModelPart("Structure")
+        if fixed_dofs is not None:
+            comp_vars = (KM.DISPLACEMENT_X, KM.DISPLACEMENT_Y, KM.DISPLACEMENT_Z)
+            for dof in np.unique(np.asarray(fixed_dofs, dtype=np.int64)):
+                nd = mp.GetNode(int(dof // 3) + 1)
+                var = comp_vars[int(dof % 3)]
+                nd.Fix(var)
+                nd.SetSolutionStepValue(var, 0.0)
 
         t_hist = np.zeros(n_steps, dtype=np.float64)
         u_hist = np.zeros(n_steps, dtype=np.float64)
@@ -616,7 +635,7 @@ def run_kratos_unstructured_static_verification(
         t0 = time.perf_counter()
         mdpa_path = tdp / "unstructured_static.mdpa"
         lines: list[str] = [
-            "Begin ModelPartData\nEnd ModelPartData\n\nBegin Properties 1\nEnd Properties\n",
+            "Begin ModelPartData\nEnd ModelPartData\n\nBegin Properties 0\nEnd Properties\n",
             "Begin Nodes",
         ]
         for nid, (x, y, z) in enumerate(mesh.coords, start=1):
@@ -625,11 +644,11 @@ def run_kratos_unstructured_static_verification(
         lines.append(f"Begin Elements {kratos_elem}")
         for eid, conn in enumerate(mesh.conn, start=1):
             nids = " ".join(str(int(c) + 1) for c in conn)
-            lines.append(f"  {eid} 1 {nids}")
+            lines.append(f"  {eid} 0 {nids}")
         lines.append("End Elements\n")
         lines.append("Begin Conditions PointLoadCondition3D1N")
         for nid in range(1, mesh.n_nodes + 1):
-            lines.append(f"  {nid} 1 {nid}")
+            lines.append(f"  {nid} 0 {nid}")
         lines.append("End Conditions\n")
         mdpa_path.write_text("\n".join(lines), encoding="utf-8")
 

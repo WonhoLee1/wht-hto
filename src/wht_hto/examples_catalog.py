@@ -36,6 +36,8 @@ class ModelPreset:
     l_bracket_cutout: bool = False
     robot_hub_link: bool = False
     r_sleeve_mm: float | None = None
+    geometry_kind: str = "box"
+    has_void: bool = False
 
 
 MODEL_CATALOG: dict[str, ModelPreset] = {
@@ -94,7 +96,55 @@ MODEL_CATALOG: dict[str, ModelPreset] = {
         nx=48, ny=12, nz=24, Lx=384.0, Ly=80.0, Lz=120.0,
         default_force_N=(-2294.0, 137.0, -330.0), default_moment_Nmm=(38500.0, 223700.0, 42000.0),
         default_profile="leg_jump_landing_70kg.csv", default_vol_frac=0.40, default_symmetry="1-pln-y",
-        robot_hub_link=True, r_sleeve_mm=44.0,
+        robot_hub_link=True, r_sleeve_mm=44.0, has_void=True,
+    ),
+    "M09": ModelPreset(
+        id="M09", name="3D 4-Legged Table / Canopy (High-Res)", category="static",
+        description="S10 고해상도 4다리 캐노피/테이블 — 4모서리 핀 지지 + 상판 균일 하향 하중 (2-pln-xy 대칭)",
+        nx=20, ny=20, nz=10, Lx=200.0, Ly=200.0, Lz=100.0,
+        default_force_N=(0.0, 0.0, -2000.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_vol_frac=0.28, default_symmetry="2-pln-xy",
+        geometry_kind="table_4leg", has_void=False,
+    ),
+    "M10": ModelPreset(
+        id="M10", name="3D GE-Style Jet Engine Bracket (High-Res)", category="static",
+        description="S11 고해상도 GE형 항공 브래킷 — 바닥 4볼트 고정 + 상부 오프셋 러그 경사 하중",
+        nx=32, ny=12, nz=12, Lx=320.0, Ly=120.0, Lz=120.0,
+        default_force_N=(1000.0, 0.0, -1200.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_vol_frac=0.32, default_symmetry="1-pln-y",
+        geometry_kind="ge_bracket", has_void=True,
+    ),
+    "M11": ModelPreset(
+        id="M11", name="3D Keep-Out Void Torsion Frame (High-Res)", category="static",
+        description="S12 고해상도 내부 관통 회피 공간(Void) 굽힘+비틀림 중공 프레임",
+        nx=36, ny=10, nz=10, Lx=360.0, Ly=100.0, Lz=100.0,
+        default_force_N=(0.0, 0.0, -800.0), default_moment_Nmm=(80000.0, 0.0, 0.0),
+        default_vol_frac=0.35, default_symmetry="none",
+        geometry_kind="void_torsion", has_void=True,
+    ),
+    "M12": ModelPreset(
+        id="M12", name="3D C-Frame Press / Crane Hook (High-Res)", category="static",
+        description="S13 고해상도 C-프레임 프레스/크레인 훅 — 전면 개구부 + 상/하 개방 인장 하중",
+        nx=24, ny=8, nz=20, Lx=240.0, Ly=80.0, Lz=200.0,
+        default_force_N=(0.0, 0.0, 1200.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_vol_frac=0.36, default_symmetry="1-pln-y",
+        geometry_kind="c_frame", has_void=True,
+    ),
+    "M13": ModelPreset(
+        id="M13", name="3D Suspension Bellcrank Rocker (High-Res)", category="static",
+        description="S14 고해상도 서스펜션 벨크랭크/로커 — 피벗+반력 핀 고정 및 직교 힘 방향 전환",
+        nx=28, ny=8, nz=16, Lx=280.0, Ly=80.0, Lz=160.0,
+        default_force_N=(600.0, 0.0, -1000.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_vol_frac=0.34, default_symmetry="1-pln-y",
+        geometry_kind="bellcrank", has_void=True,
+    ),
+    "M14": ModelPreset(
+        id="M14", name="3D Dual-Wheel Portal Gantry (High-Res)", category="static",
+        description="S15 고해상도 이중 휠 포털 갠트리 브리지 — 상부 데크 비설계 + 양단 교각 고정",
+        nx=40, ny=8, nz=12, Lx=400.0, Ly=80.0, Lz=120.0,
+        default_force_N=(0.0, 0.0, -1500.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_vol_frac=0.32, default_symmetry="2-pln-xy",
+        geometry_kind="gantry_bridge", has_void=False,
     ),
 }
 
@@ -148,7 +198,9 @@ def register_uploaded_cad(
         }
         while len(_UPLOADED_CADS) > _MAX_UPLOADED_CADS:
             oldest = next(iter(_UPLOADED_CADS))
-            _UPLOADED_CADS.pop(oldest, None)
+            old_entry = _UPLOADED_CADS.pop(oldest, None)
+            if old_entry is not None and "path" in old_entry:
+                Path(old_entry["path"]).unlink(missing_ok=True)
     return preset
 
 
@@ -315,6 +367,107 @@ def build_problem_from_preset(
         fixed_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 2], mesh.zs[-1]) & (mesh.coords[:, 0] <= mesh.xs[cut_x] + 1e-6))
         load_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 0], mesh.Lx) & (mesh.coords[:, 2] <= mesh.zs[cut_z] + 1e-6))
         arrow_origin = [mesh.Lx, 0.0, -0.25 * mesh.Lz]
+    elif eff_preset.geometry_kind == "table_4leg":
+        # 4 corner footpads fixed on z=z_min, solid top deck non-design, uniform downward deck load
+        px = max(1, mesh.nx // 10)
+        py = max(1, mesh.ny // 10)
+        non_design[:, :, -1] = True
+        non_design[:px, :py, 0] = True
+        non_design[-px:, :py, 0] = True
+        non_design[:px, -py:, 0] = True
+        non_design[-px:, -py:, 0] = True
+        c = mesh.coords
+        x_lo, x_hi = mesh.xs[px], mesh.xs[-px - 1]
+        y_lo, y_hi = mesh.ys[py], mesh.ys[-py - 1]
+        at_bot = np.isclose(c[:, 2], mesh.zs[0])
+        in_x_end = (c[:, 0] <= x_lo + 1e-6) | (c[:, 0] >= x_hi - 1e-6)
+        in_y_end = (c[:, 1] <= y_lo + 1e-6) | (c[:, 1] >= y_hi - 1e-6)
+        fixed_nodes = np.flatnonzero(at_bot & in_x_end & in_y_end)
+        load_nodes = np.flatnonzero(np.isclose(c[:, 2], mesh.zs[-1]))
+        arrow_origin = [0.5 * mesh.Lx, 0.0, mesh.zs[-1]]
+    elif eff_preset.geometry_kind == "ge_bracket":
+        # Upper outer shoulders void (leaving raised central offset lug), 4 bottom bolt pads fixed
+        lug_x0 = max(1, int(0.34 * mesh.nx))
+        lug_x1 = max(lug_x0 + 2, min(mesh.nx - 1, int(0.66 * mesh.nx)))
+        lug_z0 = max(1, min(mesh.nz - 1, int(0.60 * mesh.nz)))
+        void_mask[:lug_x0, :, lug_z0:] = True
+        void_mask[lug_x1:, :, lug_z0:] = True
+        non_design[lug_x0:lug_x1, :, -1] = True
+        px = max(1, int(0.14 * mesh.nx))
+        py = max(1, int(0.22 * mesh.ny))
+        non_design[:px, :py, 0] = True
+        non_design[-px:, :py, 0] = True
+        non_design[:px, -py:, 0] = True
+        non_design[-px:, -py:, 0] = True
+        c = mesh.coords
+        at_bot = np.isclose(c[:, 2], mesh.zs[0])
+        in_x_end = (c[:, 0] <= mesh.xs[px] + 1e-6) | (c[:, 0] >= mesh.xs[-px - 1] - 1e-6)
+        in_y_end = (c[:, 1] <= mesh.ys[py] + 1e-6) | (c[:, 1] >= mesh.ys[-py - 1] - 1e-6)
+        fixed_nodes = np.flatnonzero(at_bot & in_x_end & in_y_end)
+        load_nodes = np.flatnonzero(
+            np.isclose(c[:, 2], mesh.zs[-1])
+            & (c[:, 0] >= mesh.xs[lug_x0] - 1e-6)
+            & (c[:, 0] <= mesh.xs[lug_x1] + 1e-6)
+        )
+        arrow_origin = [float(v) for v in np.mean(c[load_nodes], axis=0)]
+    elif eff_preset.geometry_kind == "void_torsion":
+        # Central Y-through keep-out obstacle void box; left face fixed, right face bending+torsion
+        vx0 = max(1, int(0.32 * mesh.nx))
+        vx1 = max(vx0 + 1, min(mesh.nx - 1, int(0.68 * mesh.nx)))
+        vz0 = max(1, int(0.25 * mesh.nz))
+        vz1 = min(mesh.nz - 1, max(vz0 + 1, int(0.75 * mesh.nz)))
+        if vx0 < vx1 and vz0 < vz1:
+            void_mask[vx0:vx1, :, vz0:vz1] = True
+        non_design[0, :, :] = True
+        non_design[-1, :, :] = True
+        fixed_nodes = mesh.axis_A_nodes
+        load_nodes = mesh.axis_B_nodes
+        arrow_origin = [mesh.Lx, 0.0, 0.0]
+    elif eff_preset.geometry_kind == "c_frame":
+        # Front-opening C-frame press/crane hook; bottom jaw clamped, upper jaw tip pulled upward
+        back_x = max(1, min(mesh.nx - 2, int(0.42 * mesh.nx)))
+        open_z0 = max(1, int(0.25 * mesh.nz))
+        open_z1 = min(mesh.nz - 1, max(open_z0 + 1, int(0.75 * mesh.nz)))
+        if open_z0 < open_z1:
+            void_mask[back_x:, :, open_z0:open_z1] = True
+        non_design[: max(2, back_x), :, 0] = True
+        non_design[-max(1, mesh.nx // 8) :, :, -1] = True
+        c = mesh.coords
+        fixed_nodes = np.flatnonzero(np.isclose(c[:, 2], mesh.zs[0]) & (c[:, 0] <= mesh.xs[max(2, back_x)] + 1e-6))
+        load_nodes = np.flatnonzero(np.isclose(c[:, 2], mesh.zs[-1]) & (c[:, 0] >= mesh.xs[-max(1, mesh.nx // 8) - 1] - 1e-6))
+        arrow_origin = [float(v) for v in np.mean(c[load_nodes], axis=0)]
+    elif eff_preset.geometry_kind == "bellcrank":
+        # Upper-right cutout; left-bottom pivot + left-top reaction pin fixed, right-bottom lever tip loaded
+        cut_x = max(1, min(mesh.nx - 1, int(0.45 * mesh.nx)))
+        cut_z = max(1, min(mesh.nz - 1, int(0.48 * mesh.nz)))
+        void_mask[cut_x:, :, cut_z:] = True
+        px = max(1, min(cut_x, int(0.18 * mesh.nx)))
+        pz = max(1, int(0.22 * mesh.nz))
+        non_design[:px, :, :pz] = True
+        non_design[:px, :, -pz:] = True
+        non_design[-max(1, mesh.nx // 8) :, :, :pz] = True
+        c = mesh.coords
+        at_left = np.isclose(c[:, 0], mesh.xs[0])
+        in_z_pins = (c[:, 2] <= mesh.zs[pz] + 1e-6) | (c[:, 2] >= mesh.zs[-pz - 1] - 1e-6)
+        fixed_nodes = np.flatnonzero(at_left & in_z_pins)
+        load_nodes = np.flatnonzero(np.isclose(c[:, 0], mesh.Lx) & (c[:, 2] <= mesh.zs[pz] + 1e-6))
+        arrow_origin = [mesh.Lx, 0.0, mesh.zs[0] + 0.5 * (mesh.zs[pz] - mesh.zs[0])]
+    elif eff_preset.geometry_kind == "gantry_bridge":
+        # Full top deck non-design, dual bottom piers fixed, dual wheel patches at 0.30L and 0.70L
+        px = max(1, int(0.10 * mesh.nx))
+        non_design[:, :, -1] = True
+        non_design[:px, :, 0] = True
+        non_design[-px:, :, 0] = True
+        c = mesh.coords
+        at_bot = np.isclose(c[:, 2], mesh.zs[0])
+        in_piers = (c[:, 0] <= mesh.xs[px] + 1e-6) | (c[:, 0] >= mesh.xs[-px - 1] - 1e-6)
+        fixed_nodes = np.flatnonzero(at_bot & in_piers)
+        half_w = max(mesh.dx, 0.06 * mesh.Lx)
+        in_wheels = (np.abs(c[:, 0] - 0.30 * mesh.Lx) <= half_w) | (np.abs(c[:, 0] - 0.70 * mesh.Lx) <= half_w)
+        load_nodes = np.flatnonzero(np.isclose(c[:, 2], mesh.zs[-1]) & in_wheels)
+        if load_nodes.size == 0:
+            load_nodes = np.flatnonzero(np.isclose(c[:, 2], mesh.zs[-1]))
+        arrow_origin = [0.5 * mesh.Lx, 0.0, mesh.zs[-1]]
     else:
         non_design[0, :, :] = True
         non_design[-1, :, :] = True

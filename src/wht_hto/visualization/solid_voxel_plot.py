@@ -46,11 +46,15 @@ def render_voxel_blocks_3d(
     cmap_name: str = DEFAULT_CMAP_NAME,
 ):
     """Render exposed outer faces of solid 3D hexahedral voxels with directional Lambert-like shading."""
+    solid = np.asarray(solid, dtype=bool)
     nx, ny, nz = solid.shape
     if cmap_name == DEFAULT_CMAP_NAME and DEFAULT_CMAP_NAME not in matplotlib.colormaps:
         register_pasteljet_colormap()
     cmap = matplotlib.colormaps[cmap_name]
-    norm = Normalize(vmin=0.0, vmax=max(float(vmax), 1e-12))
+    vmax_safe = float(vmax) if np.isfinite(vmax) else 1.0
+    vmax_safe = max(vmax_safe, 1e-12)
+    norm = Normalize(vmin=0.0, vmax=vmax_safe)
+    vals_safe = np.nan_to_num(np.asarray(values, dtype=np.float64), nan=0.0, posinf=vmax_safe, neginf=0.0)
 
     pad = np.zeros((nx + 2, ny + 2, nz + 2), dtype=bool)
     pad[1:-1, 1:-1, 1:-1] = solid
@@ -87,7 +91,7 @@ def render_voxel_blocks_3d(
         else:
             verts = np.stack([np.stack([x0, y0, z0], 1), np.stack([x0, y0, z1], 1), np.stack([x0, y1, z1], 1), np.stack([x0, y1, z0], 1)], 1)
 
-        rgba = cmap(norm(np.clip(values[ii, jj, kk], 0.0, vmax)))
+        rgba = cmap(norm(np.clip(vals_safe[ii, jj, kk], 0.0, vmax_safe)))
         rgba[:, :3] = np.clip(rgba[:, :3] * shade, 0.0, 1.0)
         rgba[:, 3] = 1.0
         faces.append(verts)

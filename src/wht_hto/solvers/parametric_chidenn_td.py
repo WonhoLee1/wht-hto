@@ -423,7 +423,14 @@ def solve_parametric_chidenn_td_4d(
             a_dilation=a_dilation,
         )
         g_vals = np.asarray(term.coeff_fn(knots), dtype=np.float64).ravel()
-        max_scale = max(max_scale, float(np.max(np.abs(g_vals))) * max(abs(c11), abs(mu), 1.0))
+        sx_d = max(float(np.max(np.abs(np.diagonal(op.Sx, axis1=1, axis2=2)))), 1.0)
+        my_d = max(float(np.max(np.abs(np.diagonal(op.My, axis1=1, axis2=2)))), 1.0)
+        mz_d = max(float(np.max(np.abs(np.diagonal(op.Mz, axis1=1, axis2=2)))), 1.0)
+        mx_d = max(float(np.max(np.abs(np.diagonal(op.Mx, axis1=1, axis2=2)))), 1.0)
+        sy_d = max(float(np.max(np.abs(np.diagonal(op.Sy, axis1=1, axis2=2)))), 1.0)
+        sz_d = max(float(np.max(np.abs(np.diagonal(op.Sz, axis1=1, axis2=2)))), 1.0)
+        op_diag_scale = max(sx_d * my_d * mz_d, mx_d * sy_d * mz_d, mx_d * my_d * sz_d, 1.0)
+        max_scale = max(max_scale, float(np.max(np.abs(g_vals))) * max(abs(c11), abs(mu), 1.0) * op_diag_scale)
         term_data.append(
             {
                 "c11": c11,
@@ -1094,6 +1101,7 @@ class ParametricSolution5D:
     n_modes: int
     offline_elapsed_s: float
     device: str
+    K_red_pen: np.ndarray | None = None
 
     def _eval_weights_1d(self, val: float, knots: np.ndarray) -> np.ndarray:
         if self.interp_kind == "linear":
@@ -1109,13 +1117,21 @@ class ParametricSolution5D:
     def solve_reduced_galerkin(self, theta1: float, theta2: float) -> np.ndarray:
         """Solve exact reduced ``3M x 3M`` affine Galerkin system at ``(theta1, theta2)``."""
         t1, t2 = float(theta1), float(theta2)
-        k_eff = np.zeros_like(self.K_red_terms[0])
+        k_eff = np.zeros_like(self.K_red_terms[0]) if self.K_red_pen is None else self.K_red_pen.copy()
         for q, fn in enumerate(self.coeff_fns):
             k_eff += float(fn(t1, t2)) * self.K_red_terms[q]
         k_eff = 0.5 * (k_eff + k_eff.T)
-        diag_s = max(float(np.mean(np.abs(np.diag(k_eff)))), 1e-30)
-        k_eff[np.diag_indices_from(k_eff)] += 1e-13 * diag_s
-        return np.asarray(dense_solve(k_eff, self.f_red), dtype=np.float64)
+        d = np.sqrt(np.maximum(np.abs(np.diag(k_eff)), 1e-30))
+        k_n = k_eff / np.outer(d, d)
+        f_n = self.f_red / d
+        k_n[np.diag_indices_from(k_n)] += 1e-13
+        try:
+            q_n = np.asarray(dense_solve(k_n, f_n), dtype=np.float64)
+            if not np.all(np.isfinite(q_n)):
+                raise np.linalg.LinAlgError("Non-finite reduced solve")
+        except np.linalg.LinAlgError:
+            q_n, *_ = np.linalg.lstsq(k_n, f_n, rcond=1e-10)
+        return np.asarray(q_n / d, dtype=np.float64)
 
     def eval_modal_amplitudes(
         self,
@@ -1173,7 +1189,7 @@ def solve_parametric_chidenn_td_5d(
     theta2_knots: np.ndarray,
     *,
     sample_solver_fn: Callable[[float, float], list[tuple[np.ndarray, np.ndarray, np.ndarray]]] | None = None,
-    fixed_x_nodes: tuple[int, ...] | None = None,
+    fixed_x_nodes: tuple[int, ...] = (0,),
     fixed_dofs: np.ndarray | None = None,
     sample_points: Sequence[tuple[float, float]] | None = None,
     max_modes_per_sample: int = 8,
@@ -1239,7 +1255,7 @@ def solve_parametric_chidenn_td_5d(
                 f_glob / max(abs(w0), 1e-30),
                 max_modes=max_modes_per_sample,
                 n_als=n_als,
-                fixed_x_nodes=fixed_x_nodes,
+                fixed_x_nodes=(0,) if fixed_x_nodes is None else fixed_x_nodes,
                 fixed_dofs=fixed_dofs,
                 penalty_scale=penalty_scale,
                 inn_enhanced=True,
@@ -1269,6 +1285,26 @@ def solve_parametric_chidenn_td_5d(
 
     q_cnt = len(affine_terms)
     k_red_terms = np.zeros((q_cnt, 3 * m_tot, 3 * m_tot), dtype=np.float64)
+    k_red_pen: np.ndarray | None = None
+    if pen_bcs:
+        k_red_pen = np.zeros((3 * m_tot, 3 * m_tot), dtype=np.float64)
+        op0 = affine_terms[0].op_3d
+        Mx_0, Dx_0, Sx_0 = np.stack(op0.Mx), np.stack(op0.Dx), np.stack(op0.Sx)
+        My_0, Dy_0, Sy_0 = np.stack(op0.My), np.stack(op0.Dy), np.stack(op0.Sy)
+        Mz_0, Dz_0, Sz_0 = np.stack(op0.Mz), np.stack(op0.Dz), np.stack(op0.Sz)
+        for i in range(m_tot):
+            si = slice(3 * i, 3 * i + 3)
+            for j in range(i, m_tot):
+                sj = slice(3 * j, 3 * j + 3)
+                kp = elastic_bilinear_3x3(
+                    0.0, 0.0, 0.0,
+                    Mx_0, Dx_0, Sx_0, My_0, Dy_0, Sy_0, Mz_0, Dz_0, Sz_0,
+                    xs_list[i], ys_list[i], zs_list[i], xs_list[j], ys_list[j], zs_list[j],
+                    penalty_bcs=pen_bcs,
+                )
+                k_red_pen[si, sj] = kp
+                k_red_pen[sj, si] = kp.T
+        k_red_pen = 0.5 * (k_red_pen + k_red_pen.T)
     for q, term in enumerate(affine_terms):
         op = term.op_3d
         c11_q = float(op.c11 if term.c11 is None else term.c11)
@@ -1277,7 +1313,6 @@ def solve_parametric_chidenn_td_5d(
         Mx_s, Dx_s, Sx_s = np.stack(op.Mx), np.stack(op.Dx), np.stack(op.Sx)
         My_s, Dy_s, Sy_s = np.stack(op.My), np.stack(op.Dy), np.stack(op.Sy)
         Mz_s, Dz_s, Sz_s = np.stack(op.Mz), np.stack(op.Dz), np.stack(op.Sz)
-        pb = pen_bcs if q == 0 else []
         kq = np.zeros((3 * m_tot, 3 * m_tot), dtype=np.float64)
         for i in range(m_tot):
             si = slice(3 * i, 3 * i + 3)
@@ -1287,7 +1322,7 @@ def solve_parametric_chidenn_td_5d(
                     c11_q, lam_q, mu_q,
                     Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s,
                     xs_list[i], ys_list[i], zs_list[i], xs_list[j], ys_list[j], zs_list[j],
-                    penalty_bcs=pb,
+                    penalty_bcs=[],
                 )
                 kq[si, sj] = kb
                 kq[sj, si] = kb.T
@@ -1312,13 +1347,21 @@ def solve_parametric_chidenn_td_5d(
     theta_grid = np.zeros((m_tot, 3, k1.size, k2.size), dtype=np.float64)
     for i1, v1 in enumerate(k1):
         for i2, v2 in enumerate(k2):
-            k_eff = np.zeros((3 * m_tot, 3 * m_tot), dtype=np.float64)
+            k_eff = np.zeros((3 * m_tot, 3 * m_tot), dtype=np.float64) if k_red_pen is None else k_red_pen.copy()
             for q, fn in enumerate(coeff_fns):
                 k_eff += float(fn(float(v1), float(v2))) * k_red_terms[q]
             k_eff = 0.5 * (k_eff + k_eff.T)
-            diag_s = max(float(np.mean(np.abs(np.diag(k_eff)))), 1e-30)
-            k_eff[np.diag_indices_from(k_eff)] += 1e-13 * diag_s
-            theta_grid[:, :, i1, i2] = np.asarray(dense_solve(k_eff, f_red), dtype=np.float64).reshape(m_tot, 3)
+            d = np.sqrt(np.maximum(np.abs(np.diag(k_eff)), 1e-30))
+            k_n = k_eff / np.outer(d, d)
+            f_n = f_red / d
+            k_n[np.diag_indices_from(k_n)] += 1e-13
+            try:
+                q_n = np.asarray(dense_solve(k_n, f_n), dtype=np.float64)
+                if not np.all(np.isfinite(q_n)):
+                    raise np.linalg.LinAlgError("Non-finite reduced solve")
+            except np.linalg.LinAlgError:
+                q_n, *_ = np.linalg.lstsq(k_n, f_n, rcond=1e-10)
+            theta_grid[:, :, i1, i2] = (q_n / d).reshape(m_tot, 3)
 
     return ParametricSolution5D(
         X_modes=np.stack(xs_list, axis=0),
@@ -1337,4 +1380,5 @@ def solve_parametric_chidenn_td_5d(
         n_modes=m_tot,
         offline_elapsed_s=float(time.perf_counter() - t0),
         device=eff_dev,
+        K_red_pen=k_red_pen,
     )
