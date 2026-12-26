@@ -147,8 +147,10 @@ def solve_itd_blended_pcg(
     u_init: np.ndarray | None = None,
     deflation_basis: np.ndarray | None = None,
     deflation_accept_tol: float | None = None,
+    preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
+    gmg_config: Any | None = None,
 ) -> PGDSolution3D:
-    """Solve Track A+ITD elasticity via Matrix-Free SDF-blended Block-Jacobi PCG (0 B 3D K).
+    """Solve Track A+ITD elasticity via Matrix-Free SDF-blended PCG (0 B 3D K on fine levels).
 
     Solves ``Phi K Phi u_tilde = Phi (f - K g)`` and recovers ``u = g + Phi u_tilde``,
     guaranteeing exact machine-precision Dirichlet satisfaction (``0.0`` boundary leakage)
@@ -177,7 +179,14 @@ def solve_itd_blended_pcg(
             ``OnTheFlyRBSpace`` satisfy this contract directly.
         deflation_accept_tol: Optional relaxed relative residual threshold for accepting
             the initial deflated Galerkin projection in 0 PCG iterations.
+        preconditioner: ``"block_jacobi"`` (default) or ``"gmg"`` (Matrix-Free 3D Geometric
+            Multigrid V-cycle preconditioner).
+        gmg_config: Optional ``GMGConfig`` instance when ``preconditioner="gmg"``.
     """
+    if preconditioner not in ("block_jacobi", "gmg"):
+        raise ValueError(
+            f"Unsupported preconditioner={preconditioner!r}; expected 'block_jacobi' or 'gmg'."
+        )
     t0 = time.perf_counter()
     e_arr = np.asarray(E_3d, dtype=np.float64).reshape(solver.nx, solver.ny, solver.nz)
     if blending.elem_vol_frac is not None:
@@ -216,44 +225,12 @@ def solve_itd_blended_pcg(
             pcg_rel_res=0.0,
         )
 
-    # Diagonal-scaled 3x3 nodal Block-Jacobi preconditioner for A_itd = Phi K Phi
-    blocks = solver.block_diag_stiffness(e_eff)
-    phi_n = blending.phi_3d.reshape(solver.n_nodes, 3)
-    blocks = blocks * (phi_n[:, :, None] * phi_n[:, None, :])
-    diag_vals = np.diagonal(blocks, axis1=1, axis2=2)
-    max_diag = float(np.max(np.abs(diag_vals))) if diag_vals.size else 1.0
-    tol_diag = max(1e-15 * max_diag, 1e-30)
-    for c in range(3):
-        zero_c = np.abs(blocks[:, c, c]) <= tol_diag
-        if np.any(zero_c):
-            blocks[zero_c, c, :] = 0.0
-            blocks[zero_c, :, c] = 0.0
-            blocks[zero_c, c, c] = 1.0
-    try:
-        b_inv = np.linalg.inv(blocks)
-    except np.linalg.LinAlgError:
-        b_inv = np.zeros_like(blocks)
-        for c in range(3):
-            dc = blocks[:, c, c]
-            b_inv[:, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
-    bad_blk = ~np.all(np.isfinite(b_inv), axis=(1, 2))
-    if np.any(bad_blk):
-        b_inv[bad_blk] = 0.0
-        for c in range(3):
-            dc = blocks[bad_blk, c, c]
-            b_inv[bad_blk, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
-
     def _matvec_itd(v: np.ndarray) -> np.ndarray:
         pv = phi * v
         kpv = solver.matvec(e_eff, pv).ravel()
         out = phi * kpv
         out[~active] = 0.0
         return out
-
-    def _precond(vec: np.ndarray) -> np.ndarray:
-        z_out = np.einsum("nij,nj->ni", b_inv, vec.reshape(solver.n_nodes, 3)).ravel()
-        z_out[~active] = 0.0
-        return z_out
 
     u_tilde = np.zeros_like(f_vec)
     defl_active = False
@@ -314,6 +291,46 @@ def solve_itd_blended_pcg(
     iters = 0
 
     if rel_res > accept_tol:
+        # Build preconditioner lazily so 0-iteration deflated +RB solves skip GMG setup.
+        if preconditioner == "gmg":
+            from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
+
+            gmg_prec = GeometricMultigridPreconditioner3D(
+                solver, e_eff, phi_3d=blending.phi_3d, config=gmg_config
+            )
+            _precond = gmg_prec.apply
+        else:
+            blocks = solver.block_diag_stiffness(e_eff)
+            phi_n = blending.phi_3d.reshape(solver.n_nodes, 3)
+            blocks = blocks * (phi_n[:, :, None] * phi_n[:, None, :])
+            diag_vals = np.diagonal(blocks, axis1=1, axis2=2)
+            max_diag = float(np.max(np.abs(diag_vals))) if diag_vals.size else 1.0
+            tol_diag = max(1e-15 * max_diag, 1e-30)
+            for c in range(3):
+                zero_c = np.abs(blocks[:, c, c]) <= tol_diag
+                if np.any(zero_c):
+                    blocks[zero_c, c, :] = 0.0
+                    blocks[zero_c, :, c] = 0.0
+                    blocks[zero_c, c, c] = 1.0
+            try:
+                b_inv = np.linalg.inv(blocks)
+            except np.linalg.LinAlgError:
+                b_inv = np.zeros_like(blocks)
+                for c in range(3):
+                    dc = blocks[:, c, c]
+                    b_inv[:, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
+            bad_blk = ~np.all(np.isfinite(b_inv), axis=(1, 2))
+            if np.any(bad_blk):
+                b_inv[bad_blk] = 0.0
+                for c in range(3):
+                    dc = blocks[bad_blk, c, c]
+                    b_inv[bad_blk, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
+
+            def _precond(vec: np.ndarray) -> np.ndarray:
+                z_out = np.einsum("nij,nj->ni", b_inv, vec.reshape(solver.n_nodes, 3)).ravel()
+                z_out[~active] = 0.0
+                return z_out
+
         z = _precond(r)
         if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
             p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z))

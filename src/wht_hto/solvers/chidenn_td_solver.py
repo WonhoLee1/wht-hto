@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -1727,11 +1727,19 @@ class CHiDeNNTDSolver3D:
         penalty_scale: float = 1e3,
         deflation_basis: np.ndarray | None = None,
         deflation_accept_tol: float | None = None,
+        preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
+        gmg_config: Any | None = None,
     ) -> PGDSolution3D:
-        """Matrix-free hybrid solver: PGD-ALS warm-start followed by Jacobi-PCG on exact ``K_td(E)``.
+        """Matrix-free hybrid solver: PGD-ALS warm-start followed by preconditioned PCG on exact ``K_td(E)``.
 
-        Zero 3D global stiffness matrix is assembled.
+        Zero 3D global stiffness matrix is assembled on fine levels. Set
+        ``preconditioner="gmg"`` for the symmetric SPD Matrix-Free 3D Geometric Multigrid
+        V-cycle preconditioner (defaults to ``"block_jacobi"``).
         """
+        if preconditioner not in ("block_jacobi", "gmg"):
+            raise ValueError(
+                f"Unsupported preconditioner={preconditioner!r}; expected 'block_jacobi' or 'gmg'."
+            )
         t0 = time.perf_counter()
         E_arr = np.asarray(E_3d, dtype=np.float64).reshape(self.nx, self.ny, self.nz)
         f_vec = np.asarray(f_glob, dtype=np.float64).ravel()
@@ -1849,28 +1857,6 @@ class CHiDeNNTDSolver3D:
             n_pgd_modes = pgd_sol.n_modes
             backfit_acc = pgd_sol.backfit_accepted
 
-        # 3x3 Nodal Block-Jacobi preconditioned Matrix-Free PCG on free DOFs
-        blocks = self.block_diag_stiffness(E_arr)
-        fix_n = fixed_mask.reshape(self.n_nodes, 3)
-        for c in range(3):
-            fc = fix_n[:, c]
-            if np.any(fc):
-                blocks[fc, c, :] = 0.0
-                blocks[fc, :, c] = 0.0
-                blocks[fc, c, c] = 1.0
-        for c in range(3):
-            bad = np.abs(blocks[:, c, c]) <= 1e-30
-            if np.any(bad):
-                blocks[bad, c, :] = 0.0
-                blocks[bad, :, c] = 0.0
-                blocks[bad, c, c] = 1.0
-        b_inv = np.linalg.inv(blocks)
-
-        def _apply_precond(vec: np.ndarray) -> np.ndarray:
-            out_p = np.einsum("nij,nj->ni", b_inv, vec.reshape(self.n_nodes, 3)).ravel()
-            out_p[fixed_mask] = 0.0
-            return out_p
-
         r = r_defl_init if (defl_active and r_defl_init is not None) else (f_vec - self.matvec(E_arr, u).ravel())
         r[fixed_mask] = 0.0
         rel_res = float(np.linalg.norm(r)) / f_free_norm
@@ -1878,6 +1864,36 @@ class CHiDeNNTDSolver3D:
         energy_hist: list[float] = [float(f_vec @ u)]
         iters = 0
         if rel_res > accept_tol:
+            # Build preconditioner lazily so 0-iteration deflated +RB solves skip GMG setup.
+            if preconditioner == "gmg":
+                from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
+
+                gmg_prec = GeometricMultigridPreconditioner3D(
+                    self, E_arr, fixed_mask=fixed_mask, config=gmg_config
+                )
+                _apply_precond = gmg_prec.apply
+            else:
+                blocks = self.block_diag_stiffness(E_arr)
+                fix_n = fixed_mask.reshape(self.n_nodes, 3)
+                for c in range(3):
+                    fc = fix_n[:, c]
+                    if np.any(fc):
+                        blocks[fc, c, :] = 0.0
+                        blocks[fc, :, c] = 0.0
+                        blocks[fc, c, c] = 1.0
+                for c in range(3):
+                    bad = np.abs(blocks[:, c, c]) <= 1e-30
+                    if np.any(bad):
+                        blocks[bad, c, :] = 0.0
+                        blocks[bad, :, c] = 0.0
+                        blocks[bad, c, c] = 1.0
+                b_inv = np.linalg.inv(blocks)
+
+                def _apply_precond(vec: np.ndarray) -> np.ndarray:
+                    out_p = np.einsum("nij,nj->ni", b_inv, vec.reshape(self.n_nodes, 3)).ravel()
+                    out_p[fixed_mask] = 0.0
+                    return out_p
+
             z = _apply_precond(r)
             if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
                 p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z))
@@ -2004,8 +2020,10 @@ def solve_hybrid_pgd_pcg(
     penalty_scale: float = 1e3,
     deflation_basis: np.ndarray | None = None,
     deflation_accept_tol: float | None = None,
+    preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
+    gmg_config: Any | None = None,
 ) -> PGDSolution3D:
-    """Functional entry point for matrix-free hybrid PGD-ALS + Jacobi-PCG solve."""
+    """Functional entry point for matrix-free hybrid PGD-ALS + preconditioned PCG solve."""
     return solver.solve_hybrid_pgd_pcg(
         E_3d,
         f_glob,
@@ -2021,4 +2039,6 @@ def solve_hybrid_pgd_pcg(
         penalty_scale=penalty_scale,
         deflation_basis=deflation_basis,
         deflation_accept_tol=deflation_accept_tol,
+        preconditioner=preconditioner,
+        gmg_config=gmg_config,
     )

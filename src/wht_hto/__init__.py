@@ -122,6 +122,7 @@ from wht_hto.solvers.chidenn_td_solver import (
     solve_pgd_separated_3d,
     solve_pure_pgd_als,
 )
+from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D, GMGConfig
 from wht_hto.solvers.greedy_rb_surrogate import (
     GreedyRBHistoryEntry,
     GreedyRBSurrogate,
@@ -222,6 +223,8 @@ __all__ = [
     "ForceLoadCase",
     "FrameworkConfig",
     "FullTransientAuditResult",
+    "GMGConfig",
+    "GeometricMultigridPreconditioner3D",
     "GreedyRBHistoryEntry",
     "GreedyRBSurrogate",
     "HelmholtzFilter3D",

@@ -8,6 +8,13 @@ from wht_hto.solvers.chidenn_td_solver import (
     resolve_pgd_preset,
     solve_pgd_separated_3d,
 )
+from wht_hto.solvers.gmg_preconditioner import (
+    GeometricMultigridPreconditioner3D,
+    GMGConfig,
+    GMGLevel,
+    prolong_3d_numpy,
+    restrict_3d_numpy,
+)
 from wht_hto.solvers.greedy_rb_surrogate import (
     GreedyRBHistoryEntry,
     GreedyRBSurrogate,
@@ -60,6 +67,9 @@ __all__ = [
     "AffineTerm4D",
     "AffineTerm5D",
     "CHiDeNNTDSolver3D",
+    "GMGConfig",
+    "GMGLevel",
+    "GeometricMultigridPreconditioner3D",
     "GreedyRBHistoryEntry",
     "GreedyRBSurrogate",
     "HiDeNNFEMSolver3D",
@@ -93,7 +103,9 @@ __all__ = [
     "morphed_operator_to_separated",
     "nonneg_cp_hals_3d",
     "predict_and_correct_pcg",
+    "prolong_3d_numpy",
     "resolve_pgd_preset",
+    "restrict_3d_numpy",
     "solve_itd_blended_pcg",
     "solve_itd_pure_pgd_als",
     "solve_morphed_pgd_displacement",
