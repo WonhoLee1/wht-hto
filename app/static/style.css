@@ -179,19 +179,19 @@ aside {
 
 .inspector-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   border-bottom: 1px solid var(--border);
   background: var(--card);
   flex-shrink: 0;
 }
 
 .itab {
-  padding: 8px 4px;
+  padding: 8px 2px;
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   cursor: pointer;
   border-radius: 0;
@@ -685,6 +685,35 @@ button.active.select-mode {
   color: var(--accent-ink);
   border-color: var(--accent);
   font-weight: 700;
+}
+
+.cmp-grid {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.cmp-table tbody tr {
+  cursor: pointer;
+}
+
+.cmp-table tbody tr:hover {
+  background: var(--surface);
+}
+
+.cmp-table tbody tr.active {
+  background: rgba(56, 189, 248, 0.18);
+  outline: 1px solid var(--accent);
+}
+
+.cmp-svg {
+  width: 100%;
+  height: 100%;
+  background: var(--chart-bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }
 
 .chart-area {

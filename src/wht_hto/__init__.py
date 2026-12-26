@@ -164,6 +164,11 @@ from wht_hto.solvers.rom_inn_surrogate import (
     compute_break_even_calls,
     compute_relative_residual,
 )
+from wht_hto.studio_track_compare import (
+    build_parametric_studio_problem,
+    build_track_compare_preview,
+    run_studio_track_comparison,
+)
 from wht_hto.verification.full_transient_audit import (
     FullTransientAuditResult,
     PerformanceComparison,
@@ -275,10 +280,12 @@ __all__ = [
     "build_itd_blending_from_fixed_dofs",
     "build_morphed_operator_from_field",
     "build_morphed_separated_operator",
+    "build_parametric_studio_problem",
     "build_problem_from_preset",
     "build_rigid_body_modes_3d",
     "build_robot_hub_link_geometry",
     "build_separated_mass_operator",
+    "build_track_compare_preview",
     "compute_break_even_calls",
     "compute_dalembert_sensitivity_u_dot_df",
     "compute_element_von_mises_3d",
@@ -325,6 +332,7 @@ __all__ = [
     "run_kratos_polish_step",
     "run_kratos_unstructured_static_verification",
     "run_static_vs_dynamic_kratos_proof",
+    "run_studio_track_comparison",
     "solve_1d_beam_modal_upper_bound",
     "solve_3d_separated_td_eigenmodes",
     "solve_full_fem_eigenmodes",

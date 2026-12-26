@@ -38,6 +38,10 @@ from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
 from wht_hto.solvers.greedy_rb_surrogate import fit_greedy_rb
 from wht_hto.solvers.itd_sdf_blending import build_itd_blending_from_fixed_dofs
 from wht_hto.solvers.predict_and_correct import predict_and_correct_pcg
+from wht_hto.studio_track_compare import (
+    build_track_compare_preview,
+    run_studio_track_comparison,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_DIR = REPO_ROOT / "data" / "profiles"
@@ -141,6 +145,21 @@ class UploadCadRequest(BaseModel):
     ny: int = Field(default=8, ge=2, le=24)
     nz: int = Field(default=8, ge=2, le=30)
     n_sub: int = Field(default=2, ge=1, le=4)
+
+
+class TrackCompareRequest(BaseModel):
+    geometry_preset: Literal["cantilever_3d", "ge_bracket_3d", "mbb_beam_3d"] = "cantilever_3d"
+    task_type: Literal["fe_analysis", "topology_opt"] = "topology_opt"
+    nx: int = Field(default=16, ge=6, le=32)
+    ny: int = Field(default=6, ge=3, le=14)
+    nz: int = Field(default=6, ge=3, le=14)
+    load_angle_deg: float = Field(default=15.0, ge=-75.0, le=75.0)
+    load_mag_N: float = Field(default=1000.0, gt=0.0, le=1e9)
+    support_pos_ratio: float = Field(default=0.0, ge=0.0, le=0.45)
+    support_type: Literal["fixed", "roller"] = "fixed"
+    vol_frac: float = Field(default=0.35, ge=0.15, le=0.80)
+    n_iter: int = Field(default=14, ge=2, le=60)
+    tracks: list[str] | None = Field(default=None, max_length=16)
 
 
 class ParametricSweepRequest(BaseModel):
@@ -1005,6 +1024,67 @@ def run_parametric_sweep(req: ParametricSweepRequest) -> dict[str, Any]:
         "speedup": round(float(t_fem / max(pc.total_elapsed_s, 1e-12)), 1),
         "portal_url": "/portal/stage0/h15_track_d_sweep_guide.html",
     }
+
+
+@app.post("/api/track-compare/preview")
+def preview_track_compare(req: TrackCompareRequest) -> dict[str, Any]:
+    """Return lightweight 3D preview with rotated load arrow and moved SPC support cones."""
+    try:
+        return build_track_compare_preview(
+            geometry_preset=req.geometry_preset,
+            nx=req.nx,
+            ny=req.ny,
+            nz=req.nz,
+            load_angle_deg=req.load_angle_deg,
+            load_mag_N=req.load_mag_N,
+            support_pos_ratio=req.support_pos_ratio,
+            support_type=req.support_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/track-compare/run")
+def run_track_compare(req: TrackCompareRequest) -> dict[str, Any]:
+    """Execute interactive Track-vs-FEM comparison under the single-active-job concurrency guard."""
+    global _ACTIVE_JOB_ID
+    cmp_id = f"cmp_{uuid.uuid4().hex[:8]}"
+    dummy_req = RunJobRequest(model_id="M01")
+    cmp_js = JobState(job_id=cmp_id, request=dummy_req, status="running")
+    with _JOBS_LOCK:
+        if _ACTIVE_JOB_ID is not None:
+            active = _JOBS.get(_ACTIVE_JOB_ID)
+            if active is not None:
+                with active.lock:
+                    is_busy = active.status in ("queued", "running")
+                if is_busy:
+                    raise HTTPException(status_code=409, detail="Another optimization job is already running.")
+        _JOBS[cmp_id] = cmp_js
+        _ACTIVE_JOB_ID = cmp_id
+    try:
+        return run_studio_track_comparison(
+            geometry_preset=req.geometry_preset,
+            task_type=req.task_type,
+            nx=req.nx,
+            ny=req.ny,
+            nz=req.nz,
+            load_angle_deg=req.load_angle_deg,
+            load_mag_N=req.load_mag_N,
+            support_pos_ratio=req.support_pos_ratio,
+            support_type=req.support_type,
+            vol_frac=req.vol_frac,
+            n_iter=req.n_iter,
+            tracks=req.tracks,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(cmp_id, None)
+            if _ACTIVE_JOB_ID == cmp_id:
+                _ACTIVE_JOB_ID = None
 
 
 @app.post("/api/run")

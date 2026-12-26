@@ -312,3 +312,15 @@
   - `Track B+A+D+E+ITD`: `T01 ID 1.97s (2.49×, 93.2%, -1.87%)`, `T01 OOD 1.90s (2.68×, 43.6%, +37.56%)`, `T06 ID 1.59s (4.68×, 93.2%, +2.20%)`, `T06 OOD 1.77s (4.51×, 69.8%, +51.22%)`.
   - `solver_mode="auto"` 기본값 (`T06`, `7,425 DoF`): `fem_3d 11.48s → auto(hidenn_pcg, rb=True) 3.86s (2.97×, ΔC -0.0000%, IoU 100.00%)`.
 - **검증 게이트**: `60 HTML`, `ruff check src tests examples app` **`All checks passed!`**, `node --check app/static/js/main.js` **`0`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`222 passed, 2 deselected in 315.74s`** (`34`개 모듈).
+
+---
+
+### Turn 62 — `2026-12-26` (`v3.22.0`: Studio 인터랙티브 하중 방향 · 경계조건 위치 Track vs FEM 비교기 · Neon 고지능 코드 리뷰 전수 수정)
+- **사용자 요청**: Studio에서 하중 방향·경계조건 위치에 따른 위상최적화/해석 결과를 조정하고, Track별 소요 시간·정확도를 FEM과 비교할 수 있는 구조 설계·구현.
+- **작업 내용**:
+  1. `src/wht_hto/studio_track_compare.py` (`wht_hto` export): `build_parametric_studio_problem`, `build_track_compare_preview`, `run_studio_track_comparison` (`cantilever_3d` / `ge_bracket_3d` / `mbb_beam_3d`, 하중각 `θ`, 지지 위치 `ξ_BC`, `fixed`/`roller`, `fe_analysis` & `topology_opt`, `Track FEM` 대비 시간·가속비·`ΔC%`·`IoU`/`u_L2`·`σ_P99`·BC누설·`3D K`).
+  2. `app/server.py`: `TrackCompareRequest`, `POST /api/track-compare/preview`, `POST /api/track-compare/run`(`_ACTIVE_JOB_ID` 409 동시성 가드).
+  3. `app/static/{style.css,index.html,js/api.js,js/main.js}`: 5번째 `[Track 비교]` 탭, 슬라이더 연동 3D 화살표/SPC 콘 미리보기, 4번째 `[Track 비교표]` 탭(행 클릭 → 3D 결과 전환 + 듀얼 SVG 막대차트).
+  4. **`Gemini Neon (High)` 독립 코드 리뷰 (`P0=2, P1=6, P2=6`) 전수 수정**: `state.compareMode`로 3D 단색 파랑 버그·Tab 3 `LC-1` 화살표 덮어쓰기 해소, SIMP 응력 스케일(`e_ratio`), `track_a_pcg` `pgd_modes=0` 공정 비교, `bc_leakage` 허위 `0.0` 제거, `cantilever_3d` 단일 비설계 층 & `min_feasible_vol_frac`, `tracks=None` 기본값, `_cmpPreviewSeq`·`state.running` 락·탭 복귀 복원, 프리뷰 `v.role`, 슬라이더 `min/max` 동기화.
+  5. `tests/test_studio_track_compare.py` (+5건).
+- **검증 게이트**: `ruff check src tests examples app` **`All checks passed!`**, `node --check` **`0`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`227 passed, 2 deselected in 281.28s`** (`35`개 모듈).

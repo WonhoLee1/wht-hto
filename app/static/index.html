@@ -39,6 +39,7 @@
       <button class="itab" data-tab="tabMat" type="button">재료·제약</button>
       <button class="itab" data-tab="tabLoad" type="button">하중·CSV</button>
       <button class="itab" data-tab="tabSolver" type="button">솔버·고급</button>
+      <button class="itab" data-tab="tabCompare" type="button">Track 비교</button>
     </div>
 
     <div class="inspector-scroll">
@@ -380,6 +381,76 @@
           </div>
         </div>
       </section>
+
+      <!-- TAB 5: 하중 방향 · 경계조건 위치 Track vs FEM 비교 -->
+      <section id="tabCompare" class="tab-pane">
+        <div class="card">
+          <h2>1. 하중 방향 · 경계조건 위치 조정</h2>
+          <div>
+            <label>파라메트릭 3D 형상</label>
+            <select id="cmpGeom">
+              <option value="cantilever_3d" selected>3D 외팔보 (이동 지지·각도 하중)</option>
+              <option value="ge_bracket_3d">3D GE 브래킷 (양단 패드·각도 하중)</option>
+              <option value="mbb_beam_3d">3D MBB 빔 (지지 간격·각도 하중)</option>
+            </select>
+          </div>
+          <div class="row2 mt6">
+            <div>
+              <label>비교 작업 유형</label>
+              <select id="cmpTask">
+                <option value="topology_opt" selected>위상최적화 (TO)</option>
+                <option value="fe_analysis">선형 정적 FE 해석</option>
+              </select>
+            </div>
+            <div>
+              <label>지지 조건</label>
+              <select id="cmpSupportType">
+                <option value="fixed" selected>완전 고정 (Fixed)</option>
+                <option value="roller">롤러·혼합 구속 (Roller)</option>
+              </select>
+            </div>
+          </div>
+          <div class="mt6">
+            <label>하중 방향각 θ (XZ 평면): <b id="lblCmpAngle">+15°</b></label>
+            <input id="cmpAngle" type="range" min="-75" max="75" step="5" value="15" />
+          </div>
+          <div class="mt6">
+            <label>경계조건 위치 비율 ξ_BC: <b id="lblCmpSupportPos">0.00</b></label>
+            <input id="cmpSupportPos" type="range" min="0" max="0.40" step="0.05" value="0" />
+          </div>
+          <div class="row3 mt6">
+            <div><label>nx</label><input id="cmpNx" type="number" min="6" max="32" value="16" /></div>
+            <div><label>ny</label><input id="cmpNy" type="number" min="3" max="14" value="6" /></div>
+            <div><label>nz</label><input id="cmpNz" type="number" min="3" max="14" value="6" /></div>
+          </div>
+          <div id="cmpToOnlyRow" class="row2 mt6">
+            <div><label>목표 체적비 (vf)</label><input id="cmpVolFrac" type="number" min="0.15" max="0.80" step="0.05" value="0.35" /></div>
+            <div><label>반복수 (n_iter)</label><input id="cmpNIter" type="number" min="2" max="60" step="1" value="14" /></div>
+          </div>
+          <div class="mt6" style="display:flex;gap:4px">
+            <button class="ghost" id="btnCmpPreview" type="button" style="flex:1">↻ 3D 조건 미리보기</button>
+            <button class="primary" id="btnCmpRun" type="button" style="flex:1.4">▶ Track별 FEM 비교 실행</button>
+          </div>
+          <div id="cmpStatus" class="hint mt4">슬라이더 조정 시 3D 화살표·지지 콘이 즉시 갱신됩니다.</div>
+        </div>
+
+        <div class="card">
+          <h2>2. 비교 대상 Track 선택</h2>
+          <div class="chk-grid">
+            <label class="chk-row"><input type="checkbox" checked disabled data-cmp-track="track_fem" /> Track FEM (기준선)</label>
+            <label class="chk-row"><input type="checkbox" class="cmp-track-chk" value="track_a_td_base" /> Track A (TD-Base)</label>
+            <label class="chk-row"><input type="checkbox" class="cmp-track-chk" value="track_a_td_balanced" checked /> Track A (TD-Balanced)</label>
+            <label class="chk-row"><input type="checkbox" class="cmp-track-chk" value="track_a_td_refined" /> Track A (TD-Refined)</label>
+            <label class="chk-row"><input type="checkbox" class="cmp-track-chk" value="track_a_pcg" /> Track A (PCG)</label>
+            <label class="chk-row" id="cmpLblPcgItd" style="display:none"><input type="checkbox" class="cmp-track-chk" value="track_a_pcg_itd" checked /> Track A (PCG)+ITD</label>
+            <label class="chk-row" id="cmpLblDe"><input type="checkbox" class="cmp-track-chk" value="track_a_de" checked /> Track A+D+E</label>
+            <label class="chk-row" id="cmpLblDeItd"><input type="checkbox" class="cmp-track-chk" value="track_a_de_itd" checked /> Track A+D+E+ITD</label>
+          </div>
+          <div class="hint mt6">
+            실행 후 하단 <b>Track 비교표</b> 탭의 행을 클릭하면 해당 Track의 3D 결과(위상 또는 응력/에너지장)가 즉시 뷰포트에 표시됩니다.
+          </div>
+        </div>
+      </section>
     </div>
 
     <div class="sidebar-footer">
@@ -493,6 +564,7 @@
             <button id="tabConv" class="ghost active" type="button">수렴 곡선 (2축)</button>
             <button id="tabProfile" class="ghost" type="button">6축 힘·모멘트 프로파일</button>
             <button id="tabOuter" class="ghost" type="button">Outer ESL 로그</button>
+            <button id="tabCompareRes" class="ghost" type="button">Track 비교표</button>
           </div>
           <div class="chart-area">
             <svg id="convSvg" class="chart-svg" viewBox="0 0 600 175"></svg>
@@ -525,6 +597,15 @@
                 <thead><tr><th>Outer</th><th>Inner</th><th>f1(Hz)</th><th>DAF</th><th>ΔESL</th><th>Δρ</th><th>C(N·mm)</th></tr></thead>
                 <tbody id="outerLogBody"><tr><td colspan="7" style="text-align:center;color:var(--muted)">동하중 실행 후 Outer ESL 이력이 표시됩니다.</td></tr></tbody>
               </table>
+            </div>
+            <div id="compareResultBox" class="cmp-grid" style="display:none">
+              <div class="esl-wrap">
+                <table class="cmp-table">
+                  <thead><tr><th style="text-align:left">Track</th><th>시간(×)</th><th>ΔC%</th><th id="cmpAccHdr">IoU%</th><th>응력(MPa)</th><th>누설</th><th>3D K</th></tr></thead>
+                  <tbody id="cmpTableBody"><tr><td colspan="7" style="text-align:center;color:var(--muted)">좌측 [Track 비교] 탭에서 실행하세요.</td></tr></tbody>
+                </table>
+              </div>
+              <svg id="cmpBarSvg" class="cmp-svg" viewBox="0 0 360 155"></svg>
             </div>
           </div>
         </div>

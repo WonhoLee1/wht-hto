@@ -96,6 +96,28 @@ export async function runParametricSweep(payload) {
   return data;
 }
 
+export async function fetchTrackComparePreview(payload) {
+  const res = await fetch("/api/track-compare/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `Track 비교 미리보기 실패 (${res.status})`);
+  return data;
+}
+
+export async function runTrackCompare(payload) {
+  const res = await fetch("/api/track-compare/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `Track 비교 실행 실패 (${res.status})`);
+  return data;
+}
+
 export function subscribeJobEvents(jobId, handlers) {
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   es.addEventListener("progress", (ev) => {

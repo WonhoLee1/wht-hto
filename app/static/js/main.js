@@ -7,8 +7,10 @@ import {
   fetchPortalSummary,
   fetchPreview,
   fetchProfile,
+  fetchTrackComparePreview,
   getExportUrl,
   runParametricSweep,
+  runTrackCompare,
   startOptimizationJob,
   subscribeJobEvents,
   uploadCadMesh,
@@ -55,6 +57,7 @@ const state = {
   meshApplied: { nx: 28, ny: 8, nz: 8 },
   lastResult: null,
   isPreview: true,
+  compareMode: false,
   currentJobId: null,
   activeJobId: null,
   completedJobId: null,
@@ -108,10 +111,16 @@ $("btnTheme").onclick = () => {
 // ---------- Inspector Tabs ----------
 document.querySelectorAll(".itab").forEach((btn) => {
   btn.onclick = () => {
+    const prevTab = document.querySelector(".itab.active")?.dataset.tab;
     document.querySelectorAll(".itab").forEach((b) => b.classList.remove("active"));
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
     $(btn.dataset.tab).classList.add("active");
+    if (btn.dataset.tab !== "tabCompare" && prevTab === "tabCompare" && state.compareMode) {
+      clearTimeout(_cmpDebounce);
+      state.compareMode = false;
+      loadModelPreview(state.activeModelId, true);
+    }
   };
 });
 
@@ -241,6 +250,10 @@ function computeSelectionLoadGeometry() {
 }
 
 function refreshSpiderFromSelection() {
+  if (state.compareMode) {
+    viewer?.renderRbeSpider(state.lastResult?.rbe_origin, state.lastResult?.load_points || []);
+    return null;
+  }
   const sel = computeSelectionLoadGeometry();
   if (sel) {
     viewer?.renderRbeSpider(sel.centroid, sel.points);
@@ -318,6 +331,16 @@ function buildDynamicPreviewArrows() {
 
 function refreshLoadVectorDisplay(activeIdx = null) {
   if (!viewer || !state.lastResult) return;
+  if (state.compareMode) {
+    const arrows = state.lastResult.load_arrows || [];
+    const maxF = Math.max(1.0, ...arrows.map((a) => {
+      const f = a.force || [0, 0, 0];
+      return Math.hypot(f[0], f[1], f[2]);
+    }));
+    state.liveArrows = arrows;
+    viewer.renderLoadArrows(arrows, 0, $("chkAllArrows").checked, { forceRef: maxF, momentRef: 1e-9 });
+    return;
+  }
   const opts = getArrowRefs();
   const mode = $("analysisType").value;
   if (mode === "static") {
@@ -610,6 +633,7 @@ async function loadModelPreview(modelId, forceFit = true) {
   }
   state.meshApplied = { nx, ny, nz };
   state.isPreview = true;
+  state.compareMode = false;
   state.currentJobId = null;
   state.activeJobId = null;
   state.completedJobId = null;
@@ -638,7 +662,7 @@ function handleVoxelInputChange() {
     return;
   }
   // Requirement 3: Confirm before resetting if optimization results/frames exist.
-  if (!state.isPreview && state.lastResult) {
+  if (!state.isPreview && !state.compareMode && state.lastResult) {
     const ok = window.confirm(
       `복셀 크기를 ${state.meshApplied.nx}×${state.meshApplied.ny}×${state.meshApplied.nz} → ${nx}×${ny}×${nz}(으)로 변경하면 현재 최적화 결과와 프레임이 초기화됩니다. 계속하시겠습니까?`,
     );
@@ -865,15 +889,18 @@ function setChartTab(tab) {
   $("tabConv").classList.toggle("active", tab === "conv");
   $("tabProfile").classList.toggle("active", tab === "profile");
   $("tabOuter").classList.toggle("active", tab === "outer");
+  if ($("tabCompareRes")) $("tabCompareRes").classList.toggle("active", tab === "compare");
   $("convSvg").style.display = tab === "conv" ? "block" : "none";
   $("profileChartsBox").style.display = tab === "profile" ? "grid" : "none";
   $("outerLogBox").style.display = tab === "outer" ? "block" : "none";
-  refreshAllCharts();
+  if ($("compareResultBox")) $("compareResultBox").style.display = tab === "compare" ? "grid" : "none";
+  if (tab !== "compare") refreshAllCharts();
 }
 
 $("tabConv").onclick = () => setChartTab("conv");
 $("tabProfile").onclick = () => setChartTab("profile");
 $("tabOuter").onclick = () => setChartTab("outer");
+if ($("tabCompareRes")) $("tabCompareRes").onclick = () => setChartTab("compare");
 
 function refreshProfileCharts() {
   if ($("analysisType").value !== "dynamic" || !state.profileData) {
@@ -1233,6 +1260,7 @@ function applyFinishedResult(jobId, data) {
   state.activeJobId = null;
   state.lastResult = data;
   state.isPreview = false;
+  state.compareMode = false;
   state.meshApplied = { nx: data.model.nx, ny: data.model.ny, nz: data.model.nz };
   state.frameCache.clear();
   state.frames = data.frames || [];
@@ -1536,7 +1564,7 @@ async function init() {
     };
 
     sel.onchange = () => {
-      if (!state.isPreview && state.lastResult) {
+      if (!state.isPreview && !state.compareMode && state.lastResult) {
         const ok = window.confirm("모델을 변경하면 현재 최적화 결과가 초기화됩니다. 계속하시겠습니까?");
         if (!ok) {
           sel.value = state.activeModelId;
@@ -1661,9 +1689,281 @@ async function init() {
         }
       };
     }
+
+    initTrackCompareUI();
   } catch (err) {
     showToast(`초기화 오류: ${err.message}`, "error", 6000);
   }
+}
+
+// ---------- Interactive Load-Angle & Support-BC Track Comparator ----------
+let _cmpDebounce = null;
+let _cmpPreviewSeq = 0;
+
+const _CMP_SUPPORT_RANGES = {
+  cantilever_3d: [0.0, 0.45],
+  ge_bracket_3d: [0.10, 0.40],
+  mbb_beam_3d: [0.0, 0.35],
+};
+
+function enterCompareViewportState(isPreviewFlag) {
+  stopPlayback();
+  state.compareMode = true;
+  state.isPreview = Boolean(isPreviewFlag);
+  state.activeFrameIdx = -1;
+  state.frames = [];
+  state.frameCache.clear();
+  state.activeFlatCoords = null;
+  state.activeFlatIdx = null;
+  state.loadSelected.clear();
+  viewer?.setSelectedElements([]);
+  $("slFrame").disabled = true;
+  $("btnPlay").disabled = true;
+  $("pbInfo").textContent = "Track 비교 모드";
+  if ($("btnContinue")) $("btnContinue").disabled = true;
+  setExportButtonsEnabled(false);
+}
+
+function getCmpPayload() {
+  const taskType = $("cmpTask").value;
+  const tracks = ["track_fem"];
+  document.querySelectorAll(".cmp-track-chk").forEach((chk) => {
+    if (!chk.checked) return;
+    const row = chk.closest("label");
+    if (row && row.style.display === "none") return;
+    if (!tracks.includes(chk.value)) tracks.push(chk.value);
+  });
+  return {
+    geometry_preset: $("cmpGeom").value,
+    task_type: taskType,
+    nx: Math.max(6, Math.min(32, parseInt($("cmpNx").value || "16", 10))),
+    ny: Math.max(3, Math.min(14, parseInt($("cmpNy").value || "6", 10))),
+    nz: Math.max(3, Math.min(14, parseInt($("cmpNz").value || "6", 10))),
+    load_angle_deg: parseFloat($("cmpAngle").value || "0"),
+    load_mag_N: 1000.0,
+    support_pos_ratio: parseFloat($("cmpSupportPos").value || "0"),
+    support_type: $("cmpSupportType").value,
+    vol_frac: Math.max(0.15, Math.min(0.80, parseFloat($("cmpVolFrac").value || "0.35"))),
+    n_iter: Math.max(2, Math.min(60, parseInt($("cmpNIter").value || "14", 10))),
+    tracks,
+  };
+}
+
+function syncCmpSupportRange() {
+  const rng = _CMP_SUPPORT_RANGES[$("cmpGeom").value] || [0.0, 0.40];
+  const el = $("cmpSupportPos");
+  if (!el) return;
+  el.min = String(rng[0]);
+  el.max = String(rng[1]);
+  const v = Math.max(rng[0], Math.min(rng[1], parseFloat(el.value || "0")));
+  el.value = v.toFixed(2);
+  if ($("lblCmpSupportPos")) $("lblCmpSupportPos").textContent = v.toFixed(2);
+}
+
+function syncCmpTaskUI() {
+  const isFe = $("cmpTask").value === "fe_analysis";
+  if ($("cmpToOnlyRow")) $("cmpToOnlyRow").style.display = isFe ? "none" : "grid";
+  if ($("cmpLblPcgItd")) $("cmpLblPcgItd").style.display = isFe ? "" : "none";
+  if ($("cmpLblDe")) $("cmpLblDe").style.display = isFe ? "none" : "";
+  if ($("cmpLblDeItd")) $("cmpLblDeItd").style.display = isFe ? "none" : "";
+  if ($("cmpAccHdr")) $("cmpAccHdr").textContent = isFe ? "u_L2%" : "IoU%";
+}
+
+function displayTrackCompareResult(rec, taskType) {
+  const vp = rec.viewer_payload;
+  if (!vp) return;
+  enterCompareViewportState(false);
+  state.lastResult = vp;
+  state.regionByElem = new Map((vp.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || "design"]));
+  state.previewBaseArrows = vp.load_arrows || [];
+  state.liveArrows = vp.load_arrows || [];
+  state.activeLoadIdx = 0;
+  renderCurrentScene();
+  viewer?.renderSpcCones(vp.fixed_points || [], Math.min(...(vp.voxel_size || [10])));
+  refreshSpiderFromSelection();
+  refreshLoadVectorDisplay(0);
+  const accTxt = taskType === "fe_analysis"
+    ? `u_L2=${rec.u_rel_l2_pct.toFixed(3)}%`
+    : `IoU=${rec.iou_vs_fem_pct.toFixed(1)}%`;
+  const leakTxt = rec.bc_leakage == null
+    ? "N/A"
+    : (rec.bc_leakage === 0 ? "0.0" : rec.bc_leakage.toExponential(1));
+  $("hud").innerHTML =
+    `<b>[Track 비교] ${escapeHtml(rec.track_name)}</b> · ${rec.elapsed_ms.toFixed(1)} ms (${rec.speedup_vs_fem.toFixed(2)}×)`
+    + ` · ΔC=${rec.dc_signed_pct >= 0 ? "+" : ""}${rec.dc_signed_pct.toFixed(2)}% · ${escapeHtml(accTxt)}`
+    + ` · σ_P99=${rec.vm_p99_mpa.toFixed(3)} MPa · BC누설=${escapeHtml(leakTxt)}`;
+}
+
+function renderCmpBarChart(svgEl, results, taskType) {
+  if (!svgEl) return;
+  const W = 360;
+  const H = 155;
+  const padL = 88;
+  const padR = 38;
+  const padT = 22;
+  const n = Math.max(1, results.length);
+  const rowH = Math.min(22, (H - padT - 10) / n);
+  const maxSp = Math.max(1.2, ...results.map((r) => r.speedup_vs_fem || 0));
+  const barW = W - padL - padR;
+  let out = `<text x="8" y="13" fill="var(--muted)" font-size="9.5" font-weight="700">가속비(×, 파랑) · 정확도(%, 초록) — ${taskType === "fe_analysis" ? "100-u_L2" : "IoU"}</text>`;
+  results.forEach((r, idx) => {
+    const y = padT + idx * rowH;
+    const hSub = Math.max(4, (rowH - 5) / 2);
+    const wSp = Math.max(2, (Math.min(r.speedup_vs_fem, maxSp) / maxSp) * barW);
+    const acc = Math.max(0, Math.min(100, r.accuracy_pct ?? 0));
+    const wAcc = Math.max(2, (acc / 100.0) * barW);
+    const shortName = String(r.track_name || "").replace("Track ", "");
+    out += `<text x="${padL - 4}" y="${y + hSub + 3}" text-anchor="end" fill="var(--text)" font-size="8.5">${escapeHtml(shortName.slice(0, 16))}</text>`;
+    out += `<rect x="${padL}" y="${y}" width="${wSp.toFixed(1)}" height="${hSub.toFixed(1)}" fill="#38bdf8" rx="1.5" />`;
+    out += `<text x="${padL + wSp + 3}" y="${y + hSub - 0.5}" fill="#38bdf8" font-size="7.5">${r.speedup_vs_fem.toFixed(2)}×</text>`;
+    out += `<rect x="${padL}" y="${(y + hSub + 1.5).toFixed(1)}" width="${wAcc.toFixed(1)}" height="${hSub.toFixed(1)}" fill="#22c55e" rx="1.5" />`;
+    out += `<text x="${padL + wAcc + 3}" y="${(y + 2 * hSub + 1).toFixed(1)}" fill="#22c55e" font-size="7.5">${acc.toFixed(1)}%</text>`;
+  });
+  svgEl.innerHTML = out;
+}
+
+function renderTrackCompareResults(data) {
+  const tbody = $("cmpTableBody");
+  if (!tbody) return;
+  const isFe = data.task_type === "fe_analysis";
+  if ($("cmpAccHdr")) $("cmpAccHdr").textContent = isFe ? "u_L2%" : "IoU%";
+  tbody.innerHTML = "";
+  (data.results || []).forEach((rec, idx) => {
+    const tr = document.createElement("tr");
+    tr.dataset.idx = String(idx);
+    const accCell = isFe ? `${rec.u_rel_l2_pct.toFixed(3)}%` : `${rec.iou_vs_fem_pct.toFixed(1)}%`;
+    const kCell = rec.k_mem_mb <= 0
+      ? "0 B"
+      : (rec.k_mem_mb < 0.1 ? `${(rec.k_mem_mb * 1024).toFixed(0)}K` : `${rec.k_mem_mb.toFixed(1)}M`);
+    const leakCell = rec.bc_leakage == null
+      ? "-"
+      : (rec.bc_leakage === 0 ? "0.0" : rec.bc_leakage.toExponential(1));
+    const tCell = rec.elapsed_s < 0.1
+      ? `${rec.elapsed_ms.toFixed(1)}ms`
+      : `${rec.elapsed_s.toFixed(2)}s`;
+    tr.innerHTML =
+      `<td style="text-align:left;font-weight:600">${escapeHtml(rec.track_name)}</td>`
+      + `<td>${tCell} (${rec.speedup_vs_fem.toFixed(2)}×)</td>`
+      + `<td>${rec.dc_signed_pct >= 0 ? "+" : ""}${rec.dc_signed_pct.toFixed(2)}%</td>`
+      + `<td>${accCell}</td>`
+      + `<td>${rec.vm_p99_mpa.toFixed(3)}</td>`
+      + `<td>${escapeHtml(leakCell)}</td>`
+      + `<td>${kCell}</td>`;
+    tr.onclick = () => {
+      tbody.querySelectorAll("tr").forEach((r) => r.classList.remove("active"));
+      tr.classList.add("active");
+      displayTrackCompareResult(rec, data.task_type);
+    };
+    tbody.appendChild(tr);
+  });
+  renderCmpBarChart($("cmpBarSvg"), data.results || [], data.task_type);
+  const pickIdx = (data.results && data.results.length > 1) ? 1 : 0;
+  const pickRow = tbody.querySelector(`tr[data-idx="${pickIdx}"]`);
+  if (pickRow) pickRow.click();
+}
+
+async function refreshTrackComparePreview(forceFit = false) {
+  const seq = ++_cmpPreviewSeq;
+  try {
+    const p = getCmpPayload();
+    const data = await fetchTrackComparePreview(p);
+    if (seq !== _cmpPreviewSeq) return;
+    if (document.querySelector(".itab.active")?.dataset.tab !== "tabCompare") return;
+    enterCompareViewportState(true);
+    state.lastResult = data;
+    state.regionByElem = new Map((data.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || "design"]));
+    state.previewBaseArrows = data.load_arrows || [];
+    state.activeLoadIdx = 0;
+    renderCurrentScene();
+    viewer?.renderSpcCones(data.fixed_points || [], Math.min(...(data.voxel_size || [10])));
+    refreshSpiderFromSelection();
+    refreshLoadVectorDisplay(0);
+    if (forceFit) viewer?.fitToView(data.bbox);
+    const m = data.meta;
+    if ($("cmpStatus") && m) {
+      $("cmpStatus").textContent = `${m.geometry_name} · ${m.n_dof.toLocaleString()} DoF · θ=${m.load_angle_deg >= 0 ? "+" : ""}${m.load_angle_deg}° · ξ=${m.effective_support_ratio.toFixed(2)} (${m.support_type}) · 최소vf≥${m.min_feasible_vol_frac.toFixed(2)}`;
+    }
+  } catch (err) {
+    if (seq === _cmpPreviewSeq && $("cmpStatus")) $("cmpStatus").textContent = `미리보기 오류: ${err.message}`;
+  }
+}
+
+function scheduleCmpPreview(forceFit = false) {
+  clearTimeout(_cmpDebounce);
+  _cmpDebounce = setTimeout(() => refreshTrackComparePreview(forceFit), 120);
+}
+
+function initTrackCompareUI() {
+  if (!$("cmpGeom")) return;
+  syncCmpSupportRange();
+  syncCmpTaskUI();
+  const updLabels = () => {
+    const ang = parseFloat($("cmpAngle").value || "0");
+    if ($("lblCmpAngle")) $("lblCmpAngle").textContent = `${ang >= 0 ? "+" : ""}${ang}°`;
+    if ($("lblCmpSupportPos")) $("lblCmpSupportPos").textContent = parseFloat($("cmpSupportPos").value || "0").toFixed(2);
+  };
+  updLabels();
+
+  $("cmpTask").addEventListener("change", () => {
+    syncCmpTaskUI();
+    scheduleCmpPreview(false);
+  });
+  $("cmpAngle").addEventListener("input", () => { updLabels(); scheduleCmpPreview(false); });
+  $("cmpSupportPos").addEventListener("input", () => { updLabels(); scheduleCmpPreview(false); });
+  $("cmpSupportType").addEventListener("change", () => scheduleCmpPreview(false));
+  $("cmpGeom").addEventListener("change", () => {
+    syncCmpSupportRange();
+    scheduleCmpPreview(true);
+  });
+  ["cmpNx", "cmpNy", "cmpNz"].forEach((id) => $(id).addEventListener("change", () => scheduleCmpPreview(true)));
+  $("btnCmpPreview").onclick = () => refreshTrackComparePreview(true);
+
+  const tabCmpBtn = document.querySelector('.itab[data-tab="tabCompare"]');
+  if (tabCmpBtn) {
+    tabCmpBtn.addEventListener("click", () => {
+      scheduleCmpPreview(true);
+    });
+  }
+
+  $("btnCmpRun").onclick = async () => {
+    if (state.running) {
+      showToast("다른 최적화 작업이 실행 중입니다.", "warn");
+      return;
+    }
+    const payload = getCmpPayload();
+    if (payload.tracks.length < 2) {
+      showToast("Track FEM 외에 비교할 Track을 최소 1개 이상 선택하세요.", "warn");
+      return;
+    }
+    clearTimeout(_cmpDebounce);
+    _cmpPreviewSeq++;
+    state.running = true;
+    $("btnCmpRun").disabled = true;
+    $("btnCmpPreview").disabled = true;
+    $("btnRun").disabled = true;
+    if ($("btnContinue")) $("btnContinue").disabled = true;
+    $("btnReset").disabled = true;
+    if ($("cmpStatus")) $("cmpStatus").textContent = `Track ${payload.tracks.length}종 실측 비교 실행 중...`;
+    try {
+      const data = await runTrackCompare(payload);
+      setChartTab("compare");
+      renderTrackCompareResults(data);
+      if ($("cmpStatus")) {
+        $("cmpStatus").textContent = `완료 (${data.total_elapsed_s}s) · ${data.meta.n_dof.toLocaleString()} DoF · 하단 표 행 클릭 → 3D 결과 전환`;
+      }
+      showToast(`Track 비교 완료 (${data.results.length}종, ${data.total_elapsed_s}s)`, "success");
+    } catch (err) {
+      if ($("cmpStatus")) $("cmpStatus").textContent = `오류: ${err.message}`;
+      showToast(`Track 비교 실패: ${err.message}`, "error", 6000);
+    } finally {
+      state.running = false;
+      $("btnCmpRun").disabled = false;
+      $("btnCmpPreview").disabled = false;
+      $("btnRun").disabled = false;
+      $("btnReset").disabled = false;
+      updateContinueState();
+    }
+  };
 }
 
 init();
