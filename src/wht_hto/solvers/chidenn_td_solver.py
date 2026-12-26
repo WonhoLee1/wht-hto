@@ -1902,7 +1902,9 @@ class CHiDeNNTDSolver3D:
                     energy_hist.append(float(f_vec @ u))
                     break
                 # Periodic exact residual refresh guards FP64 drift on high-contrast SIMP
+                refreshed = False
                 if it % 80 == 0:
+                    refreshed = True
                     r = f_vec - self.matvec(E_arr, u).ravel()
                     r[fixed_mask] = 0.0
                     if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
@@ -1910,13 +1912,21 @@ class CHiDeNNTDSolver3D:
                         u += v_defl.T @ dq
                         r -= w_defl.T @ dq
                         r[fixed_mask] = 0.0
+                    rel_res = float(np.linalg.norm(r)) / f_free_norm
+                    if rel_res <= pcg_tol:
+                        energy_hist.append(float(f_vec @ u))
+                        break
                 z = _apply_precond(r)
                 rz_new = float(r @ z)
                 if not np.isfinite(rz_new) or rz_new <= 0.0 or rz <= 0.0:
                     break
                 beta = rz_new / rz
                 if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
-                    p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z)) + beta * p
+                    if refreshed:
+                        p_raw = z + beta * p
+                        p = p_raw - v_defl.T @ (a_defl_inv @ (w_defl @ p_raw))
+                    else:
+                        p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z)) + beta * p
                     p[fixed_mask] = 0.0
                 else:
                     p = z + beta * p

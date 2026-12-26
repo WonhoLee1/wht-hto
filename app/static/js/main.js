@@ -1193,7 +1193,9 @@ function buildRunPayload() {
     pgd_preset: $("pgdPreset") ? $("pgdPreset").value : "balanced",
     use_chidenn: $("chkChidenn").checked,
     use_itd_bc: $("chkItdBc").checked,
-    use_rb_recycle: $("chkRbRecycle") ? $("chkRbRecycle").checked : false,
+    use_rb_recycle: ($("chkRbRecycle") && $("chkRbRecycle").checked)
+      ? true
+      : ($("solverMode").value === "auto" ? null : false),
     dynamic_method: mode === "dynamic" ? $("dynamicMethod").value : "esl",
     fast_iter: $("chkFastIter").checked,
     include_inertia_sensitivity: $("chkInertiaSens").checked,

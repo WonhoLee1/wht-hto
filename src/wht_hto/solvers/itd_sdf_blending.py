@@ -144,12 +144,32 @@ def solve_itd_blended_pcg(
     pcg_tol: float = 1e-7,
     max_pcg_iter: int = 1000,
     u_init: np.ndarray | None = None,
+    deflation_basis: np.ndarray | None = None,
+    deflation_accept_tol: float | None = None,
 ) -> PGDSolution3D:
     """Solve Track A+ITD elasticity via Matrix-Free SDF-blended Block-Jacobi PCG (0 B 3D K).
 
     Solves ``Phi K Phi u_tilde = Phi (f - K g)`` and recovers ``u = g + Phi u_tilde``,
     guaranteeing exact machine-precision Dirichlet satisfaction (``0.0`` boundary leakage)
     without penalty tuning.
+
+    Args:
+        solver: Matrix-free 3D operator ``CHiDeNNTDSolver3D``.
+        E_3d: Element Young's modulus field ``(nx, ny, nz)`` in FP64.
+        f_glob: Global nodal force vector ``(3 * n_nodes,)``.
+        blending: SDF blending field ``u = g + phi * u_tilde``.
+        pcg_tol: Relative residual convergence tolerance for PCG.
+        max_pcg_iter: Maximum PCG iteration count.
+        u_init: Optional previous physical displacement field for Rayleigh warm-start.
+        deflation_basis: Optional 2D array ``(k, 3 * n_nodes)`` of homogeneous
+            physical displacement basis vectors (satisfying ``v = phi * u_tilde``,
+            i.e., ``u - g`` on interior DOFs with ``0`` on constrained DOFs) used to
+            build a true A-orthogonal Deflated PCG subspace inside blended
+            ``u_tilde`` coordinates. When ``g`` vanishes on active DOFs (as in
+            ``build_itd_blending_from_fixed_dofs``), orthonormalized snapshots from
+            ``OnTheFlyRBSpace`` satisfy this contract directly.
+        deflation_accept_tol: Optional relaxed relative residual threshold for accepting
+            the initial deflated Galerkin projection in 0 PCG iterations.
     """
     t0 = time.perf_counter()
     e_arr = np.asarray(E_3d, dtype=np.float64).reshape(solver.nx, solver.ny, solver.nz)
@@ -162,6 +182,7 @@ def solve_itd_blended_pcg(
     g = blending.lift_g_3d.ravel()
     f_vec = np.asarray(f_glob, dtype=np.float64).ravel()
     active = phi > 0.0
+    safe_phi = np.where(active, phi, 1.0)
 
     if np.any(g != 0.0):
         kg = solver.matvec(e_eff, g).ravel()
@@ -228,9 +249,41 @@ def solve_itd_blended_pcg(
         return z_out
 
     u_tilde = np.zeros_like(f_vec)
-    if u_init is not None:
+    defl_active = False
+    v_defl: np.ndarray | None = None
+    w_defl: np.ndarray | None = None
+    a_defl_inv: np.ndarray | None = None
+    r_defl_init: np.ndarray | None = None
+
+    if deflation_basis is not None and np.asarray(deflation_basis).size > 0:
+        v_cand = np.asarray(deflation_basis, dtype=np.float64)
+        if v_cand.ndim == 2 and v_cand.shape[0] >= 1 and v_cand.shape[1] == f_vec.size:
+            phi_defl_mask = phi > 1e-12
+            safe_phi_defl = np.where(phi_defl_mask, phi, 1.0)
+            v_tilde = np.where(phi_defl_mask[None, :], v_cand / safe_phi_defl[None, :], 0.0)
+            row_norms = np.linalg.norm(v_tilde, axis=1)
+            keep_r = np.all(np.isfinite(v_tilde), axis=1) & np.isfinite(row_norms) & (row_norms > 1e-14)
+            if np.any(keep_r):
+                v_defl = v_tilde[keep_r] / row_norms[keep_r, None]
+                w_defl = np.stack([_matvec_itd(v_defl[i]) for i in range(v_defl.shape[0])], axis=0)
+                a_defl = 0.5 * (v_defl @ w_defl.T + w_defl @ v_defl.T)
+                if np.all(np.isfinite(a_defl)):
+                    evals_d, evecs_d = np.linalg.eigh(a_defl)
+                    ev_max = float(np.max(evals_d)) if evals_d.size else 0.0
+                    if ev_max > 0.0:
+                        keep_ev = evals_d > 1e-10 * ev_max
+                        if np.any(keep_ev):
+                            ev_inv = np.where(keep_ev, 1.0 / np.where(keep_ev, evals_d, 1.0), 0.0)
+                            a_defl_inv = (evecs_d * ev_inv[None, :]) @ evecs_d.T
+                            q0 = a_defl_inv @ (v_defl @ rhs_eff)
+                            u_tilde = v_defl.T @ q0
+                            u_tilde[~active] = 0.0
+                            r_defl_init = rhs_eff - (w_defl.T @ q0)
+                            r_defl_init[~active] = 0.0
+                            defl_active = True
+
+    if not defl_active and u_init is not None:
         u_c = np.asarray(u_init, dtype=np.float64).ravel()
-        safe_phi = np.where(active, phi, 1.0)
         u_tilde = np.where(active, (u_c - g) / safe_phi, 0.0)
         au = _matvec_itd(u_tilde)
         denom = float(u_tilde @ au)
@@ -243,38 +296,67 @@ def solve_itd_blended_pcg(
         else:
             u_tilde[:] = 0.0
 
-    r = rhs_eff - _matvec_itd(u_tilde)
+    r = r_defl_init if (defl_active and r_defl_init is not None) else (rhs_eff - _matvec_itd(u_tilde))
     r[~active] = 0.0
-    z = _precond(r)
-    p = z.copy()
-    rz = float(r @ z)
     rel_res = float(np.linalg.norm(r)) / rhs_norm
+    accept_tol = (
+        max(float(pcg_tol), float(deflation_accept_tol))
+        if (defl_active and deflation_accept_tol is not None)
+        else float(pcg_tol)
+    )
     iters = 0
 
-    for it in range(1, max(1, int(max_pcg_iter)) + 1):
-        if rel_res <= pcg_tol:
-            break
-        ap = _matvec_itd(p)
-        pap = float(p @ ap)
-        if not np.isfinite(pap) or pap <= 0.0:
-            break
-        alpha = rz / pap
-        u_tilde += alpha * p
-        r -= alpha * ap
-        iters = it
-        rel_res = float(np.linalg.norm(r)) / rhs_norm
-        if rel_res <= pcg_tol:
-            break
-        if it % 80 == 0:
-            r = rhs_eff - _matvec_itd(u_tilde)
-            r[~active] = 0.0
+    if rel_res > accept_tol:
         z = _precond(r)
-        rz_new = float(r @ z)
-        if not np.isfinite(rz_new) or rz_new <= 0.0 or rz <= 0.0:
-            break
-        beta = rz_new / rz
-        p = z + beta * p
-        rz = rz_new
+        if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
+            p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z))
+            p[~active] = 0.0
+        else:
+            p = z.copy()
+        rz = float(r @ z)
+
+        for it in range(1, max(1, int(max_pcg_iter)) + 1):
+            if rel_res <= pcg_tol:
+                break
+            ap = _matvec_itd(p)
+            pap = float(p @ ap)
+            if not np.isfinite(pap) or pap <= 0.0:
+                break
+            alpha = rz / pap
+            u_tilde += alpha * p
+            r -= alpha * ap
+            iters = it
+            rel_res = float(np.linalg.norm(r)) / rhs_norm
+            if rel_res <= pcg_tol:
+                break
+            refreshed = False
+            if it % 80 == 0:
+                refreshed = True
+                r = rhs_eff - _matvec_itd(u_tilde)
+                r[~active] = 0.0
+                if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
+                    dq = a_defl_inv @ (v_defl @ r)
+                    u_tilde += v_defl.T @ dq
+                    r -= w_defl.T @ dq
+                    r[~active] = 0.0
+                rel_res = float(np.linalg.norm(r)) / rhs_norm
+                if rel_res <= pcg_tol:
+                    break
+            z = _precond(r)
+            rz_new = float(r @ z)
+            if not np.isfinite(rz_new) or rz_new <= 0.0 or rz <= 0.0:
+                break
+            beta = rz_new / rz
+            if defl_active and v_defl is not None and w_defl is not None and a_defl_inv is not None:
+                if refreshed:
+                    p_raw = z + beta * p
+                    p = p_raw - v_defl.T @ (a_defl_inv @ (w_defl @ p_raw))
+                else:
+                    p = z - v_defl.T @ (a_defl_inv @ (w_defl @ z)) + beta * p
+                p[~active] = 0.0
+            else:
+                p = z + beta * p
+            rz = rz_new
 
     u_full = g + phi * u_tilde
     u_full[~active] = g[~active]

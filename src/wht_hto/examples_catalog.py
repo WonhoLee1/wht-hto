@@ -541,7 +541,7 @@ def run_interactive_to_job(
     pgd_preset: Literal["base", "balanced", "refined"] | None = None,
     use_chidenn: bool = False,
     use_itd_bc: bool = False,
-    use_rb_recycle: bool = False,
+    use_rb_recycle: bool | None = None,
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
     fast_iter: bool = False,
     include_inertia_sensitivity: bool = True,

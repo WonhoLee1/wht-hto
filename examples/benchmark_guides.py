@@ -2010,7 +2010,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         ],
         kpi_cards=[
             ("Track A+D+E (직교 최속)", "1.25× ~ 3.09×", "T01/T06 전수 IoU 100% · ΔC 0.00%"),
-            ("Track A+D+E+ITD (범용 1순위)", "1.33× ~ 4.30×", "S10~S15 전수 IoU 100% · 0 B 3D K"),
+            ("Track A+D+E+ITD (범용 1순위)", "1.38× ~ 4.30×", "진성 Deflated PCG · 전수 IoU 100% · 0 B 3D K"),
             ("원 논문 Track A (TD, ON)", "IoU 83.0~97.9%", "OFF(69.9~92.0%) 대비 대폭 개선"),
             ("Track B (Zero-Shot 단독)", "1.56~2.69 ms", "Go 0/6 (시드 전용, 단독 금지)"),
         ],
@@ -2042,7 +2042,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         ],
         how_to_read=[
             "Table 1과 Table 2에서 각 Track의 정확한 구성 요소(원 논문 vs 독자 결합)와 `+ITD`·`INN=ON/OFF` 차이를 먼저 확인하세요.",
-            "Table 3(신규 10-Track 실측)에서 단순 직교 경계(T01/T06)는 `Track A+D+E`가 `Track A+D+E+ITD`보다 오버헤드 없이 더 빠르며(T06 ID 2.73× vs 2.23×, OOD 3.09× vs 2.62×), 둘 다 IoU 100.0% / ΔC 0.00%입니다.",
+            "Table 3(11-Track 실측, 진성 Deflated PCG 적용 · 표준 5노트 T01 무누수 갱신)에서 `Track A+D+E+ITD`는 `T01 ID 1.38× / OOD 2.21×`, `T06 ID 2.99× / OOD 2.76×`로 가속되어 직교 `Track A+D+E`(T06 ID 2.73×, OOD 3.09×)와 동등 수준에 도달했습니다(전수 IoU 100.0% / ΔC 0.00%). 기본값 `solver_mode='auto'`도 `>= 6,000 DoF`에서 `hidenn_pcg + RB Recycle`을 자동 선택합니다(T06 7,425 DoF: 11.48s → 3.86s, 2.97×, IoU 100.00%).",
             "Table 3에서 원 논문 `Track A (TD, OFF)` → 보강형 `Track A (TD, ON)` 개선 폭(T01 ID +63.7%→+4.01%, T06 ID IoU 92.0%→97.5%)과 CPU 속도 비용(4~5×)을 직접 확인하세요.",
         ],
         qa_items=[
@@ -2052,7 +2052,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
             ),
             QaItem(
                 "Track A+D+E와 Track A+D+E+ITD 중 무엇을 쓰나요?",
-                "단순 직교 고정면만 있는 문제(T01/T06 등)는 SDF 블렌딩 비용이 없는 Track A+D+E가 더 빠르며(T06 2.73~3.09×), 곡면·비평면·외부 CAD/STL 침지 경계가 포함된 문제는 BC 누설 0.0을 강제하는 Track A+D+E+ITD(1.33~4.30×)를 사용합니다.",
+                "v3.21.0부터 +ITD에도 진성 A-직교 Deflated PCG(deflation_basis)가 적용되어 단순 직교 경계에서도 동등 수준 속도(T06 ID 2.99× vs 2.73×, OOD 2.76× vs 3.09×)를 냅니다. 곡면·홀·비평면·외부 CAD/STL 침지 경계에서는 BC 누설 0.0을 강제하는 Track A+D+E+ITD(1.38~4.30×)를 권장합니다.",
             ),
             QaItem(
                 "Track A+D+E(+ITD)는 사전 추론 모델 학습이 필요한가요?",

@@ -296,3 +296,19 @@
   5. `chidenn_td_solver.py`, `api.py`, `examples_catalog.py`, `app/server.py`, `app/static/{index.html,js/main.js}`: `pgd_preset` (`"base" | "balanced" | "refined"`) 3단 프리셋 및 `pgd_refined` 도입(`inn_enhanced` 하위 호환 유지), `INN` 용어를 `Track B (INN-TD)` 전용으로 분리하고 PGD 분해 모드($M$)와 고유진동수 모드($f_k$) 명확히 구분.
   6. 단위 테스트 +2건(`tests/test_pgd_and_verification.py`, `tests/test_studio_all_in_one.py`) 및 `tests/test_visualization_dashboards.py`(`60 HTML`) 갱신.
 - **검증 게이트**: `60 HTML`, `ruff check src tests examples app` **`All checks passed!`**, `node --check app/static/js/main.js` **`0`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`220 passed, 2 deselected in 278.11s`** (`34`개 모듈).
+
+---
+
+### Turn 61 — `2026-12-26` (`v3.21.0`: `+ITD` 진성 Deflated PCG · `solver_mode="auto"` `6,000 DoF` 크로스오버 · Neon 고지능 코드 리뷰 전수 수정)
+- **작업 내용**:
+  1. `src/wht_hto/solvers/itd_sdf_blending.py`: `solve_itd_blended_pcg`에 `deflation_basis`·`deflation_accept_tol` 진성 A-직교 Deflated PCG 구현 (`phi > 1e-12` + `isfinite` 가드, 동차 기저 `v = u - g = phi * u_tilde` 계약, `eigh` 안정 역행렬, `it % 80` 리프레시 `rel_res` 재계산·`p` 전체 재직교화, `accept_tol = max(pcg_tol, deflation_accept_tol)`).
+  2. `src/wht_hto/solvers/chidenn_td_solver.py`: `it % 80` 리프레시 `rel_res` 재계산·`p` 전체 재직교화.
+  3. `src/wht_hto/api.py`, `src/wht_hto/__init__.py`: `AUTO_HIDENN_PCG_MIN_DOF = 6_000`, `use_rb_recycle: bool | None = None`, `needs_direct_lu`·`not use_beyond_esl` 보호 가드, `NLopt st_final`용 명시적 `in_final_polish` 플래그.
+  4. `examples_catalog.py`, `app/server.py`, `app/static/{index.html,js/main.js}`: `null`/`true`/`false` 3상태 전달 및 UI 안내(`11종`).
+  5. **`Gemini Neon (High)` 독립 코드 리뷰 (`P0=3, P1=3, P2=5`) 전수 수정**: `refresh_itd_tracks()` `T01` 4노트 데이터 누수 → 표준 5노트(`[-60, -30, 0, 30, 60]`) 복원, `phi` 극소 오버플로우 방어, `g` 계약, `it % 80` 드리프트, `use_beyond_esl` 허위 메타 차단, `NLopt` 폴리시.
+  6. `tests/test_track_d_and_itd_integration.py` (+2건 + 엣지 케이스 강화), `run_track_matrix_benchmark.py --refresh-itd`, `benchmark_guides.py` `60 HTML`.
+- **실측 결과 (무누수 표준 5노트 `T01`, `Kratos 10.4.4`)**:
+  - `Track A+D+E+ITD`: `T01 ID 5.13→3.57s (1.38×)`, `T01 OOD 4.29→2.31s (2.21×)`, `T06 ID 3.35→2.49s (2.99×)`, `T06 OOD 3.04→2.89s (2.76×)` (`5.0~46.2%` 단축, 전수 `IoU 100.0%/ΔC 0.00%`).
+  - `Track B+A+D+E+ITD`: `T01 ID 1.97s (2.49×, 93.2%, -1.87%)`, `T01 OOD 1.90s (2.68×, 43.6%, +37.56%)`, `T06 ID 1.59s (4.68×, 93.2%, +2.20%)`, `T06 OOD 1.77s (4.51×, 69.8%, +51.22%)`.
+  - `solver_mode="auto"` 기본값 (`T06`, `7,425 DoF`): `fem_3d 11.48s → auto(hidenn_pcg, rb=True) 3.86s (2.97×, ΔC -0.0000%, IoU 100.00%)`.
+- **검증 게이트**: `60 HTML`, `ruff check src tests examples app` **`All checks passed!`**, `node --check app/static/js/main.js` **`0`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`222 passed, 2 deselected in 315.74s`** (`34`개 모듈).

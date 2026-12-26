@@ -1,5 +1,5 @@
 """WHT-HTO: Complete High-Level Python Library for 3D Static & Dynamic Topology Optimization."""
-from wht_hto.api import DesignProblem, KratosVerificationReport, OptimizationResult
+from wht_hto.api import AUTO_HIDENN_PCG_MIN_DOF, DesignProblem, KratosVerificationReport, OptimizationResult
 from wht_hto.config import (
     ComputeConfig,
     FrameworkConfig,
@@ -193,6 +193,7 @@ from wht_hto.visualization.vtk_stl_exporter import (
 __version__ = "3.0.0"
 
 __all__ = [
+    "AUTO_HIDENN_PCG_MIN_DOF",
     "DEFAULT_CMAP_NAME",
     "HAS_IPOPT",
     "MODEL_CATALOG",

@@ -254,6 +254,7 @@ def run_track_matrix(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bool
                     n_iter=sp["n_iter"],
                     optimizer="oc",
                     solver_mode=sp["solver_mode"],
+                    pgd_preset=sp["pgd_preset"] if sp["solver_mode"] == "hidenn_td" else None,
                     inn_enhanced=sp["inn"],
                     use_rb_recycle=sp["rb"],
                     use_itd_bc=sp["itd"],
@@ -512,13 +513,109 @@ def add_balanced_preset(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: b
     return render_from_existing_json(output_dir=output_dir, use_kratos=use_kratos)
 
 
+def refresh_itd_tracks(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bool = True) -> dict[str, Any]:
+    """Re-measure only +ITD tracks (after true Deflated PCG integration) across all 4 queries."""
+    output_dir = Path(output_dir)
+    out_json = output_dir / "track_matrix_comparison_summary.json"
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    kr_active = bool(use_kratos and is_kratos_available())
+
+    surr_t01, _ = _fit_surrogate([np.array([-60.0, -30.0, 0.0, 30.0, 60.0])], _build_t01, 0.35, 24)
+    surr_t06, _ = _fit_surrogate([np.array([-45.0, 0.0, 45.0]), np.array([0.15, 0.25, 0.35])], _build_t06, 0.34, 24)
+    q_builders = {
+        "T01_ID": (_build_t01, _eval_t01, (15.0,), 0.35, surr_t01),
+        "T01_OOD": (_build_t01, _eval_t01, (75.0,), 0.35, surr_t01),
+        "T06_ID": (_build_t06, _eval_t06, (20.0, 0.22), 0.34, surr_t06),
+        "T06_OOD": (_build_t06, _eval_t06, (60.0, 0.40), 0.34, surr_t06),
+    }
+    target_keys = ("track_a_pcg_itd", "track_a_de_itd", "track_b_ade_itd")
+    spec_map = {sp["key"]: sp for sp in TRACK_SPECS}
+
+    for q in payload["queries"]:
+        build_fn, eval_fn, params, vf, surr = q_builders[q["query_id"]]
+        p_ref = build_fn(params)
+        f_glob, fixed_dofs = eval_fn(p_ref, params)
+        res_fem = p_ref.solve(vol_frac=vf, n_iter=24, optimizer="oc", solver_mode="fem_3d", beta_max=8.0)
+        rho_fem = np.asarray(res_fem.rho_3d, dtype=np.float64)
+        c_fem = float(q["tracks"]["track_fem"]["c_kratos_Nmm"])
+        t_fem = float(q["tracks"]["track_fem"]["elapsed_s"])
+
+        for tk in target_keys:
+            sp = spec_map[tk]
+            p = build_fn(params)
+            if sp["kind"] == "cold":
+                t0 = time.perf_counter()
+                res_obj = p.solve(
+                    vol_frac=vf,
+                    n_iter=sp["n_iter"],
+                    optimizer="oc",
+                    solver_mode=sp["solver_mode"],
+                    use_rb_recycle=sp["rb"],
+                    use_itd_bc=sp["itd"],
+                    beta_max=8.0,
+                    pgd_n_modes=12,
+                )
+                elapsed = float(time.perf_counter() - t0)
+                rho = np.asarray(res_obj.rho_3d, dtype=np.float64)
+            else:
+                t0 = time.perf_counter()
+                res_obj, _, _ = surr.solve_warm_reopt(
+                    p,
+                    params,
+                    vol_frac=vf,
+                    n_iter_warm=sp["n_iter"],
+                    optimizer="oc",
+                    solver_mode="hidenn_pcg",
+                    use_rb_recycle=sp["rb"],
+                    use_itd_bc=sp["itd"],
+                    beta_init=3.0,
+                    beta_max=8.0,
+                )
+                elapsed = float(time.perf_counter() - t0)
+                rho = np.asarray(res_obj.rho_3d, dtype=np.float64)
+
+            ver = _verify_topology(p, rho, f_glob, fixed_dofs, kr_active=kr_active)
+            iou_pct = float(compute_topology_iou(rho, rho_fem, threshold=0.45)) * 100.0
+            dc_signed = (ver["c_kratos_Nmm"] - c_fem) / max(abs(c_fem), 1e-30) * 100.0
+            old_t = float(q["tracks"][tk]["elapsed_s"])
+            rec = {
+                "name": sp["name"],
+                "n_iter": sp["n_iter"],
+                "elapsed_s": round(elapsed, 2),
+                "elapsed_ms": round(elapsed * 1000.0, 2),
+                "speedup_vs_fem": round(t_fem / max(elapsed, 1e-6), 2),
+                "c_kratos_Nmm": ver["c_kratos_Nmm"],
+                "dc_signed_pct": round(dc_signed, 2),
+                "iou_vs_fem_pct": round(iou_pct, 2),
+                "vm_p99_mpa": ver["vm_p99_mpa"],
+                "grayness_mnd_pct": ver["grayness_mnd_pct"],
+                "connected_26": ver["connected_26"],
+                "k_mem_mb": 0.0,
+                "itd_bc_leakage": float(res_obj.metadata.get("itd_bc_leakage", 0.0)),
+                "total_pcg_iters": int(res_obj.metadata.get("total_pcg_iters", 0)),
+                "u_rel_err_py": ver["u_rel_err_py"],
+            }
+            q["tracks"][tk] = rec
+            print(
+                f"[Refresh +ITD] {q['label']:22s} | {sp['name']:20s} | {old_t:5.2f}s -> {rec['elapsed_s']:5.2f}s "
+                f"({rec['speedup_vs_fem']:.2f}× vs FEM) | pcg={rec['total_pcg_iters']} | IoU={rec['iou_vs_fem_pct']:.1f}% | ΔC={rec['dc_signed_pct']:+.2f}%",
+                flush=True,
+            )
+
+    out_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return render_from_existing_json(output_dir=output_dir, use_kratos=use_kratos)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run unified 11-track TO matrix benchmark.")
     parser.add_argument("--render-from-json", action="store_true", help="Render PNG/MD from existing summary JSON.")
     parser.add_argument("--add-balanced", action="store_true", help="Add Track A (TD-Balanced) to existing JSON and re-render.")
+    parser.add_argument("--refresh-itd", action="store_true", help="Re-measure +ITD tracks with true Deflated PCG and re-render.")
     parser.add_argument("--no-kratos", action="store_true", help="Disable Kratos verification.")
     args = parser.parse_args()
-    if args.add_balanced:
+    if args.refresh_itd:
+        refresh_itd_tracks(use_kratos=not args.no_kratos)
+    elif args.add_balanced:
         add_balanced_preset(use_kratos=not args.no_kratos)
     elif args.render_from_json:
         render_from_existing_json(use_kratos=not args.no_kratos)
