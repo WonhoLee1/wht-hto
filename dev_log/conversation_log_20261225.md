@@ -324,3 +324,21 @@
   4. **`Gemini Neon (High)` 독립 코드 리뷰 (`P0=2, P1=6, P2=6`) 전수 수정**: `state.compareMode`로 3D 단색 파랑 버그·Tab 3 `LC-1` 화살표 덮어쓰기 해소, SIMP 응력 스케일(`e_ratio`), `track_a_pcg` `pgd_modes=0` 공정 비교, `bc_leakage` 허위 `0.0` 제거, `cantilever_3d` 단일 비설계 층 & `min_feasible_vol_frac`, `tracks=None` 기본값, `_cmpPreviewSeq`·`state.running` 락·탭 복귀 복원, 프리뷰 `v.role`, 슬라이더 `min/max` 동기화.
   5. `tests/test_studio_track_compare.py` (+5건).
 - **검증 게이트**: `ruff check src tests examples app` **`All checks passed!`**, `node --check` **`0`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`227 passed, 2 deselected in 281.28s`** (`35`개 모듈).
+
+---
+
+### Turn 63 — `2026-12-26` (`v3.22.1`: 누적 지식 저장 — 비아핀 경계조건 `+ITD` 1D 텐서화 원리 · `v3.21~v3.22` 용어 정리 · ID 학습 범위 설계 규칙)
+- **누적 지식 1 — 임의 형상·하중각·경계조건 변화의 1D 텐서화 구조 (`wht_hto` API 기준)**:
+  - **하중 각도($\theta$) · 재료($E, \nu$)**: 아핀 분리 가능(`AffineLoadTerm4D`: $\cos\theta\mathbf{f}_x + \sin\theta\mathbf{f}_z$) → 스냅샷 0장 순수 4D 텐서 분리(`Track C / C+ITD`, `solve_parametric_itd_4d`).
+  - **임의 형상(STL/CAD)**: `DesignProblem.from_surface_mesh()`가 직교 H8 배경 격자 + 경계 서브셀 부피분율($\alpha$) + 비음수 HALS CP 분해(`fx, fy, fz`)로 1D 텐서화.
+  - **고정된 임의 BC(롤러/핀)**: `build_separated_bcs_from_fixed_dofs()`가 전체 평면은 1D 강한 Dirichlet로 소거하고 나머지 국소 구속은 Rank-1 1D 페널티 합($\sum \gamma w_x \otimes w_y \otimes w_z$)으로 분해.
+  - **움직이는 BC($\xi_{\text{BC}}$)·곡면·SPCD**: 공간과 파라미터가 얽힌 비아핀 문제이므로 **`+ITD` SDF 블렌딩 ($u = g(\theta) + \phi_{\text{SDF}}(\theta)\,\tilde{u}(\theta)$, 누설 `0.0`)** 으로 경계를 곱셈 분리하고, 내부장 $\tilde{u}$만 1D C-HiDeNN 보간(`ITDParametricSurrogate`, `Track B+ITD`) 또는 Matrix-Free `+ITD` Deflated PCG(`Track A+D+E+ITD`)로 연산.
+- **누적 지식 2 — `v3.21.0~v3.22.0` 핵심 용어 정리**:
+  - **솔버·고속화**: `+ITD`, 진성 A-직교 `Deflated PCG`(`deflation_basis`, `deflation_accept_tol`), `phi > 1e-12`+`isfinite` 가드 / `eigh` 안정 역행렬, 동차 기저(`v = u - g`), `it % 80` 리프레시/드리프트 방지, `solver_mode="auto"` `6,000 DoF` 크로스오버, 직접 LU 보호 가드(`use_beyond_esl`·응력/진동수 `NLopt`·비-ITD `SPCD`), `NLopt st_final`(`in_final_polish`), SIMP 응력 스케일(`e_ratio`), `pgd_modes=0` 공정 비교.
+  - **지표·검증**: `IoU`, `ΔC%`, `u_L2%`, `σ_P99`, `BC 누설`, `3D K (0 B)`, `ID`/`OOD`, 4노트 데이터 누수 → 5노트 무누수 복원.
+  - **Studio/품질**: `θ`/`ξ_BC`/`fixed` vs `roller`, `pasteljet`/`slRho`, `state.compareMode`, `_ACTIVE_JOB_ID` `409` 동시성 가드, `_cmpPreviewSeq`, `P0/P1/P2`, `ruff`/`node --check`/`BOM_FILES: 0`, `227 passed, 2 deselected`.
+- **누적 지식 3 — ID 학습 범위 확장(OOD 차단) 전략과 실전 트랙 선택 기준**:
+  - **1D 변수(`T01`)**: 사전에 범위를 넉넉히 잡아 모든 쿼리를 ID로 커버하는 전략이 매우 유효(`-60°~+60°` 5점 → `-90°~+90°` 7점).
+  - **3대 트레이드오프(현실적 한계)**: ① **2D+ 차원의 저주**($n^d$ 오프라인 비용 폭증), ② **위상최적화(TO) 비선형 부재 점프**(성긴 간격 시 ID 내 `Zero-Shot` 저하), ③ **이산적 조건 변경**(`Pinned→Roller`, 볼트홀/비설계영역/하중 개수 변경 등 본질적 OOD).
+  - **실전 선택 기준**: 1~2변수·고정 범위·10회+ 반복 탐색 → 넓은 ID 범위 `Track B+A+D+E+ITD` (`2.5~4.7×`); 3변수+·신규 모델·구속 변경·소수 회차 → 사전학습 `0초` `Track A+D+E(+ITD)` (`2~4.3×`, `IoU 100.0% / ΔC 0.00%`).
+- **반영 위치**: `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ④`, `§8.2 v3.22.1`) 및 본 누적 로그. (코드 변경 없음, 기준선 `227 passed, 2 CUDA deselected` 유지.)
