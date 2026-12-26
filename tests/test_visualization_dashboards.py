@@ -400,6 +400,7 @@ def test_benchmark_portal_html_assets() -> None:
         repo_root / "outputs" / "stage_t" / "t04_load_position_shift_guide.html",
         repo_root / "outputs" / "stage_t" / "t05_support_bc_change_guide.html",
         repo_root / "outputs" / "stage_t" / "t06_ge_bracket_2d_load_bc_guide.html",
+        repo_root / "outputs" / "stage_t" / "cold_rb_to_vs_fem_guide.html",
     ]
     attr_re = re.compile(r'(?:src|href)="([^"]+)"')
     for page in expected_pages:

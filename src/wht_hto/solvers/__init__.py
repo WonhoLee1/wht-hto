@@ -1,9 +1,11 @@
 from wht_hto.solvers.chidenn_1d_basis import build_1d_element_basis, eval_chidenn_1d_weights
 from wht_hto.solvers.chidenn_td_solver import (
+    PGD_PRESETS,
     CHiDeNNTDSolver3D,
     PGDSolution3D,
     SeparatedOperator3D,
     decompose_load_vector_3d,
+    resolve_pgd_preset,
     solve_pgd_separated_3d,
 )
 from wht_hto.solvers.greedy_rb_surrogate import (
@@ -52,6 +54,7 @@ from wht_hto.solvers.rom_inn_surrogate import (
 )
 
 __all__ = [
+    "PGD_PRESETS",
     "AffineLoadTerm4D",
     "AffineTerm4D",
     "AffineTerm5D",
@@ -89,6 +92,7 @@ __all__ = [
     "morphed_operator_to_separated",
     "nonneg_cp_hals_3d",
     "predict_and_correct_pcg",
+    "resolve_pgd_preset",
     "solve_itd_blended_pcg",
     "solve_morphed_pgd_displacement",
     "solve_parametric_chidenn_td_4d",

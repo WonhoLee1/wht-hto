@@ -111,11 +111,13 @@ from wht_hto.optimization.responses import (
 from wht_hto.optimization.warm_start_bank import WarmStartBank, extract_motion_feature_vector
 from wht_hto.solvers.chidenn_1d_basis import eval_chidenn_1d_weights
 from wht_hto.solvers.chidenn_td_solver import (
+    PGD_PRESETS,
     CHiDeNNTDSolver3D,
     PGDSolution3D,
     SeparatedOperator3D,
     decompose_load_vector_3d,
     elastic_bilinear_3x3,
+    resolve_pgd_preset,
     solve_hybrid_pgd_pcg,
     solve_pgd_separated_3d,
     solve_pure_pgd_als,
@@ -194,6 +196,7 @@ __all__ = [
     "DEFAULT_CMAP_NAME",
     "HAS_IPOPT",
     "MODEL_CATALOG",
+    "PGD_PRESETS",
     "AffineLoadTerm4D",
     "AffineTerm4D",
     "AffineTerm5D",
@@ -313,6 +316,7 @@ __all__ = [
     "parse_surface_mesh_bytes",
     "predict_and_correct_pcg",
     "register_pasteljet_colormap",
+    "resolve_pgd_preset",
     "revolve_schedule",
     "robust_three_field_projections",
     "run_full_transient_audit",

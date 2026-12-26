@@ -284,3 +284,15 @@
   - `T05` (`ξ_BC`+`Roller`): ZS `78.5%/85.9% No-Go` | Warm **`96.0%/0.35%/2.5× Go`** | OOD `0.55`: `66.9%/6.70%` | `Roller`: `65.2%/244.46%`
   - `T06` (`θ×ξ_BC`): ZS `62.7%/135.0% No-Go` | Warm `86.3%/5.57%/4.6× Cond-Go` | OOD `(+60°,0.40)`: `69.8%/51.22%`
 - **품질 게이트**: `59 HTML`, `ruff check src tests examples app` **`0 errors`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`218 passed, 2 deselected in 424.29s`** (`34`개 모듈).
+
+---
+
+### Turn 60 — `2026-12-26` (`v3.19.1`~`v3.20.1`: Stage 약어 기준표 · `Stage T` `ΔC%/IoU` 분석 · `60 HTML` · `11-Track×4-Query` 매트릭스 · `pgd_preset` 3단 · `INN` 용어 분리)
+- **작업 내용**:
+  1. `docs/MASTER_PLAN_PRD_TDD.md` `§4.5`: 전 5개 Stage(`QS`, `H`, `P`, `S`, `D`, `T`, `M`, `Phase`, `R`, `FR`, `F`) 약어 기준표 추가(`v3.19.1`).
+  2. `dev_log/analysis_stage_t_fem_vs_surrogate_20261226.md` & `outputs/stage_t/stage_t_scorecard.md`: 전 18쿼리 부호 포함 `ΔC%`·`IoU` 3대 원인 분해 및 2-Track 실전 권고 정리.
+  3. `examples/stage_t_parametric_to_transfer/build_cold_rb_vs_fem_visual.py` & `examples/benchmark_guides.py`: 60번째 HTML 가이드(`outputs/stage_t/cold_rb_to_vs_fem_guide.html`) 및 `cold_rb_to_vs_fem_comparison.png`, `cold_rb_to_load_angle_tracking.png` 신설(`59→60 HTML`).
+  4. `examples/stage_t_parametric_to_transfer/run_track_matrix_benchmark.py`: 통일 Track 체계 11-Track × 4-Query(`T01 θ=+15°/+75°`, `T06 (+20°,0.22)/(+60°,0.40)`) `Kratos 10.4.4` 실측 비교 및 `track_matrix_comparison.{json,md,png}` 생성.
+  5. `chidenn_td_solver.py`, `api.py`, `examples_catalog.py`, `app/server.py`, `app/static/{index.html,js/main.js}`: `pgd_preset` (`"base" | "balanced" | "refined"`) 3단 프리셋 및 `pgd_refined` 도입(`inn_enhanced` 하위 호환 유지), `INN` 용어를 `Track B (INN-TD)` 전용으로 분리하고 PGD 분해 모드($M$)와 고유진동수 모드($f_k$) 명확히 구분.
+  6. 단위 테스트 +2건(`tests/test_pgd_and_verification.py`, `tests/test_studio_all_in_one.py`) 및 `tests/test_visualization_dashboards.py`(`60 HTML`) 갱신.
+- **검증 게이트**: `60 HTML`, `ruff check src tests examples app` **`All checks passed!`**, `node --check app/static/js/main.js` **`0`**, `BOM_FILES: 0`, `uv run pytest -m "not cuda"` **`220 passed, 2 deselected in 278.11s`** (`34`개 모듈).

@@ -86,7 +86,7 @@ from wht_hto.optimization.responses import (
     evaluate_pnorm_stress_constraint,
     ks_aggregation_with_grad,
 )
-from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
+from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D, resolve_pgd_preset
 from wht_hto.solvers.greedy_rb_surrogate import OnTheFlyRBSpace
 from wht_hto.solvers.itd_sdf_blending import (
     ITDBlendingField,
@@ -1147,6 +1147,8 @@ class DesignProblem:
         pgd_n_modes: int = 12,
         pgd_n_als: int = 4,
         pgd_tol: float = 1e-4,
+        pgd_preset: Literal["base", "balanced", "refined"] | None = None,
+        pgd_refined: bool | None = None,
         inn_enhanced: bool = True,
         use_chidenn: bool = False,
         chidenn_p1_finish: bool = False,
@@ -1276,6 +1278,8 @@ class DesignProblem:
                 pgd_n_modes=pgd_n_modes,
                 pgd_n_als=pgd_n_als,
                 pgd_tol=pgd_tol,
+                pgd_preset=pgd_preset,
+                pgd_refined=pgd_refined,
                 inn_enhanced=inn_enhanced,
                 use_chidenn=use_chidenn,
                 chidenn_p1_finish=chidenn_p1_finish,
@@ -1509,6 +1513,21 @@ class DesignProblem:
             raise ValueError(f"Unsupported solver_mode={solver_mode!r}")
         if (use_chidenn or use_itd_bc) and effective_solver == "fem_3d":
             effective_solver = "hidenn_pcg"
+
+        pgd_cfg = resolve_pgd_preset(
+            pgd_preset,
+            pgd_refined=pgd_refined,
+            inn_enhanced=inn_enhanced,
+            pgd_n_modes=pgd_n_modes,
+            pgd_tol=pgd_tol,
+        )
+        pgd_refined_eff = bool(pgd_cfg["inn_enhanced"])
+        pgd_modes_cfg = int(pgd_cfg["max_modes"])
+        pgd_tol_cfg = float(pgd_cfg["pgd_tol"])
+        pgd_adaptive_cap = bool(pgd_cfg["adaptive_mode_cap"])
+        pgd_bf_passes = int(pgd_cfg["backfit_passes"])
+        pgd_bf_top_k = int(pgd_cfg["backfit_top_k"])
+        pgd_preset_name = pgd_cfg["preset_name"]
 
         use_pgd_td = effective_solver == "hidenn_td"
         use_hybrid_td = effective_solver == "hidenn_pcg"
@@ -1878,11 +1897,14 @@ class DesignProblem:
                     pgd_sol = td_solver.solve_pure_pgd_als(
                         op_td,
                         f_tot,
-                        max_modes=min(pgd_n_modes, 8) if fast_iter else pgd_n_modes,
+                        max_modes=min(pgd_modes_cfg, 8) if fast_iter else pgd_modes_cfg,
                         n_als=min(pgd_n_als, 3) if fast_iter else pgd_n_als,
-                        pgd_tol=max(pgd_tol, 1e-3) if fast_iter else pgd_tol,
+                        pgd_tol=max(pgd_tol_cfg, 1e-3) if fast_iter else pgd_tol_cfg,
                         fixed_dofs=None if is_default_x0_fixed else fixed_dofs,
-                        inn_enhanced=inn_enhanced,
+                        inn_enhanced=pgd_refined_eff,
+                        adaptive_mode_cap=pgd_adaptive_cap,
+                        backfit_passes=pgd_bf_passes,
+                        backfit_top_k=pgd_bf_top_k,
                     )
                     u = pgd_sol.reconstruct_u_glob()
                     last_pgd_modes = int(pgd_sol.n_modes)
@@ -2753,7 +2775,9 @@ class DesignProblem:
                 "solver_mode": solver_mode,
                 "effective_solver": effective_solver,
                 "effective_solver_mode": effective_solver,
-                "inn_enhanced": bool(inn_enhanced),
+                "pgd_preset": pgd_preset_name,
+                "pgd_refined": pgd_refined_eff,
+                "inn_enhanced": pgd_refined_eff,
                 "use_chidenn": bool(use_chidenn),
                 "chidenn_p1_finish": bool(chidenn_p1_finish),
                 "use_itd_bc": bool(itd_active),

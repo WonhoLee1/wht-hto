@@ -286,3 +286,33 @@ def test_kratos_only_runner_maxdim_penalty_reduces_thickness() -> None:
     assert abs(res_con.maxdim_penalty - float(compute_maxdim_penalty_with_grad(res_con.rho_3d, max_radius_voxels=r_vox)[0])) < 1e-12
     assert pen_unc > 0.02
     assert res_con.maxdim_penalty < pen_unc
+
+
+def test_pgd_presets_and_legacy_alias() -> None:
+    """Verify resolve_pgd_preset (base/balanced/refined) and DesignProblem.solve(pgd_preset=...)."""
+    from wht_hto import PGD_PRESETS, resolve_pgd_preset
+
+    assert set(PGD_PRESETS.keys()) == {"base", "balanced", "refined"}
+    p_base = resolve_pgd_preset("base")
+    p_bal = resolve_pgd_preset("balanced")
+    p_ref = resolve_pgd_preset("refined")
+    assert p_base["inn_enhanced"] is False and p_base["backfit_passes"] == 0 and p_base["max_modes"] == 12
+    assert p_bal["inn_enhanced"] is True and p_bal["backfit_passes"] == 1 and p_bal["backfit_top_k"] == 3 and p_bal["max_modes"] == 16
+    assert p_ref["inn_enhanced"] is True and p_ref["backfit_passes"] == 2 and p_ref["backfit_top_k"] == 6 and p_ref["max_modes"] == 24
+    # Legacy alias fallback when pgd_preset is None
+    assert resolve_pgd_preset(None, pgd_refined=False)["inn_enhanced"] is False
+    assert resolve_pgd_preset(None, inn_enhanced=True)["backfit_passes"] == 2
+
+    with pytest.raises(ValueError, match="Unsupported pgd_preset"):
+        resolve_pgd_preset("invalid")
+
+    prob = (
+        DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=180.0, Ly=60.0, Lz=60.0)
+        .add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -1000.0)))
+    )
+    res = prob.solve(vol_frac=0.45, n_iter=3, optimizer="oc", solver_mode="hidenn_td", pgd_preset="balanced")
+    assert res.metadata["effective_solver"] == "hidenn_td"
+    assert res.metadata["pgd_preset"] == "balanced"
+    assert res.metadata["pgd_refined"] is True
+    assert res.metadata["inn_enhanced"] is True
+    assert np.isfinite(res.compliance_history[-1])

@@ -28,7 +28,7 @@
         <option value="orbit">Orbit</option>
       </select>
       <span class="toolbar-sep"></span>
-      <a class="tb-btn" id="btnPortal" href="/portal/index.html" target="_blank" style="text-decoration:none" title="전 벤치마크 오프라인 해설 포털 (59 HTML)">📊 검증 포털</a>
+      <a class="tb-btn" id="btnPortal" href="/portal/index.html" target="_blank" style="text-decoration:none" title="전 벤치마크 오프라인 해설 포털 (60 HTML)">📊 검증 포털</a>
       <button class="tb-btn" id="btnTheme" type="button" title="라이트/다크 테마 전환">☀ Light</button>
     </div>
   </header>
@@ -301,20 +301,29 @@
               <label>물리 솔버</label>
               <select id="solverMode">
                 <option value="auto" selected>Auto (자동)</option>
-                <option value="fem_3d">3D FEM</option>
-                <option value="hidenn_pcg">HiDeNN-PCG (0 B K)</option>
-                <option value="hidenn_td">HiDeNN-TD (1D PGD)</option>
+                <option value="hidenn_pcg">Track A (PCG) — 0 B K (RB-TO 추천)</option>
+                <option value="fem_3d">Track FEM — 3D FEM</option>
+                <option value="hidenn_td">Track A (TD) — 1D PGD 분리</option>
               </select>
             </div>
           </div>
+          <div id="pgdPresetRow" class="mt6" style="display:none">
+            <label title="1D PGD 텐서 분해 모드(M) 정확도-속도 프리셋 (고유진동수 모드와 별개)">1D PGD 프리셋 (Track A TD)</label>
+            <select id="pgdPreset">
+              <option value="balanced" selected>TD-Balanced (균형·권장: M≤16, 1×Top-3)</option>
+              <option value="base">TD-Base (원 논문·고속: M≤12, Back-Fit 없음)</option>
+              <option value="refined">TD-Refined (최고 정밀: M≤24, 2×Top-6)</option>
+            </select>
+          </div>
           <div class="chk-grid mt6">
             <label class="chk-row"><input id="chkChidenn" type="checkbox" /> C-HiDeNN 패치 (p=2)</label>
-            <label class="chk-row" title="Immersed Tensor Decomposition SDF 블렌딩으로 구속/SPCD 경계 누설 0.0 보장 (Matrix-Free PCG)"><input id="chkItdBc" type="checkbox" /> +ITD 강제 BC (누설 0, PCG)</label>
-            <label class="chk-row" title="H17 Layer 2: Data-Free On-the-Fly Deflated/Recycled PCG (hidenn_pcg 사용 시 PCG 반복수 ~48% 절감)"><input id="chkRbRecycle" type="checkbox" /> Deflated RB-TO 가속 (H17)</label>
+            <label class="chk-row" title="Immersed Tensor Decomposition SDF 블렌딩으로 곡면/홀/SPCD 경계 누설 0.0 보장 (직교 고정면만 있으면 미선택이 더 빠름)"><input id="chkItdBc" type="checkbox" /> +ITD 강제 BC (곡면/CAD 누설 0)</label>
+            <label class="chk-row" title="Track A+D+E: 사전학습 0초 · On-the-Fly Deflated/Recycled PCG (PCG 반복수 ~48% 절감, IoU 100%)"><input id="chkRbRecycle" type="checkbox" /> Track A+D+E 가속 (Deflated RB-TO)</label>
             <label class="chk-row"><input id="chkFastIter" type="checkbox" checked /> 반복 가속 (Fast HiDeNN)</label>
             <label class="chk-row"><input id="chkInertiaSens" type="checkbox" checked /> 관성 민감도 포함</label>
           </div>
           <div class="hint mt4">
+            <a href="/portal/stage_t/cold_rb_to_vs_fem_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ 통일 Track 체계 10종 비교 · 원 논문 매핑 리포트</a><br />
             <a href="/portal/stage0/h17_to_accel_3layer_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ H17 3계층 TO 가속 시각화 리포트 열기</a>
           </div>
         </div>

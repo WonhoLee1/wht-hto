@@ -135,7 +135,22 @@ def _write_scorecard_md(md_path: Path, sc: dict[str, Any]) -> Path:
             f"| **{wm_iou:.1f}% / {wm_err:.2f}% / {wm_sp:.1f}×** "
             f"| {r['avg_n_be_warm'] if r['avg_n_be_warm'] > 0 else 'N/A'} |"
         )
-    lines.append("")
+    lines.extend([
+        "",
+        "## 형상 일치도(`IoU`) 차이 원인 해석 & 실무 추천 방식",
+        "",
+        "> 상세 부호 포함 `ΔC%` 전 18개 쿼리 대조표: [analysis_stage_t_fem_vs_surrogate_20261226.md](../../dev_log/analysis_stage_t_fem_vs_surrogate_20261226.md)",
+        "",
+        "- **(A) 비볼록 다중 국소해 분기 (`IoU`↓, `ΔC < 0%` 동등·우세)**: 초기해/경로 차이로 다른 트러스 분기에 수렴한 정상 현상 (`T01 θ=-45°` `69.3% / -4.77%`, `T03 α=0.65` `88.9% / -9.39%`, `T04 ξ_L=0.12` `71.2% / -21.60%`).",
+        "- **(B) Zero-Shot 보간 고스팅/회색화 (`IoU`↓, `Mnd`↑, `ΔC >> 0%`)**: 0회 보간 근사 오차(`Go 0/6`) — 초기 시드 전용.",
+        "- **(C) OOD 외삽·이산 구속 전환 시드 고착 (`IoU`↓, `ΔC >> 0%`)**: 단기 보정(`8`회) 부족으로 발생한 진짜 열세 (`T01 +75°` `+37.56%`, `T05 Roller` `+244.46%`, `T06 +60°` `+51.22%`).",
+        "",
+        "| 우선순위 | 추천 방식 | 동등성 (vs `Cold fem_3d`) | 속도 이득 | 권장 적용 범위 |",
+        "| :---: | :--- | :--- | :--- | :--- |",
+        "| **1순위** | **`Cold RB-TO`** (`hidenn_pcg` + `use_rb_recycle` + `use_itd_bc`) | **`IoU 100.0% / ΔC 0.00%` (`0 B 3D K`)** | `T06 2.3~2.4×` · `S10~S15 1.3~4.3×` | 범용 기본, 신규 모델, OOD, 구속 전환 |",
+        "| **2순위** | **`Warm+RB-TO+ITD`** (`ParametricTOSurrogate`) | ID `IoU 85~96%` / `ΔC -9.4~+4.3%` | **`1.8~4.6×`** (`N_be=5~10회`) | ID 연속 하중·지지 위치 다회 반복 탐색 |",
+        "",
+    ])
     md_path.write_text("\n".join(lines), encoding="utf-8")
     return md_path
 

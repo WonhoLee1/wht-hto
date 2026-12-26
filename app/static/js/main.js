@@ -1190,6 +1190,7 @@ function buildRunPayload() {
     max_stress_mpa: $("chkMaxStress").checked ? +(parseFloat($("maxStressMpa").value) || 250.0) : null,
     optimizer: $("optimizer").value,
     solver_mode: $("solverMode").value,
+    pgd_preset: $("pgdPreset") ? $("pgdPreset").value : "balanced",
     use_chidenn: $("chkChidenn").checked,
     use_itd_bc: $("chkItdBc").checked,
     use_rb_recycle: $("chkRbRecycle") ? $("chkRbRecycle").checked : false,
@@ -1595,6 +1596,14 @@ async function init() {
         }
       };
     }
+
+    // Toggle 1D PGD preset selector only when Track A (TD) is selected
+    const syncPgdPresetRow = () => {
+      const row = $("pgdPresetRow");
+      if (row) row.style.display = $("solverMode").value === "hidenn_td" ? "" : "none";
+    };
+    $("solverMode").addEventListener("change", syncPgdPresetRow);
+    syncPgdPresetRow();
 
     // Initial load: representative model M01 with analysisType = "static" default (Req 8)
     applyModelSelection("M01", false);

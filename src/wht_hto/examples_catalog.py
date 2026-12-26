@@ -231,6 +231,7 @@ def preview_model_geometry(
     nz: int | None = None,
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
+    pgd_preset: Literal["base", "balanced", "refined"] | None = None,
     use_chidenn: bool = False,
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
     fast_iter: bool = False,
@@ -537,6 +538,7 @@ def run_interactive_to_job(
     nz: int | None = None,
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
+    pgd_preset: Literal["base", "balanced", "refined"] | None = None,
     use_chidenn: bool = False,
     use_itd_bc: bool = False,
     use_rb_recycle: bool = False,
@@ -645,6 +647,7 @@ def run_interactive_to_job(
         aggregation=aggregation,
         optimizer=optimizer,
         solver_mode=solver_mode,
+        pgd_preset=pgd_preset,
         use_chidenn=use_chidenn,
         use_itd_bc=use_itd_bc,
         use_rb_recycle=use_rb_recycle,
@@ -663,6 +666,8 @@ def run_interactive_to_job(
     payload = result.to_web_payload(asdict(preset), analysis_type=analysis_type)
     payload["solver_info"] = {
         "effective_solver": result.metadata.get("effective_solver", solver_mode),
+        "pgd_preset": result.metadata.get("pgd_preset"),
+        "pgd_refined": bool(result.metadata.get("pgd_refined", False)),
         "optimizer": result.metadata.get("constraints", {}).get("optimizer", optimizer),
         "dynamic_method": dynamic_method,
         "use_chidenn": bool(use_chidenn),

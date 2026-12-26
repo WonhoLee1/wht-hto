@@ -21,7 +21,7 @@ def test_portal_summary_and_static_mount() -> None:
     assert summary["h17_url"] == "/portal/stage0/h17_to_accel_3layer_guide.html"
     assert isinstance(summary["n_html"], int)
     if summary["available"]:
-        assert summary["n_html"] >= 59
+        assert summary["n_html"] >= 60
         assert summary["n_stage0_benchmarks"] >= 17
         assert summary["n_stage_p_benchmarks"] >= 12
 
@@ -103,3 +103,24 @@ def test_studio_parametric_sweep_track_e_and_track_d() -> None:
     assert res_d["bc_leakage_after"] == 0.0
     assert res_d["u_rel_l2_after"] < 1e-4
     assert res_d["portal_url"].endswith("h15_track_d_sweep_guide.html")
+
+
+def test_studio_pgd_preset_forwarding() -> None:
+    """Studio forwards pgd_preset='balanced' when solver_mode='hidenn_td'."""
+    req = RunJobRequest(
+        model_id="M01",
+        analysis_type="static",
+        nx=6,
+        ny=3,
+        nz=3,
+        n_iter=2,
+        vol_frac=0.45,
+        optimizer="oc",
+        solver_mode="hidenn_td",
+        pgd_preset="balanced",
+    )
+    payload, res_obj, _ = _execute_request_core(req)
+    assert payload["solver_info"]["effective_solver"] == "hidenn_td"
+    assert payload["solver_info"]["pgd_preset"] == "balanced"
+    assert payload["solver_info"]["pgd_refined"] is True
+    assert res_obj.metadata["pgd_preset"] == "balanced"

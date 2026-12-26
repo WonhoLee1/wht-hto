@@ -702,6 +702,79 @@ def elastic_bilinear_3x3(
     return B
 
 
+PGD_PRESETS: dict[str, dict[str, Any]] = {
+    "base": {
+        "label": "TD-Base (원 논문·고속)",
+        "inn_enhanced": False,
+        "adaptive_mode_cap": False,
+        "max_modes": 12,
+        "pgd_tol": 1e-3,
+        "backfit_passes": 0,
+        "backfit_top_k": 0,
+    },
+    "balanced": {
+        "label": "TD-Balanced (균형·권장)",
+        "inn_enhanced": True,
+        "adaptive_mode_cap": False,
+        "max_modes": 16,
+        "pgd_tol": 2e-3,
+        "backfit_passes": 1,
+        "backfit_top_k": 3,
+    },
+    "refined": {
+        "label": "TD-Refined (최고 정밀)",
+        "inn_enhanced": True,
+        "adaptive_mode_cap": True,
+        "max_modes": 24,
+        "pgd_tol": 1e-4,
+        "backfit_passes": 2,
+        "backfit_top_k": 6,
+    },
+}
+
+
+def resolve_pgd_preset(
+    pgd_preset: str | None = None,
+    *,
+    pgd_refined: bool | None = None,
+    inn_enhanced: bool = True,
+    pgd_n_modes: int = 12,
+    pgd_tol: float = 1e-4,
+) -> dict[str, Any]:
+    """Resolve user-friendly ``pgd_preset`` (``base`` | ``balanced`` | ``refined``) with legacy fallback.
+
+    Args:
+        pgd_preset: High-level 1D PGD accuracy/speed preset (``None`` keeps legacy parameters).
+        pgd_refined: Preferred replacement alias for ``inn_enhanced`` when ``pgd_preset is None``.
+        inn_enhanced: Legacy boolean flag preserved for backward compatibility.
+        pgd_n_modes: Legacy maximum PGD decomposition modes ``M``.
+        pgd_tol: Legacy relative energy increment stopping tolerance.
+
+    Returns:
+        Dictionary with resolved ``preset_name``, ``inn_enhanced``, ``adaptive_mode_cap``,
+        ``max_modes``, ``pgd_tol``, ``backfit_passes``, and ``backfit_top_k``.
+    """
+    if pgd_preset is not None:
+        key = str(pgd_preset).strip().lower()
+        if key not in PGD_PRESETS:
+            raise ValueError(f"Unsupported pgd_preset={pgd_preset!r}; choose from {tuple(PGD_PRESETS.keys())}.")
+        cfg = dict(PGD_PRESETS[key])
+        cfg["preset_name"] = key
+        return cfg
+
+    refined_eff = bool(pgd_refined) if pgd_refined is not None else bool(inn_enhanced)
+    return {
+        "preset_name": None,
+        "label": "TD-Refined (Legacy)" if refined_eff else "TD-Base (Legacy)",
+        "inn_enhanced": refined_eff,
+        "adaptive_mode_cap": True,
+        "max_modes": int(pgd_n_modes),
+        "pgd_tol": float(pgd_tol),
+        "backfit_passes": 2 if refined_eff else 0,
+        "backfit_top_k": 6 if refined_eff else 0,
+    }
+
+
 def solve_pure_pgd_als(
     op: SeparatedOperator3D,
     f_glob: np.ndarray,
@@ -723,6 +796,8 @@ def solve_pure_pgd_als(
     seed: int = 7,
     inn_enhanced: bool = False,
     adaptive_mode_cap: bool = True,
+    backfit_passes: int = 2,
+    backfit_top_k: int = 6,
 ) -> PGDSolution3D:
     """Solve 3D linear elasticity purely via 1D-separated PGD-ALS (zero 3D matrix assembly).
 
@@ -1019,15 +1094,15 @@ def solve_pure_pgd_als(
         prev_c = c_pgd
 
     m_tot = len(Xs)
-    # INN/VSNA 2-pass top-6 Back-Fitting re-sweep guarded by strict variational monotonicity
-    if inn_enhanced and m_tot >= 2:
+    # Configurable PGD-Refined Back-Fitting re-sweep guarded by strict variational monotonicity
+    if inn_enhanced and m_tot >= 2 and backfit_passes > 0 and backfit_top_k > 0:
         old_e = float(energy_history[-1])
-        for _pass in range(2):
+        for _pass in range(int(backfit_passes)):
             mode_energy = np.array(
                 [abs(float(alpha_cur[k] @ rhs_blocks[k])) for k in range(m_tot)],
                 dtype=np.float64,
             )
-            top_ids = [int(k) for k in np.argsort(-mode_energy)[: min(6, m_tot)]]
+            top_ids = [int(k) for k in np.argsort(-mode_energy)[: min(int(backfit_top_k), m_tot)]]
             pass_accepted = 0
             for k in top_ids:
                 X_old, Y_old, Z_old = Xs[k], Ys[k], Zs[k]
@@ -1604,8 +1679,10 @@ class CHiDeNNTDSolver3D:
         seed: int = 7,
         inn_enhanced: bool = False,
         adaptive_mode_cap: bool = True,
+        backfit_passes: int = 2,
+        backfit_top_k: int = 6,
     ) -> PGDSolution3D:
-        """Solve 3D linear elasticity purely via 1D PGD-ALS with optional INN/VSNA enhancements."""
+        """Solve 3D linear elasticity purely via 1D PGD-ALS with optional PGD-Refined enhancements."""
         fx_comp, fy_comp, fz_comp, penalties = self._decompose_bcs(
             fixed_x_nodes, fixed_y_nodes, fixed_z_nodes, fixed_dofs, penalty_scale
         )
@@ -1629,6 +1706,8 @@ class CHiDeNNTDSolver3D:
             seed=seed,
             inn_enhanced=inn_enhanced,
             adaptive_mode_cap=adaptive_mode_cap,
+            backfit_passes=backfit_passes,
+            backfit_top_k=backfit_top_k,
         )
 
     def solve_hybrid_pgd_pcg(
