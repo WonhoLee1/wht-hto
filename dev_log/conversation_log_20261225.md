@@ -353,3 +353,18 @@
   3. `app/static/index.html` · `app/static/js/main.js`: `#chkPcRb`, `+PC+RB 가속`, `+PC (Predict-Correct +ITD)` / `+RB (Greedy RB)` 라벨 반영.
   4. `run_track_matrix_benchmark.py --render-from-json` + `benchmark_guides.py` (`60 HTML`) + `MASTER_PLAN_PRD_TDD.md` (`§4.5.3`, `§8.2 v3.23.0`) + `AGENTS.md` + `README.md`.
   5. 테스트 3개 파일(`test_studio_track_compare.py`, `test_studio_all_in_one.py`, `test_track_d_and_itd_integration.py`)에 `use_pc_rb`, 충돌 검증, 별칭 매핑 검증 추가.
+
+---
+
+### Turn 65 — `2026-12-26` (`v3.24.0`: 정확 그래프 컬러링 `+ITD` 순수 PGD-ALS 신설 및 `13-Track` 실측 비교)
+- **사용자 요청**: 순수 `-TD`와 `+ITD`를 혼합하고 모드 수를 늘린 조건(`M=48`)도 `_pcg`(`Track A+PC+RB+ITD`)와 동일 벤치마크에 포함해 실측 비교.
+- **작업 내용**:
+  1. `src/wht_hto/solvers/itd_sdf_blending.py`: `solve_itd_pure_pgd_als` 신설(`0 B 3D K`, CP 오차 `0.0`, exact graph-colored banded 1D assembly `stride=min(2*bw+1, n_axis)`, `scipy.linalg.solve(..., assume_a='sym')`, `3M×3M` `eigh` Galerkin, 단조 back-fit, `0.0` BC 누설, FP64). `solvers/__init__.py` · `__init__.py` export.
+  2. `src/wht_hto/api.py` · `src/wht_hto/studio_track_compare.py` · `app/static/index.html`: `solver_mode="hidenn_td", use_itd_bc=True` 경로 및 Studio `[Track 비교]` 체크박스(`track_a_td_bal_itd`, `track_a_td_high_itd`) 연동.
+  3. `examples/stage_t_parametric_to_transfer/run_track_matrix_benchmark.py --add-td-itd` (`Kratos 10.4.4`):
+     - `T01 ID (+15°)`: `TD-Bal+ITD` `23.58s (0.21×, +6.64%, 86.7%)`, `TD-High48+ITD` `62.86s (0.08×, +2.64%, 90.2%)` vs `A+PC+RB+ITD` `3.57s (1.38×, 0.00%, 100.0%)`
+     - `T01 OOD (+75°)`: `TD-Bal+ITD` `21.80s (0.23×, +32.08%, 80.0%)`, `TD-High48+ITD` `62.19s (0.08×, +6.51%, 89.8%)` vs `A+PC+RB+ITD` `2.31s (2.21×, 0.00%, 100.0%)`
+     - `T06 ID (+20°, 0.22)`: `TD-Bal+ITD` `27.34s (0.27×, +2.20%, 97.1%)`, `TD-High48+ITD` `76.79s (0.10×, +0.00%, 99.6%)` vs `A+PC+RB+ITD` `2.49s (2.99×, 0.00%, 100.0%)`
+     - `T06 OOD (+60°, 0.40)`: `TD-Bal+ITD` `32.29s (0.25×, -0.71%, 96.7%)`, `TD-High48+ITD` `78.87s (0.10×, +0.08%, 99.6%)` vs `A+PC+RB+ITD` `2.89s (2.76×, 0.00%, 100.0%)`
+     - 전 쿼리 `BC 누설 = 0.0`, `Conn = OK`. 결론: `+ITD` + `M=48`은 순수 `-TD` 정확도 격차를 크게 해소(`T06 IoU 99.6%`)하나, CPU에서는 `Track A+PC+RB+ITD` 대비 **`17.6~30.8×` 느림**.
+  4. 독립 `Gemini Neon (High)` 코드 리뷰 (`0 P0, 0 P1, 6 P2`) 전수 반영 및 `60 HTML` 포털·문서 동기화.

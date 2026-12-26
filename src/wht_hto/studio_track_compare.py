@@ -27,6 +27,7 @@ from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D, resolve_pgd_pre
 from wht_hto.solvers.itd_sdf_blending import (
     build_itd_blending_from_fixed_dofs,
     solve_itd_blended_pcg,
+    solve_itd_pure_pgd_als,
 )
 from wht_hto.verification.connectivity_gate import check_and_clean_connectivity
 
@@ -39,6 +40,8 @@ FE_TRACK_KEYS: tuple[str, ...] = (
     "track_a_td_base",
     "track_a_td_balanced",
     "track_a_td_refined",
+    "track_a_td_bal_itd",
+    "track_a_td_high_itd",
     "track_a_pcg",
     "track_a_pcg_itd",
 )
@@ -48,6 +51,8 @@ TO_TRACK_KEYS: tuple[str, ...] = (
     "track_a_td_base",
     "track_a_td_balanced",
     "track_a_td_refined",
+    "track_a_td_bal_itd",
+    "track_a_td_high_itd",
     "track_a_pcg",
     "track_a_pc_rb",
     "track_a_pc_rb_itd",
@@ -63,6 +68,8 @@ TRACK_LABELS: dict[str, str] = {
     "track_a_td_base": "Track A (TD-Base)",
     "track_a_td_balanced": "Track A (TD-Balanced)",
     "track_a_td_refined": "Track A (TD-Refined)",
+    "track_a_td_bal_itd": "Track A (TD-Balanced)+ITD",
+    "track_a_td_high_itd": "Track A (TD-High48)+ITD",
     "track_a_pcg": "Track A (PCG)",
     "track_a_pcg_itd": "Track A (PCG)+ITD",
     "track_a_pc_rb": "Track A+PC+RB",
@@ -558,6 +565,33 @@ def run_studio_track_comparison(
                 u_sol = pgd_sol.reconstruct_u_glob()
                 elapsed = float(time.perf_counter() - t0)
                 pgd_modes = int(pgd_sol.n_modes)
+            elif tk in ("track_a_td_bal_itd", "track_a_td_high_itd"):
+                is_high = tk == "track_a_td_high_itd"
+                t0 = time.perf_counter()
+                blending = build_itd_blending_from_fixed_dofs(
+                    fixed_dofs,
+                    mesh.nnx,
+                    mesh.nny,
+                    mesh.nnz,
+                    mesh.coords,
+                    delta_mm=max(mesh.dx, mesh.dy, mesh.dz),
+                    profile="tanh",
+                )
+                itd_pgd_sol = solve_itd_pure_pgd_als(
+                    td,
+                    e_3d,
+                    f_glob,
+                    blending,
+                    max_modes=48 if is_high else 16,
+                    n_als=3,
+                    pgd_tol=1e-4 if is_high else 2e-3,
+                    backfit_passes=1,
+                    backfit_top_k=4 if is_high else 3,
+                    inn_enhanced=True,
+                )
+                u_sol = itd_pgd_sol.reconstruct_u_glob()
+                elapsed = float(time.perf_counter() - t0)
+                pgd_modes = int(itd_pgd_sol.n_modes)
             elif tk == "track_a_pcg":
                 t0 = time.perf_counter()
                 hyb_sol = td.solve_hybrid_pgd_pcg(
@@ -689,6 +723,19 @@ def run_studio_track_comparison(
                 solve_kw.update({"solver_mode": "hidenn_td", "pgd_preset": "balanced"})
             elif tk == "track_a_td_refined":
                 solve_kw.update({"solver_mode": "hidenn_td", "pgd_preset": "refined"})
+            elif tk == "track_a_td_bal_itd":
+                solve_kw.update({"solver_mode": "hidenn_td", "pgd_preset": "balanced", "use_itd_bc": True, "fast_iter": False})
+            elif tk == "track_a_td_high_itd":
+                solve_kw.update({
+                    "solver_mode": "hidenn_td",
+                    "pgd_preset": None,
+                    "pgd_n_modes": 48,
+                    "pgd_n_als": 3,
+                    "pgd_tol": 1e-4,
+                    "pgd_refined": True,
+                    "use_itd_bc": True,
+                    "fast_iter": False,
+                })
             elif tk == "track_a_pcg":
                 solve_kw.update({"solver_mode": "hidenn_pcg", "use_pc_rb": False, "use_itd_bc": False})
             elif tk == "track_a_pc_rb":
@@ -717,7 +764,11 @@ def run_studio_track_comparison(
             leak: float | None = (
                 0.0
                 if tk == "track_fem"
-                else (float(res_obj.metadata.get("itd_bc_leakage", 0.0)) if tk == "track_a_pc_rb_itd" else None)
+                else (
+                    float(res_obj.metadata.get("itd_bc_leakage", 0.0))
+                    if tk in ("track_a_pc_rb_itd", "track_a_td_bal_itd", "track_a_td_high_itd")
+                    else None
+                )
             )
             pcg_it = int(res_obj.metadata.get("total_pcg_iters", 0))
             pgd_m = int(res_obj.metadata.get("pgd_modes") or 0)

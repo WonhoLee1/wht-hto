@@ -92,6 +92,7 @@ from wht_hto.solvers.itd_sdf_blending import (
     ITDBlendingField,
     build_itd_blending_from_fixed_dofs,
     solve_itd_blended_pcg,
+    solve_itd_pure_pgd_als,
 )
 from wht_hto.verification.connectivity_gate import ConnectivityReport, check_and_clean_connectivity
 from wht_hto.verification.surrogate_gap_check import SurrogateGapReport, evaluate_surrogate_gap
@@ -1563,7 +1564,7 @@ class DesignProblem:
 
         use_pgd_td = effective_solver == "hidenn_td"
         use_hybrid_td = effective_solver == "hidenn_pcg"
-        itd_active = bool(use_itd_bc and use_hybrid_td)
+        itd_active = bool(use_itd_bc and (use_hybrid_td or use_pgd_td))
         itd_blending_cache: dict[str, ITDBlendingField] = {}
         last_itd_leakage: float = 0.0
         p1_finish_active = bool(chidenn_p1_finish and use_chidenn and total_iters >= 10)
@@ -1805,7 +1806,7 @@ class DesignProblem:
 
             op_td = None
             if (use_pgd_td or use_hybrid_td) and td_solver is not None:
-                op_needed = use_pgd_td or ((not itd_active) and (not prev_u_cache))
+                op_needed = (use_pgd_td and not itd_active) or ((not itd_active) and (not prev_u_cache))
                 if op_needed:
                     op_td = td_solver.build_separated_operator(
                         E_3d,
@@ -1866,49 +1867,70 @@ class DesignProblem:
                                 elem_vol_frac=self.elem_vol_frac,
                             )
                             itd_blending_cache["__default_fixed__"] = blending_case
-                    u_prev_case = prev_u_cache.get(cspec["name"])
-                    is_final_polish = bool(in_final_polish or global_it >= total_iters - 2)
-                    if fast_iter and not is_final_polish:
-                        max_it_pcg = 250
-                        pcg_tol_eff = 1e-5
-                    elif is_final_polish:
-                        max_it_pcg = (400 if u_prev_case is not None else 700) if active_chidenn else 1000
-                        pcg_tol_eff = 1e-7
+                    if use_pgd_td:
+                        itd_sol = solve_itd_pure_pgd_als(
+                            td_solver,
+                            E_3d,
+                            f_tot,
+                            blending_case,
+                            max_modes=min(pgd_modes_cfg, 8) if fast_iter else pgd_modes_cfg,
+                            n_als=min(pgd_n_als, 3) if fast_iter else pgd_n_als,
+                            pgd_tol=max(pgd_tol_cfg, 1e-3) if fast_iter else pgd_tol_cfg,
+                            backfit_passes=pgd_bf_passes,
+                            backfit_top_k=pgd_bf_top_k,
+                            inn_enhanced=pgd_refined_eff,
+                        )
+                        u = itd_sol.reconstruct_u_glob()
+                        last_cp_rel_err = 0.0
+                        last_cp_rank = 0
+                        last_pgd_modes = int(itd_sol.n_modes)
+                        last_backfit_accepted = int(itd_sol.backfit_accepted)
+                        last_pcg_iters = 0
+                        prev_u_cache[cspec["name"]] = u
                     else:
-                        max_it_pcg = (350 if u_prev_case is not None else 600) if active_chidenn else 900
-                        pcg_tol_eff = 1e-6
-                    rb_free_mask = blending_case.phi_3d.ravel() > 0.0
-                    rb_obj: OnTheFlyRBSpace | None = None
-                    defl_mat_itd: np.ndarray | None = None
-                    defl_acc_tol_itd: float | None = None
-                    if use_rb_recycle_eff and cspec["kind"] != "spcd":
-                        rb_obj = rb_spaces.setdefault(cspec["name"], OnTheFlyRBSpace(max_basis=rb_max_basis))
-                        rb_total_solves += 1
-                        defl_mat_itd = rb_obj.get_basis_matrix()
-                        if defl_mat_itd is not None:
-                            total_rb_matvecs += int(defl_mat_itd.shape[0])
-                            defl_acc_tol_itd = min(rb_tol, 1e-5) if is_final_polish else rb_tol
-                    itd_sol = solve_itd_blended_pcg(
-                        td_solver,
-                        E_3d,
-                        f_tot,
-                        blending_case,
-                        pcg_tol=pcg_tol_eff,
-                        max_pcg_iter=max_it_pcg,
-                        u_init=u_prev_case,
-                        deflation_basis=defl_mat_itd,
-                        deflation_accept_tol=defl_acc_tol_itd,
-                    )
-                    u = itd_sol.reconstruct_u_glob()
-                    last_pcg_iters = int(itd_sol.pcg_iters)
-                    total_pcg_iters += last_pcg_iters
-                    pcg_iters_history.append(last_pcg_iters)
-                    if rb_obj is not None:
-                        if last_pcg_iters == 0 and defl_mat_itd is not None:
-                            rb_fast_accepts += 1
+                        u_prev_case = prev_u_cache.get(cspec["name"])
+                        is_final_polish = bool(in_final_polish or global_it >= total_iters - 2)
+                        if fast_iter and not is_final_polish:
+                            max_it_pcg = 250
+                            pcg_tol_eff = 1e-5
+                        elif is_final_polish:
+                            max_it_pcg = (400 if u_prev_case is not None else 700) if active_chidenn else 1000
+                            pcg_tol_eff = 1e-7
                         else:
-                            rb_obj.push(u, rb_free_mask)
-                    prev_u_cache[cspec["name"]] = u
+                            max_it_pcg = (350 if u_prev_case is not None else 600) if active_chidenn else 900
+                            pcg_tol_eff = 1e-6
+                        rb_free_mask = blending_case.phi_3d.ravel() > 0.0
+                        rb_obj: OnTheFlyRBSpace | None = None
+                        defl_mat_itd: np.ndarray | None = None
+                        defl_acc_tol_itd: float | None = None
+                        if use_rb_recycle_eff and cspec["kind"] != "spcd":
+                            rb_obj = rb_spaces.setdefault(cspec["name"], OnTheFlyRBSpace(max_basis=rb_max_basis))
+                            rb_total_solves += 1
+                            defl_mat_itd = rb_obj.get_basis_matrix()
+                            if defl_mat_itd is not None:
+                                total_rb_matvecs += int(defl_mat_itd.shape[0])
+                                defl_acc_tol_itd = min(rb_tol, 1e-5) if is_final_polish else rb_tol
+                        itd_sol = solve_itd_blended_pcg(
+                            td_solver,
+                            E_3d,
+                            f_tot,
+                            blending_case,
+                            pcg_tol=pcg_tol_eff,
+                            max_pcg_iter=max_it_pcg,
+                            u_init=u_prev_case,
+                            deflation_basis=defl_mat_itd,
+                            deflation_accept_tol=defl_acc_tol_itd,
+                        )
+                        u = itd_sol.reconstruct_u_glob()
+                        last_pcg_iters = int(itd_sol.pcg_iters)
+                        total_pcg_iters += last_pcg_iters
+                        pcg_iters_history.append(last_pcg_iters)
+                        if rb_obj is not None:
+                            if last_pcg_iters == 0 and defl_mat_itd is not None:
+                                rb_fast_accepts += 1
+                            else:
+                                rb_obj.push(u, rb_free_mask)
+                        prev_u_cache[cspec["name"]] = u
                     mask_c = blending_case.phi_3d.ravel() <= 0.0
                     if np.any(mask_c):
                         leak_c = float(np.max(np.abs(u[mask_c] - blending_case.lift_g_3d.ravel()[mask_c])))
@@ -2696,7 +2718,7 @@ class DesignProblem:
             lu_final = None
 
         cp_rel_err: float | None = last_cp_rel_err
-        if effective_solver == "hidenn_td" and cp_rel_err is None:
+        if effective_solver == "hidenn_td" and (not itd_active) and cp_rel_err is None:
             td = CHiDeNNTDSolver3D(nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz, E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn))
             E_3d = E_min + (rho_phys**penal) * (mesh.E0 - E_min)
             op = td.build_separated_operator(E_3d, rank_rho=12, max_rank=24, adaptive_tol=0.05, n_als_cp=15)

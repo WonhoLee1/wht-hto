@@ -6,7 +6,7 @@ surfaces, and non-zero SPCD motion) on structured Cartesian background grids via
     u(x) = g(x) + phi_SDF(x) * u_TD(x),    phi_SDF|_{Gamma_D} = 0
 
 eliminating penalty parameters and body-fitted remeshing. Combines cleanly with:
-  - Track A+ITD: ``solve_itd_blended_pcg`` (single geometry, 0 B 3D K)
+  - Track A+ITD: ``solve_itd_blended_pcg`` / ``solve_itd_pure_pgd_als`` (single geometry, 0 B 3D K)
   - Track B+ITD: ``ITDParametricSurrogate`` (fixed background-grid POD + exact OOD BC)
   - Track C+ITD: ``solve_parametric_itd_4d`` (zero-snapshot 4D affine + immersed geometry)
 """
@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
+from scipy.linalg import solve as dense_solve
 from scipy.spatial import cKDTree
 
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
@@ -152,6 +153,12 @@ def solve_itd_blended_pcg(
     Solves ``Phi K Phi u_tilde = Phi (f - K g)`` and recovers ``u = g + Phi u_tilde``,
     guaranteeing exact machine-precision Dirichlet satisfaction (``0.0`` boundary leakage)
     without penalty tuning.
+
+    Note:
+        ``reconstruct_u_3d()`` returns the exact physical displacement ``u_full_3d = g + phi * u_tilde``.
+        The stored separated factors ``X_modes, Y_modes, Z_modes`` represent the blended interior
+        field ``u_tilde`` so that ``g + phi * einsum("mai,maj,mak->ijka", X_modes, Y_modes, Z_modes)``
+        reproduces ``u_full_3d`` identically.
 
     Args:
         solver: Matrix-free 3D operator ``CHiDeNNTDSolver3D``.
@@ -374,6 +381,555 @@ def solve_itd_blended_pcg(
         u_full_3d=u_full.reshape(solver.nnx, solver.nny, solver.nnz, 3),
         pcg_iters=iters,
         pcg_rel_res=rel_res,
+    )
+
+
+def _axis_half_bandwidth(basis: dict[str, np.ndarray]) -> int:
+    """Return exact maximum node-index half-bandwidth within any 1D element patch."""
+    en = basis["elem_nodes"]
+    na = basis["elem_n_act"]
+    bw = 0
+    for e in range(en.shape[0]):
+        m = int(na[e])
+        if m > 1:
+            row = en[e, :m]
+            bw = max(bw, int(np.max(row) - np.min(row)))
+    return bw
+
+
+def _solve_1d_symmetric(A_ax: np.ndarray, b_ax: np.ndarray) -> np.ndarray:
+    """Solve a symmetric 1D ALS block on active DOFs with ridge + lstsq fallback."""
+    n = b_ax.size
+    a_sym = 0.5 * (A_ax + A_ax.T)
+    diag_abs = np.abs(np.diag(a_sym))
+    max_d = float(np.max(diag_abs)) if diag_abs.size else 0.0
+    out = np.zeros(n, dtype=np.float64)
+    if not np.isfinite(max_d) or max_d <= 1e-30:
+        return out
+    act = diag_abs > max(1e-15 * max_d, 1e-30)
+    if not np.any(act):
+        return out
+    a_sub = a_sym[np.ix_(act, act)]
+    b_sub = b_ax[act]
+    try:
+        sol = dense_solve(a_sub, b_sub, assume_a="sym")
+        if not np.all(np.isfinite(sol)):
+            raise np.linalg.LinAlgError("Non-finite solution in 1D ALS solve.")
+    except np.linalg.LinAlgError:
+        ridge = max(1e-12 * max_d, 1e-24)
+        a_reg = a_sub + ridge * np.eye(a_sub.shape[0], dtype=np.float64)
+        try:
+            sol = dense_solve(a_reg, b_sub, assume_a="sym")
+            if not np.all(np.isfinite(sol)):
+                raise np.linalg.LinAlgError("Non-finite solution after ridge.")
+        except np.linalg.LinAlgError:
+            sol, _, _, _ = np.linalg.lstsq(a_reg, b_sub, rcond=1e-12)
+            sol = np.where(np.isfinite(sol), sol, 0.0)
+    out[act] = sol
+    return out
+
+
+def _assemble_colored_1d_block(
+    axis: int,
+    nnx: int,
+    nny: int,
+    nnz: int,
+    half_bw: int,
+    matvec_itd: Callable[[np.ndarray], np.ndarray],
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    r_4d: np.ndarray,
+    probe_buf: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Assemble exact banded 1D operator ``A_axis`` and RHS ``b_axis`` via graph coloring (0 B 3D K).
+
+    Because ``stride = min(2 * half_bw + 1, nn_axis)`` separates every colored slice beyond
+    the exact element stencil support, each color requires only 1 matrix-free matvec and
+    recovers the exact entries of ``Phi K Phi`` contracted with the two fixed axes.
+    """
+    if axis == 0:
+        nn_ax = nnx
+        other_mats = [np.outer(Y[c], Z[c]) for c in range(3)]
+    elif axis == 1:
+        nn_ax = nny
+        other_mats = [np.outer(X[c], Z[c]) for c in range(3)]
+    else:
+        nn_ax = nnz
+        other_mats = [np.outer(X[c], Y[c]) for c in range(3)]
+
+    other_flat = [m.ravel() for m in other_mats]
+    other_nonzero = [bool(np.max(np.abs(m)) > 1e-30) for m in other_mats]
+    stride = min(2 * max(0, int(half_bw)) + 1, nn_ax)
+
+    A_ax = np.zeros((3 * nn_ax, 3 * nn_ax), dtype=np.float64)
+    b_ax = np.zeros(3 * nn_ax, dtype=np.float64)
+
+    for a in range(3):
+        if not other_nonzero[a]:
+            continue
+        if axis == 0:
+            b_ax[a * nn_ax : (a + 1) * nn_ax] = r_4d[:, :, :, a].reshape(nnx, -1) @ other_flat[a]
+        elif axis == 1:
+            b_ax[a * nn_ax : (a + 1) * nn_ax] = np.einsum("ijk,ik->j", r_4d[:, :, :, a], other_mats[a])
+        else:
+            b_ax[a * nn_ax : (a + 1) * nn_ax] = r_4d[:, :, :, a].reshape(-1, nnz).T @ other_flat[a]
+
+    for c in range(3):
+        if not other_nonzero[c]:
+            continue
+        om_c = other_mats[c]
+        for col in range(stride):
+            j_idx = np.arange(col, nn_ax, stride, dtype=np.int64)
+            probe_buf.fill(0.0)
+            if axis == 0:
+                probe_buf[col::stride, :, :, c] = om_c[None, :, :]
+            elif axis == 1:
+                probe_buf[:, col::stride, :, c] = om_c[:, None, :]
+            else:
+                probe_buf[:, :, col::stride, c] = om_c[:, :, None]
+            w_4d = matvec_itd(probe_buf.ravel()).reshape(nnx, nny, nnz, 3)
+            for a in range(3):
+                if not other_nonzero[a]:
+                    continue
+                if axis == 0:
+                    col_vals = w_4d[:, :, :, a].reshape(nnx, -1) @ other_flat[a]
+                elif axis == 1:
+                    col_vals = np.einsum("ijk,ik->j", w_4d[:, :, :, a], other_mats[a])
+                else:
+                    col_vals = w_4d[:, :, :, a].reshape(-1, nnz).T @ other_flat[a]
+                for j in j_idx:
+                    ji = int(j)
+                    i0 = max(0, ji - half_bw)
+                    i1 = min(nn_ax, ji + half_bw + 1)
+                    A_ax[a * nn_ax + i0 : a * nn_ax + i1, c * nn_ax + ji] = col_vals[i0:i1]
+
+    return A_ax, b_ax
+
+
+def _init_mode_from_residual_peak(
+    r_4d: np.ndarray,
+    active_4d: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Initialize 1D factor triples ``(X, Y, Z)`` from the peak entry of the residual tensor."""
+    nnx, nny, nnz, _ = r_4d.shape
+    abs_r = np.abs(r_4d)
+    flat_peak = int(np.argmax(abs_r))
+    i_pk, j_pk, k_pk, a_pk = np.unravel_index(flat_peak, abs_r.shape)
+    r_peak = float(abs_r[i_pk, j_pk, k_pk, a_pk])
+
+    X = np.zeros((3, nnx), dtype=np.float64)
+    Y = np.zeros((3, nny), dtype=np.float64)
+    Z = np.zeros((3, nnz), dtype=np.float64)
+
+    def _safe_unit(vec: np.ndarray, fallback_mask: np.ndarray) -> np.ndarray:
+        nrm = float(np.linalg.norm(vec))
+        if np.isfinite(nrm) and nrm > 1e-30:
+            return vec / nrm
+        fb = fallback_mask.astype(np.float64)
+        fb_nrm = float(np.linalg.norm(fb))
+        if fb_nrm > 0.0:
+            return fb / fb_nrm
+        out = np.ones_like(vec, dtype=np.float64)
+        return out / float(np.linalg.norm(out))
+
+    x_ref = _safe_unit(r_4d[:, j_pk, k_pk, a_pk], active_4d[:, j_pk, k_pk, a_pk])
+    y_ref = _safe_unit(r_4d[i_pk, :, k_pk, a_pk], active_4d[i_pk, :, k_pk, a_pk])
+    z_ref = _safe_unit(r_4d[i_pk, j_pk, :, a_pk], active_4d[i_pk, j_pk, :, a_pk])
+
+    for a in range(3):
+        if a == a_pk:
+            X[a] = x_ref
+            Y[a] = y_ref
+            Z[a] = z_ref
+        else:
+            sx = r_4d[:, j_pk, k_pk, a]
+            sy = r_4d[i_pk, :, k_pk, a]
+            sz = r_4d[i_pk, j_pk, :, a]
+            if r_peak > 0.0 and float(np.linalg.norm(sy)) > 1e-12 * r_peak and float(np.linalg.norm(sz)) > 1e-12 * r_peak:
+                X[a] = _safe_unit(sx, np.any(active_4d[:, :, :, a], axis=(1, 2)))
+                Y[a] = sy / float(np.linalg.norm(sy))
+                Z[a] = sz / float(np.linalg.norm(sz))
+            else:
+                # Seed orthogonal components with the peak slice so coupled 1D solves
+                # immediately capture Poisson coupling on the first ALS sweep.
+                X[a] = x_ref.copy()
+                Y[a] = y_ref.copy()
+                Z[a] = z_ref.copy()
+    return X, Y, Z
+
+
+def _normalize_axis_factors(factors: np.ndarray) -> np.ndarray:
+    """Normalize each Cartesian component row of a 1D factor array if non-zero."""
+    out = factors.copy()
+    for a in range(3):
+        nrm = float(np.linalg.norm(out[a]))
+        if np.isfinite(nrm) and nrm > 1e-30:
+            out[a] /= nrm
+        else:
+            out[a] = 0.0
+    return out
+
+
+def _mode_component_basis(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    active_4d: np.ndarray,
+    nnx: int,
+    nny: int,
+    nnz: int,
+) -> tuple[list[int], list[np.ndarray]]:
+    """Build up to 3 unit-norm component rank-1 vectors ``v_{m,a}`` supported on active DOFs."""
+    comps: list[int] = []
+    vecs: list[np.ndarray] = []
+    n_dof = 3 * nnx * nny * nnz
+    for a in range(3):
+        nx_a = float(np.linalg.norm(X[a]))
+        ny_a = float(np.linalg.norm(Y[a]))
+        nz_a = float(np.linalg.norm(Z[a]))
+        if nx_a <= 1e-30 or ny_a <= 1e-30 or nz_a <= 1e-30:
+            continue
+        fld = np.einsum("i,j,k->ijk", X[a], Y[a], Z[a])
+        fld *= active_4d[:, :, :, a]
+        nrm = float(np.linalg.norm(fld))
+        if not np.isfinite(nrm) or nrm <= 1e-30:
+            continue
+        v = np.zeros(n_dof, dtype=np.float64)
+        v.reshape(nnx, nny, nnz, 3)[:, :, :, a] = fld / nrm
+        comps.append(a)
+        vecs.append(v)
+    return comps, vecs
+
+
+def _solve_galerkin_eigh(
+    v_list: list[np.ndarray],
+    w_list: list[np.ndarray],
+    rhs_eff: np.ndarray,
+) -> tuple[np.ndarray, float, np.ndarray]:
+    """Solve reduced SPD Galerkin system ``(V W^T) q = V rhs_eff`` via ``eigh`` pseudoinverse."""
+    k = len(v_list)
+    if k == 0:
+        return np.zeros(0, dtype=np.float64), 0.0, rhs_eff.copy()
+    V = np.stack(v_list, axis=0)
+    W = np.stack(w_list, axis=0)
+    a_g = 0.5 * (V @ W.T + W @ V.T)
+    b_g = V @ rhs_eff
+    evals, evecs = np.linalg.eigh(a_g)
+    ev_max = float(np.max(evals)) if evals.size else 0.0
+    if not np.isfinite(ev_max) or ev_max <= 1e-30:
+        return np.zeros(k, dtype=np.float64), 0.0, rhs_eff.copy()
+    keep = evals > 1e-12 * ev_max
+    if not np.any(keep):
+        return np.zeros(k, dtype=np.float64), 0.0, rhs_eff.copy()
+    inv_ev = np.where(keep, 1.0 / np.where(keep, evals, 1.0), 0.0)
+    q = (evecs * inv_ev[None, :]) @ (evecs.T @ b_g)
+    r_new = rhs_eff - W.T @ q
+    energy = float(q @ b_g)
+    return q, energy, r_new
+
+
+def _scale_mode_factors(
+    X: np.ndarray,
+    Y: np.ndarray,
+    Z: np.ndarray,
+    active_4d: np.ndarray,
+    comps: list[int],
+    q_mode: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return balanced 1D mode factors scaled so their sum reproduces ``sum q_a v_{m,a}``."""
+    Xo = np.zeros_like(X)
+    Yo = np.zeros_like(Y)
+    Zo = np.zeros_like(Z)
+    for a, qa in zip(comps, q_mode):
+        fld = np.einsum("i,j,k->ijk", X[a], Y[a], Z[a]) * active_4d[:, :, :, a]
+        nrm = float(np.linalg.norm(fld))
+        if nrm <= 1e-30:
+            continue
+        nx_a = float(np.linalg.norm(X[a]))
+        ny_a = float(np.linalg.norm(Y[a]))
+        nz_a = float(np.linalg.norm(Z[a]))
+        if nx_a <= 1e-30 or ny_a <= 1e-30 or nz_a <= 1e-30:
+            continue
+        xa = X[a] / nx_a
+        ya = Y[a] / ny_a
+        za = Z[a] / nz_a
+        raw_nrm = float(np.linalg.norm(np.einsum("i,j,k->ijk", xa, ya, za) * active_4d[:, :, :, a]))
+        if raw_nrm <= 1e-30:
+            continue
+        amp = float(qa) / raw_nrm
+        cbrt_amp = abs(amp) ** (1.0 / 3.0)
+        sign_amp = -1.0 if amp < 0.0 else 1.0
+        Xo[a] = (sign_amp * cbrt_amp) * xa
+        Yo[a] = cbrt_amp * ya
+        Zo[a] = cbrt_amp * za
+    return Xo, Yo, Zo
+
+
+def solve_itd_pure_pgd_als(
+    solver: CHiDeNNTDSolver3D,
+    E_3d: np.ndarray,
+    f_glob: np.ndarray,
+    blending: ITDBlendingField,
+    *,
+    max_modes: int = 16,
+    n_als: int = 3,
+    pgd_tol: float = 1e-4,
+    backfit_passes: int = 0,
+    backfit_top_k: int = 0,
+    inn_enhanced: bool = False,
+) -> PGDSolution3D:
+    """Solve Track A (TD)+ITD via exact graph-colored matrix-free PGD-ALS (0 B 3D K, zero CP error).
+
+    Solves ``Phi K(E_eff) Phi u_tilde = Phi (f - K(E_eff) g)`` directly in strict FP64 without
+    assembling any 3D stiffness matrix and without CP approximation of ``E_3d`` or ``phi_SDF``.
+    Every 1D ALS block is recovered identically using graph coloring at stride
+    ``min(2 * half_bw + 1, n_axis)`` (9 matvecs/axis for H8, 21 for C-HiDeNN ``p=2, s=1``),
+    and global coefficients are updated via an SPD ``eigh`` Galerkin projection with up to
+    3 component-wise rank-1 vectors per mode.
+
+    Note:
+        ``reconstruct_u_3d()`` returns the exact physical displacement ``u_full_3d = g + phi * u_tilde``.
+        The stored separated factors ``X_modes, Y_modes, Z_modes`` represent the blended interior
+        field ``u_tilde`` so that ``g + phi * einsum("mai,maj,mak->ijka", X_modes, Y_modes, Z_modes)``
+        reproduces ``u_full_3d`` identically.
+
+    Args:
+        solver: Matrix-free 3D operator ``CHiDeNNTDSolver3D``.
+        E_3d: Element Young's modulus field ``(nx, ny, nz)`` in FP64.
+        f_glob: Global nodal force vector ``(3 * n_nodes,)``.
+        blending: SDF blending field ``u = g + phi * u_tilde``.
+        max_modes: Maximum number of separated PGD modes ``M``.
+        n_als: Number of X-Y-Z alternating least squares sweeps per new mode.
+        pgd_tol: Relative residual stopping tolerance ``||rhs_eff - A u_tilde|| / ||rhs_eff||``.
+        backfit_passes: Optional number of post-loop monotone back-fitting passes.
+        backfit_top_k: Maximum number of highest-contribution modes refreshed per back-fit pass.
+        inn_enhanced: Metadata flag preserved for parity with ``PGDSolution3D``.
+    """
+    t0 = time.perf_counter()
+    nnx, nny, nnz = int(solver.nnx), int(solver.nny), int(solver.nnz)
+    e_arr = np.asarray(E_3d, dtype=np.float64).reshape(solver.nx, solver.ny, solver.nz)
+    if blending.elem_vol_frac is not None:
+        e_eff = e_arr * np.asarray(blending.elem_vol_frac, dtype=np.float64).reshape(solver.nx, solver.ny, solver.nz)
+    else:
+        e_eff = e_arr
+
+    phi = np.asarray(blending.phi_3d, dtype=np.float64).ravel()
+    g = np.asarray(blending.lift_g_3d, dtype=np.float64).ravel()
+    f_vec = np.asarray(f_glob, dtype=np.float64).ravel()
+    active = phi > 0.0
+    active_4d = active.reshape(nnx, nny, nnz, 3)
+
+    if np.any(g != 0.0):
+        kg = solver.matvec(e_eff, g).ravel()
+    else:
+        kg = np.zeros_like(f_vec)
+    rhs_eff = phi * (f_vec - kg)
+    rhs_eff[~active] = 0.0
+    rhs_norm = float(np.linalg.norm(rhs_eff))
+
+    if rhs_norm <= 1e-30 or int(max_modes) <= 0:
+        u_out = g.reshape(nnx, nny, nnz, 3).copy()
+        return PGDSolution3D(
+            X_modes=np.zeros((1, 3, nnx), dtype=np.float64),
+            Y_modes=np.zeros((1, 3, nny), dtype=np.float64),
+            Z_modes=np.zeros((1, 3, nnz), dtype=np.float64),
+            compliance_Nmm=float(f_vec @ g),
+            energy_history=[float(f_vec @ g)],
+            n_modes=0,
+            cp_rel_err=0.0,
+            effective_cp_rank=0,
+            elapsed_s=float(time.perf_counter() - t0),
+            u_full_3d=u_out,
+            pcg_iters=0,
+            pcg_rel_res=0.0 if rhs_norm <= 1e-30 else 1.0,
+            inn_enhanced=bool(inn_enhanced),
+            backfit_accepted=0,
+        )
+
+    def _matvec_itd(v: np.ndarray) -> np.ndarray:
+        pv = phi * v
+        kpv = solver.matvec(e_eff, pv).ravel()
+        out = phi * kpv
+        out[~active] = 0.0
+        return out
+
+    half_bws = (
+        _axis_half_bandwidth(solver.bx),
+        _axis_half_bandwidth(solver.by),
+        _axis_half_bandwidth(solver.bz),
+    )
+    probe_buf = np.zeros((nnx, nny, nnz, 3), dtype=np.float64)
+
+    mode_xyz: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    mode_slices: list[tuple[int, int, list[int]]] = []  # (start_idx, count, comps)
+    v_list: list[np.ndarray] = []
+    w_list: list[np.ndarray] = []
+    q_cur = np.zeros(0, dtype=np.float64)
+    r_vec = rhs_eff.copy()
+    energy_cur = 0.0
+    energy_hist: list[float] = []
+    rel_res = 1.0
+    n_sweeps = max(1, int(n_als))
+
+    for _m in range(int(max_modes)):
+        if rel_res <= float(pgd_tol):
+            break
+        r_4d = r_vec.reshape(nnx, nny, nnz, 3)
+        if float(np.max(np.abs(r_4d))) <= 1e-30:
+            break
+        Xm, Ym, Zm = _init_mode_from_residual_peak(r_4d, active_4d)
+        for _sw in range(n_sweeps):
+            Ax, bx = _assemble_colored_1d_block(
+                0, nnx, nny, nnz, half_bws[0], _matvec_itd, Xm, Ym, Zm, r_4d, probe_buf
+            )
+            Xm = _normalize_axis_factors(_solve_1d_symmetric(Ax, bx).reshape(3, nnx))
+            Ay, by = _assemble_colored_1d_block(
+                1, nnx, nny, nnz, half_bws[1], _matvec_itd, Xm, Ym, Zm, r_4d, probe_buf
+            )
+            Ym = _normalize_axis_factors(_solve_1d_symmetric(Ay, by).reshape(3, nny))
+            Az, bz = _assemble_colored_1d_block(
+                2, nnx, nny, nnz, half_bws[2], _matvec_itd, Xm, Ym, Zm, r_4d, probe_buf
+            )
+            Zm = _normalize_axis_factors(_solve_1d_symmetric(Az, bz).reshape(3, nnz))
+
+        comps_m, vecs_m = _mode_component_basis(Xm, Ym, Zm, active_4d, nnx, nny, nnz)
+        if not vecs_m:
+            break
+        ws_m = [_matvec_itd(v) for v in vecs_m]
+        start_idx = len(v_list)
+        v_cand = v_list + vecs_m
+        w_cand = w_list + ws_m
+        q_new, energy_new, r_new = _solve_galerkin_eigh(v_cand, w_cand, rhs_eff)
+        if not np.isfinite(energy_new) or energy_new < energy_cur - 1e-12 * max(abs(energy_cur), 1.0):
+            break
+        rel_res_new = float(np.linalg.norm(r_new)) / rhs_norm
+        stagnated = (
+            energy_cur > 0.0
+            and energy_new <= energy_cur + 1e-15 * max(abs(energy_cur), 1.0)
+            and rel_res_new >= rel_res * (1.0 - 1e-12)
+        )
+        v_list = v_cand
+        w_list = w_cand
+        q_cur = q_new
+        r_vec = r_new
+        r_vec[~active] = 0.0
+        energy_cur = max(energy_cur, energy_new)
+        mode_xyz.append((Xm, Ym, Zm))
+        mode_slices.append((start_idx, len(vecs_m), comps_m))
+        energy_hist.append(float(energy_cur))
+        rel_res = rel_res_new
+        if stagnated:
+            break
+
+    backfit_accepted = 0
+    n_bf_passes = max(0, int(backfit_passes))
+    n_bf_k = max(0, int(backfit_top_k))
+    if n_bf_passes > 0 and n_bf_k > 0 and len(mode_xyz) > 1 and rel_res > float(pgd_tol):
+        for _bp in range(n_bf_passes):
+            if rel_res <= float(pgd_tol):
+                break
+            pass_accepted = 0
+            mode_scores = [
+                (float(np.linalg.norm(q_cur[s0 : s0 + cnt])), idx_m)
+                for idx_m, (s0, cnt, _) in enumerate(mode_slices)
+            ]
+            mode_scores.sort(key=lambda item: item[0], reverse=True)
+            for _, idx_m in mode_scores[: min(n_bf_k, len(mode_xyz))]:
+                s0, cnt, _comps_old = mode_slices[idx_m]
+                # Residual excluding mode idx_m
+                r_excl = r_vec.copy()
+                for loc_i in range(cnt):
+                    r_excl += q_cur[s0 + loc_i] * w_list[s0 + loc_i]
+                r_excl[~active] = 0.0
+                r_excl_4d = r_excl.reshape(nnx, nny, nnz, 3)
+
+                Xm_old, Ym_old, Zm_old = mode_xyz[idx_m]
+                Xm_try, Ym_try, Zm_try = Xm_old.copy(), Ym_old.copy(), Zm_old.copy()
+                Ax, bx = _assemble_colored_1d_block(
+                    0, nnx, nny, nnz, half_bws[0], _matvec_itd, Xm_try, Ym_try, Zm_try, r_excl_4d, probe_buf
+                )
+                Xm_try = _normalize_axis_factors(_solve_1d_symmetric(Ax, bx).reshape(3, nnx))
+                Ay, by = _assemble_colored_1d_block(
+                    1, nnx, nny, nnz, half_bws[1], _matvec_itd, Xm_try, Ym_try, Zm_try, r_excl_4d, probe_buf
+                )
+                Ym_try = _normalize_axis_factors(_solve_1d_symmetric(Ay, by).reshape(3, nny))
+                Az, bz = _assemble_colored_1d_block(
+                    2, nnx, nny, nnz, half_bws[2], _matvec_itd, Xm_try, Ym_try, Zm_try, r_excl_4d, probe_buf
+                )
+                Zm_try = _normalize_axis_factors(_solve_1d_symmetric(Az, bz).reshape(3, nnz))
+
+                comps_try, vecs_try = _mode_component_basis(Xm_try, Ym_try, Zm_try, active_4d, nnx, nny, nnz)
+                if not vecs_try:
+                    continue
+                ws_try = [_matvec_itd(v) for v in vecs_try]
+                v_cand = v_list[:s0] + vecs_try + v_list[s0 + cnt :]
+                w_cand = w_list[:s0] + ws_try + w_list[s0 + cnt :]
+                q_try, energy_try, r_try = _solve_galerkin_eigh(v_cand, w_cand, rhs_eff)
+                if np.isfinite(energy_try) and energy_try > energy_cur + 1e-12 * max(abs(energy_cur), 1.0):
+                    delta = len(vecs_try) - cnt
+                    v_list = v_cand
+                    w_list = w_cand
+                    q_cur = q_try
+                    r_vec = r_try
+                    r_vec[~active] = 0.0
+                    energy_cur = float(energy_try)
+                    mode_xyz[idx_m] = (Xm_try, Ym_try, Zm_try)
+                    mode_slices[idx_m] = (s0, len(vecs_try), comps_try)
+                    if delta != 0:
+                        for j_m in range(idx_m + 1, len(mode_slices)):
+                            sj, cj, compj = mode_slices[j_m]
+                            mode_slices[j_m] = (sj + delta, cj, compj)
+                    energy_hist[-1] = float(energy_cur)
+                    rel_res = float(np.linalg.norm(r_vec)) / rhs_norm
+                    backfit_accepted += 1
+                    pass_accepted += 1
+                    if rel_res <= float(pgd_tol):
+                        break
+            if pass_accepted == 0:
+                break
+
+    u_tilde = np.zeros_like(rhs_eff)
+    if v_list and q_cur.size:
+        V_all = np.stack(v_list, axis=0)
+        u_tilde = V_all.T @ q_cur
+    u_tilde[~active] = 0.0
+    u_full = g + phi * u_tilde
+    u_full[~active] = g[~active]
+
+    if mode_xyz:
+        x_out_l: list[np.ndarray] = []
+        y_out_l: list[np.ndarray] = []
+        z_out_l: list[np.ndarray] = []
+        for (Xm, Ym, Zm), (s0, cnt, comps_m) in zip(mode_xyz, mode_slices):
+            Xo, Yo, Zo = _scale_mode_factors(Xm, Ym, Zm, active_4d, comps_m, q_cur[s0 : s0 + cnt])
+            x_out_l.append(Xo)
+            y_out_l.append(Yo)
+            z_out_l.append(Zo)
+        X_modes = np.stack(x_out_l, axis=0)
+        Y_modes = np.stack(y_out_l, axis=0)
+        Z_modes = np.stack(z_out_l, axis=0)
+    else:
+        X_modes = np.zeros((1, 3, nnx), dtype=np.float64)
+        Y_modes = np.zeros((1, 3, nny), dtype=np.float64)
+        Z_modes = np.zeros((1, 3, nnz), dtype=np.float64)
+
+    c_val = float(f_vec @ u_full)
+    return PGDSolution3D(
+        X_modes=X_modes,
+        Y_modes=Y_modes,
+        Z_modes=Z_modes,
+        compliance_Nmm=c_val,
+        energy_history=energy_hist if energy_hist else [0.0],
+        n_modes=len(mode_xyz),
+        cp_rel_err=0.0,
+        effective_cp_rank=0,
+        elapsed_s=float(time.perf_counter() - t0),
+        u_full_3d=u_full.reshape(nnx, nny, nnz, 3),
+        pcg_iters=0,
+        pcg_rel_res=rel_res,
+        inn_enhanced=bool(inn_enhanced),
+        backfit_accepted=backfit_accepted,
     )
 
 

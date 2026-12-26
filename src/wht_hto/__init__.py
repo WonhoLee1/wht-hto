@@ -135,6 +135,7 @@ from wht_hto.solvers.itd_sdf_blending import (
     build_itd_blending_from_fixed_dofs,
     compute_subcell_volume_fractions,
     solve_itd_blended_pcg,
+    solve_itd_pure_pgd_als,
     solve_parametric_itd_4d,
 )
 from wht_hto.solvers.node_morphing_td import (
@@ -339,6 +340,7 @@ __all__ = [
     "solve_hybrid_pgd_pcg",
     "solve_inertia_relief_static",
     "solve_itd_blended_pcg",
+    "solve_itd_pure_pgd_als",
     "solve_morphed_pgd_displacement",
     "solve_parametric_chidenn_td_4d",
     "solve_parametric_chidenn_td_5d",

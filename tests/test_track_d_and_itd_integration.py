@@ -22,6 +22,7 @@ from wht_hto import (
     compute_topology_iou,
     predict_and_correct_pcg,
     solve_itd_blended_pcg,
+    solve_itd_pure_pgd_als,
     solve_parametric_chidenn_td_4d,
 )
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
@@ -451,3 +452,188 @@ def test_solver_mode_auto_crossover_6000_dof_and_guards() -> None:
         _make_med().solve(
             vol_frac=0.45, n_iter=1, solver_mode="hidenn_pcg", use_pc_rb=True, use_rb_recycle=False
         )
+
+
+def test_itd_pure_pgd_als_banded_exactness_mode_convergence_and_to() -> None:
+    """Verify exact graph-colored banded 1D assembly, mode convergence, SPCD, and TO wiring."""
+    from wht_hto.solvers.itd_sdf_blending import (
+        _assemble_colored_1d_block,
+        _axis_half_bandwidth,
+    )
+
+    # 1. Exact graph-colored banded A_X assembly vs dense reference (< 1e-13)
+    mesh = StructuredHexMesh3D(nx=6, ny=3, nz=3, Lx=60.0, Ly=30.0, Lz=30.0, E0=70_000.0, nu=0.33)
+    td = CHiDeNNTDSolver3D(nx=6, ny=3, nz=3, Lx=60.0, Ly=30.0, Lz=30.0, E0=70_000.0, nu=0.33, use_chidenn=False)
+    # Heterogeneous stiffness field (zero CP truncation)
+    e_het = np.full((6, 3, 3), 70_000.0, dtype=np.float64)
+    e_het[1:4, 0:2, 1:3] = 25_000.0
+    e_het[4:6, 2, :] = 10_000.0
+    x0_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 0], 0.0))
+    zmin_x0 = x0_nodes[np.isclose(mesh.coords[x0_nodes, 2], mesh.coords[:, 2].min())]
+    roller_dofs = np.unique(
+        np.concatenate([3 * x0_nodes + 0, 3 * zmin_x0 + 2, np.array([3 * int(zmin_x0[0]) + 1], dtype=np.int64)])
+    )
+    blend = build_itd_blending_from_fixed_dofs(
+        roller_dofs, mesh.nnx, mesh.nny, mesh.nnz, mesh.coords, delta_mm=mesh.dx, profile="tanh"
+    )
+    phi = blend.phi_3d.ravel()
+    active = phi > 0.0
+
+    def _mv(v: np.ndarray) -> np.ndarray:
+        out = phi * td.matvec(e_het, phi * v).ravel()
+        out[~active] = 0.0
+        return out
+
+    rng = np.random.default_rng(42)
+    X_t = rng.standard_normal((3, mesh.nnx))
+    Y_t = rng.standard_normal((3, mesh.nny))
+    Z_t = rng.standard_normal((3, mesh.nnz))
+    r_4d = rng.standard_normal((mesh.nnx, mesh.nny, mesh.nz + 1, 3))
+    buf = np.zeros((mesh.nnx, mesh.nny, mesh.nnz, 3), dtype=np.float64)
+    bw_x = _axis_half_bandwidth(td.bx)
+    assert bw_x == 1
+    Ax_col, bx_col = _assemble_colored_1d_block(
+        0, mesh.nnx, mesh.nny, mesh.nnz, bw_x, _mv, X_t, Y_t, Z_t, r_4d, buf
+    )
+    Ax_ref = np.zeros_like(Ax_col)
+    bx_ref = np.zeros_like(bx_col)
+    for a in range(3):
+        yz_a = np.outer(Y_t[a], Z_t[a])
+        for i in range(mesh.nnx):
+            bx_ref[a * mesh.nnx + i] = float(np.sum(r_4d[i, :, :, a] * yz_a))
+    for c in range(3):
+        yz_c = np.outer(Y_t[c], Z_t[c])
+        for j in range(mesh.nnx):
+            e_vec = np.zeros((mesh.nnx, mesh.nny, mesh.nnz, 3), dtype=np.float64)
+            e_vec[j, :, :, c] = yz_c
+            w_4d = _mv(e_vec.ravel()).reshape(mesh.nnx, mesh.nny, mesh.nnz, 3)
+            for a in range(3):
+                yz_a = np.outer(Y_t[a], Z_t[a])
+                for i in range(mesh.nnx):
+                    Ax_ref[a * mesh.nnx + i, c * mesh.nnx + j] = float(np.sum(w_4d[i, :, :, a] * yz_a))
+    rel_ax = float(np.linalg.norm(Ax_col - Ax_ref) / max(np.linalg.norm(Ax_ref), 1e-30))
+    rel_bx = float(np.linalg.norm(bx_col - bx_ref) / max(np.linalg.norm(bx_ref), 1e-30))
+    assert rel_ax < 1e-13
+    assert rel_bx < 1e-13
+
+    # 1b. Exactness across axes 1, 2 and C-HiDeNN p=2, s=1 (bw=3, nn_axis <= stride)
+    td_c = CHiDeNNTDSolver3D(nx=4, ny=3, nz=3, Lx=40.0, Ly=30.0, Lz=30.0, E0=70_000.0, nu=0.33, use_chidenn=True)
+    e_c = np.full((4, 3, 3), 70_000.0, dtype=np.float64)
+    e_c[1:3, 1, :] = 20_000.0
+    m_c = StructuredHexMesh3D(nx=4, ny=3, nz=3, Lx=40.0, Ly=30.0, Lz=30.0, E0=70_000.0, nu=0.33)
+    fd_c = _make_fixed_x0_dofs(m_c)
+    bl_c = build_itd_blending_from_fixed_dofs(fd_c, m_c.nnx, m_c.nny, m_c.nnz, m_c.coords, delta_mm=m_c.dx, profile="tanh")
+    phi_c = bl_c.phi_3d.ravel()
+    act_c = phi_c > 0.0
+
+    def _mv_c(v: np.ndarray) -> np.ndarray:
+        out = phi_c * td_c.matvec(e_c, phi_c * v).ravel()
+        out[~act_c] = 0.0
+        return out
+
+    Xc = rng.standard_normal((3, m_c.nnx))
+    Yc = rng.standard_normal((3, m_c.nny))
+    Zc = rng.standard_normal((3, m_c.nnz))
+    rc_4d = rng.standard_normal((m_c.nnx, m_c.nny, m_c.nnz, 3))
+    buf_c = np.zeros((m_c.nnx, m_c.nny, m_c.nnz, 3), dtype=np.float64)
+    for ax, basis_ax, nn_ax in ((1, td_c.by, m_c.nny), (2, td_c.bz, m_c.nnz)):
+        bw_ax = _axis_half_bandwidth(basis_ax)
+        assert bw_ax == 3
+        A_col, b_col = _assemble_colored_1d_block(
+            ax, m_c.nnx, m_c.nny, m_c.nnz, bw_ax, _mv_c, Xc, Yc, Zc, rc_4d, buf_c
+        )
+        A_ref = np.zeros_like(A_col)
+        for c in range(3):
+            om_c = np.outer(Xc[c], Zc[c]) if ax == 1 else np.outer(Xc[c], Yc[c])
+            for j in range(nn_ax):
+                ev = np.zeros((m_c.nnx, m_c.nny, m_c.nnz, 3), dtype=np.float64)
+                if ax == 1:
+                    ev[:, j, :, c] = om_c
+                else:
+                    ev[:, :, j, c] = om_c
+                w4 = _mv_c(ev.ravel()).reshape(m_c.nnx, m_c.nny, m_c.nnz, 3)
+                for a in range(3):
+                    om_a = np.outer(Xc[a], Zc[a]) if ax == 1 else np.outer(Xc[a], Yc[a])
+                    if ax == 1:
+                        A_ref[a * nn_ax : (a + 1) * nn_ax, c * nn_ax + j] = np.einsum("ijk,ik->j", w4[:, :, :, a], om_a)
+                    else:
+                        A_ref[a * nn_ax : (a + 1) * nn_ax, c * nn_ax + j] = np.einsum("ijk,ij->k", w4[:, :, :, a], om_a)
+        assert float(np.linalg.norm(A_col - A_ref) / max(np.linalg.norm(A_ref), 1e-30)) < 1e-13
+        assert float(np.max(np.abs(b_col))) > 0.0
+
+    # 2. Mode convergence on 10x4x4 roller (6 -> 16 -> 32) with 0.0 leakage & monotone energy
+    m10 = StructuredHexMesh3D(nx=10, ny=4, nz=4, Lx=100.0, Ly=40.0, Lz=40.0, E0=70_000.0, nu=0.33)
+    td10 = CHiDeNNTDSolver3D(nx=10, ny=4, nz=4, Lx=100.0, Ly=40.0, Lz=40.0, E0=70_000.0, nu=0.33, use_chidenn=False)
+    e10 = np.full((10, 4, 4), 70_000.0, dtype=np.float64)
+    e10[2:7, 1:3, 1:3] = 20_000.0
+    x0_10 = np.flatnonzero(np.isclose(m10.coords[:, 0], 0.0))
+    zmin_10 = x0_10[np.isclose(m10.coords[x0_10, 2], m10.coords[:, 2].min())]
+    roller_10 = np.unique(
+        np.concatenate([3 * x0_10 + 0, 3 * zmin_10 + 2, np.array([3 * int(zmin_10[0]) + 1], dtype=np.int64)])
+    )
+    blend10 = build_itd_blending_from_fixed_dofs(
+        roller_10, m10.nnx, m10.nny, m10.nnz, m10.coords, delta_mm=m10.dx, profile="tanh"
+    )
+    f10 = _make_tip_load(m10, fz=-1000.0)
+    u_ref = solve_itd_blended_pcg(td10, e10, f10, blend10, pcg_tol=1e-11, max_pcg_iter=800).reconstruct_u_glob()
+    c_ref = float(f10 @ u_ref)
+    mask_c10 = blend10.phi_3d.ravel() <= 0.0
+
+    errs: list[float] = []
+    for mm in (6, 16, 32):
+        sol_m = solve_itd_pure_pgd_als(
+            td10, e10, f10, blend10, max_modes=mm, n_als=3, pgd_tol=1e-6, backfit_passes=1, backfit_top_k=4
+        )
+        u_m = sol_m.reconstruct_u_glob()
+        assert float(np.max(np.abs(u_m[mask_c10]))) == 0.0
+        assert sol_m.cp_rel_err == 0.0
+        assert sol_m.effective_cp_rank == 0
+        # Monotone reduced energy history
+        eh = sol_m.energy_history
+        assert all(eh[k + 1] >= eh[k] - 1e-10 * max(abs(eh[k]), 1.0) for k in range(len(eh) - 1))
+        errs.append(abs(sol_m.compliance_Nmm - c_ref) / max(abs(c_ref), 1e-12))
+
+    assert errs[2] <= errs[1] + 1e-6
+    assert errs[1] <= errs[0] + 1e-6
+    assert errs[2] < 0.03
+
+    # 3. Non-zero SPCD (g != 0) keeps exact 0.0 leakage and matches PCG reference
+    tip_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 0], mesh.Lx))
+    spcd_dofs = 3 * tip_nodes + 2
+    spcd_map = {int(d): -0.5 for d in spcd_dofs}
+    fixed_x0 = _make_fixed_x0_dofs(mesh)
+    blend_spcd = build_itd_blending_from_fixed_dofs(
+        fixed_x0, mesh.nnx, mesh.nny, mesh.nnz, mesh.coords, delta_mm=mesh.dx, spcd_values=spcd_map, profile="tanh"
+    )
+    e_spcd = np.full((6, 3, 3), 70_000.0, dtype=np.float64)
+    sol_spcd = solve_itd_pure_pgd_als(
+        td, e_spcd, np.zeros(mesh.n_dof), blend_spcd, max_modes=18, n_als=3, pgd_tol=1e-5
+    )
+    sol_spcd_ref = solve_itd_blended_pcg(td, e_spcd, np.zeros(mesh.n_dof), blend_spcd, pcg_tol=1e-11, max_pcg_iter=600)
+    u_spcd = sol_spcd.reconstruct_u_glob()
+    u_spcd_ref = sol_spcd_ref.reconstruct_u_glob()
+    mc_s = blend_spcd.phi_3d.ravel() <= 0.0
+    assert float(np.max(np.abs(u_spcd[mc_s] - blend_spcd.lift_g_3d.ravel()[mc_s]))) == 0.0
+    rel_spcd_u = float(np.linalg.norm(u_spcd - u_spcd_ref) / max(np.linalg.norm(u_spcd_ref), 1e-30))
+    assert rel_spcd_u < 1e-3
+
+    # 4. DesignProblem.solve(..., solver_mode="hidenn_td", use_itd_bc=True)
+    prob_td_itd = DesignProblem(
+        mesh,
+        fixed_nodes=x0_nodes,
+        load_nodes=tip_nodes,
+        fixed_dofs=roller_dofs,
+    ).add_loadcase(ForceLoadCase(name="RollerFz", force_N=(0.0, 0.0, -500.0)))
+    res_td_itd = prob_td_itd.solve(
+        vol_frac=0.45,
+        n_iter=3,
+        optimizer="oc",
+        solver_mode="hidenn_td",
+        use_itd_bc=True,
+        pgd_preset="balanced",
+    )
+    assert res_td_itd.metadata["effective_solver"] == "hidenn_td"
+    assert res_td_itd.metadata["use_itd_bc"] is True
+    assert res_td_itd.metadata["itd_bc_leakage"] == 0.0
+    assert res_td_itd.metadata["cp_rel_err"] == 0.0
+    assert len(res_td_itd.audit_checks) == 5

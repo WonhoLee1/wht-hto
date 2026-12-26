@@ -1,4 +1,4 @@
-"""Unified 10-Track x 4-Query TO Comparison Benchmark (T01 ID/OOD, T06 ID/OOD, Kratos 10.4.4)."""
+"""Unified 13-Track x 4-Query TO Comparison Benchmark (T01 ID/OOD, T06 ID/OOD, Kratos 10.4.4)."""
 from __future__ import annotations
 
 import argparse
@@ -37,6 +37,8 @@ TRACK_SPECS: list[dict[str, Any]] = [
     {"key": "track_a_td_off", "name": "Track A (TD-Base)", "short": "TD\nBase", "kind": "cold", "solver_mode": "hidenn_td", "inn": False, "pgd_preset": "base", "rb": False, "itd": False, "n_iter": 24, "origin": "원 논문 Li et al. (2023)"},
     {"key": "track_a_td_bal", "name": "Track A (TD-Balanced)", "short": "TD\nBal", "kind": "cold", "solver_mode": "hidenn_td", "inn": True, "pgd_preset": "balanced", "rb": False, "itd": False, "n_iter": 24, "origin": "PGD 3단 프리셋 (M<=16, 1×Top-3)"},
     {"key": "track_a_td_on", "name": "Track A (TD-Refined)", "short": "TD\nRef", "kind": "cold", "solver_mode": "hidenn_td", "inn": True, "pgd_preset": "refined", "rb": False, "itd": False, "n_iter": 24, "origin": "PGD 최고 정밀 (M<=24, 2×Top-6)"},
+    {"key": "track_a_td_bal_itd", "name": "Track A (TD-Bal)+ITD", "short": "TD-Bal\n+ITD", "kind": "cold", "solver_mode": "hidenn_td", "inn": True, "pgd_preset": "balanced", "rb": False, "itd": True, "n_iter": 24, "origin": "정확 비조립 +ITD PGD (M≤16, 1×Top-3)"},
+    {"key": "track_a_td_high_itd", "name": "Track A (TD-High48)+ITD", "short": "TD-48\n+ITD", "kind": "cold", "solver_mode": "hidenn_td", "inn": True, "pgd_preset": None, "pgd_n_modes": 48, "pgd_n_als": 3, "pgd_tol": 1e-4, "pgd_refined": True, "rb": False, "itd": True, "n_iter": 24, "origin": "고모드 정확 +ITD PGD (M≤48, 2×Top-6)"},
     {"key": "track_a_pcg", "name": "Track A (PCG)", "short": "A-PCG", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": False, "itd": False, "n_iter": 24, "origin": "1D 비조립 + Jacobi PCG"},
     {"key": "track_a_pcg_itd", "name": "Track A (PCG)+ITD", "short": "A-PCG\n+ITD", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": False, "itd": True, "n_iter": 24, "origin": "Zhang et al. (2026) +ITD"},
     {"key": "track_a_de", "name": "Track A+PC+RB", "short": "A+PC\n+RB", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": True, "itd": False, "n_iter": 24, "origin": "직교 최속 (+PC+RB, 구 A+D+E)"},
@@ -138,10 +140,10 @@ def _render_matrix_png(
         ax_iou.bar(xs - w / 2, iou_id, width=w, color="#0F766E", label="T06 ID (+20°, 0.22)")
         ax_iou.bar(xs + w / 2, iou_ood, width=w, color="#F59E0B", label="T06 OOD (+60°, 0.40)")
         ax_iou.axhline(85.0, color="#16A34A", linestyle="--", lw=0.9, label="85% 기준")
-        ax_iou.set_xticks(xs, short_lbls, fontsize=6.7)
+        ax_iou.set_xticks(xs, short_lbls, fontsize=6.1)
         ax_iou.set_ylim(0, 114)
         ax_iou.set_ylabel("IoU vs Track FEM (%)")
-        ax_iou.set_title("① 10-Track 위상 일치도 (T06 ID vs OOD)", fontsize=9.5, fontweight="bold")
+        ax_iou.set_title(f"① {len(TRACK_SPECS)}-Track 위상 일치도 (T06 ID vs OOD)", fontsize=9.5, fontweight="bold")
         ax_iou.grid(True, axis="y", alpha=0.3)
         ax_iou.legend(fontsize=7.2, loc="lower left", ncol=3)
 
@@ -153,16 +155,16 @@ def _render_matrix_png(
         ax_sp.axhline(1.0, color="#DC2626", linestyle="--", lw=0.9, label="FEM 기준 (1.0×)")
         for i, sp in enumerate(TRACK_SPECS):
             if sp["key"] == "track_b_zs":
-                ax_sp.text(i, 5.75, ">6×\n(~2ms)", ha="center", va="top", fontsize=6.2, fontweight="bold", color="#1E3A8A")
-        ax_sp.set_xticks(xs, short_lbls, fontsize=6.7)
+                ax_sp.text(i, 5.75, ">6×\n(~2ms)", ha="center", va="top", fontsize=6.0, fontweight="bold", color="#1E3A8A")
+        ax_sp.set_xticks(xs, short_lbls, fontsize=6.1)
         ax_sp.set_ylim(0, 6.2)
         ax_sp.set_ylabel("가속비 (t_FEM / t_Track, cap 6×)")
-        ax_sp.set_title("② 10-Track 온라인 가속비 (T06 ID vs OOD)", fontsize=9.5, fontweight="bold")
+        ax_sp.set_title(f"② {len(TRACK_SPECS)}-Track 온라인 가속비 (T06 ID vs OOD)", fontsize=9.5, fontweight="bold")
         ax_sp.grid(True, axis="y", alpha=0.3)
         ax_sp.legend(fontsize=7.2, loc="upper left", ncol=3)
 
         fig.suptitle(
-            f"통일 Track 체계 10종 동일 조건 TO 비교 (T06 GE 브래킷 24×8×10, {ver_label})",
+            f"통일 Track 체계 {len(TRACK_SPECS)}종 동일 조건 TO 비교 (T06 GE 브래킷 24×8×10, {ver_label})",
             fontsize=12.5,
             fontweight="bold",
             y=0.968,
@@ -170,7 +172,7 @@ def _render_matrix_png(
         fig.text(
             0.5,
             0.935,
-            "상·중단: T06 ID (+20°, 0.22) 핵심 6개 Track 최종 3D 위상·응력 비교 (동일 MPa 컬러바) | 하단: 전 11-Track IoU · 가속비",
+            f"상·중단: T06 ID (+20°, 0.22) 핵심 6개 Track 최종 3D 위상·응력 비교 (동일 MPa 컬러바) | 하단: 전 {len(TRACK_SPECS)}-Track IoU · 가속비",
             ha="center",
             fontsize=9.0,
             color="#475569",
@@ -184,11 +186,11 @@ def _render_matrix_png(
 
 def _write_md(md_path: Path, data: dict[str, Any]) -> Path:
     lines = [
-        "# 통일 Track 체계 10종 동일 조건 TO 비교 벤치마크 (`T01` · `T06` ID/OOD)",
+        f"# 통일 Track 체계 {len(TRACK_SPECS)}종 동일 조건 TO 비교 벤치마크 (`T01` · `T06` ID/OOD)",
         "",
         f"> **총 실행 시간**: `{data['total_elapsed_s']:.1f}s` | **검증**: `{data['verification_backend']}` | **원본**: `track_matrix_comparison_summary.json`",
         "",
-        "![10-Track 비교 대시보드](track_matrix_comparison.png)",
+        f"![{len(TRACK_SPECS)}-Track 비교 대시보드](track_matrix_comparison.png)",
         "",
     ]
     for q in data["queries"]:
@@ -231,7 +233,7 @@ def run_track_matrix(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bool
         {"query_id": "T06_OOD", "label": "T06 (+60°, 0.40) (OOD)", "bench_id": "T06", "regime": "OOD", "params": (60.0, 0.40), "build": _build_t06, "eval": _eval_t06, "vf": 0.34, "surr": surr_t06, "off_s": off_t06},
     ]
 
-    png_keys = ["track_fem", "track_a_td_off", "track_a_td_on", "track_a_pcg_itd", "track_a_de_itd", "track_b_ade_itd"]
+    png_keys = ["track_fem", "track_a_td_off", "track_a_td_on", "track_a_td_high_itd", "track_a_de_itd", "track_b_ade_itd"]
     t06_id_panels: list[dict[str, Any]] = []
     queries_out: list[dict[str, Any]] = []
 
@@ -255,11 +257,14 @@ def run_track_matrix(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bool
                     optimizer="oc",
                     solver_mode=sp["solver_mode"],
                     pgd_preset=sp["pgd_preset"] if sp["solver_mode"] == "hidenn_td" else None,
+                    pgd_refined=sp.get("pgd_refined"),
                     inn_enhanced=sp["inn"],
                     use_rb_recycle=sp["rb"],
                     use_itd_bc=sp["itd"],
                     beta_max=8.0,
-                    pgd_n_modes=12,
+                    pgd_n_modes=int(sp.get("pgd_n_modes", 12)),
+                    pgd_n_als=int(sp.get("pgd_n_als", 4)),
+                    pgd_tol=float(sp.get("pgd_tol", 1e-4)),
                 )
                 elapsed = float(time.perf_counter() - t0)
                 rho = np.asarray(res_obj.rho_3d, dtype=np.float64)
@@ -313,6 +318,8 @@ def run_track_matrix(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bool
                 "k_mem_mb": round(k_mb, 2),
                 "itd_bc_leakage": leak,
                 "total_pcg_iters": pcg_it,
+                "pgd_modes": int(res_obj.metadata.get("pgd_modes") or 0) if res_obj is not None else 0,
+                "backfit_accepted": int(res_obj.metadata.get("backfit_accepted") or 0) if res_obj is not None else 0,
                 "u_rel_err_py": ver["u_rel_err_py"],
             }
             tracks_out[sp["key"]] = rec
@@ -347,7 +354,7 @@ def run_track_matrix(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bool
     out_png = output_dir / "track_matrix_comparison.png"
     out_md = output_dir / "track_matrix_comparison.md"
     payload = {
-        "suite": "Unified 10-Track x 4-Query TO Matrix (T01/T06 ID & OOD)",
+        "suite": f"Unified {len(TRACK_SPECS)}-Track x 4-Query TO Matrix (T01/T06 ID & OOD)",
         "verification_backend": ver_label,
         "total_elapsed_s": round(float(time.perf_counter() - t_all), 1),
         "track_specs": [{k: v for k, v in sp.items() if k != "short"} for sp in TRACK_SPECS],
@@ -385,7 +392,7 @@ def render_from_existing_json(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kra
     ver_label = payload["verification_backend"]
 
     t06_id_rec = next(q for q in payload["queries"] if q["query_id"] == "T06_ID")
-    png_keys = ["track_fem", "track_a_td_off", "track_a_td_bal", "track_a_td_on", "track_a_de_itd", "track_b_ade_itd"]
+    png_keys = ["track_fem", "track_a_td_off", "track_a_td_on", "track_a_td_high_itd", "track_a_de_itd", "track_b_ade_itd"]
     spec_map = {sp["key"]: sp for sp in TRACK_SPECS}
     params = (20.0, 0.22)
     vf = 0.34
@@ -408,11 +415,14 @@ def render_from_existing_json(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kra
                 optimizer="oc",
                 solver_mode=sp["solver_mode"],
                 pgd_preset=sp["pgd_preset"] if sp["solver_mode"] == "hidenn_td" else None,
+                pgd_refined=sp.get("pgd_refined"),
                 inn_enhanced=sp["inn"],
                 use_rb_recycle=sp["rb"],
                 use_itd_bc=sp["itd"],
                 beta_max=8.0,
-                pgd_n_modes=12,
+                pgd_n_modes=int(sp.get("pgd_n_modes", 12)),
+                pgd_n_als=int(sp.get("pgd_n_als", 4)),
+                pgd_tol=float(sp.get("pgd_tol", 1e-4)),
             )
             rho = np.asarray(res_obj.rho_3d, dtype=np.float64)
         else:
@@ -630,14 +640,104 @@ def refresh_itd_tracks(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bo
     return render_from_existing_json(output_dir=output_dir, use_kratos=use_kratos)
 
 
+def add_td_itd_tracks(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bool = True) -> dict[str, Any]:
+    """Measure Track A (TD-Bal)+ITD (M<=16) and Track A (TD-High48)+ITD (M<=48) on all 4 queries."""
+    output_dir = Path(output_dir)
+    out_json = output_dir / "track_matrix_comparison_summary.json"
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    name_map = {sp["key"]: sp["name"] for sp in TRACK_SPECS}
+    for q in payload.get("queries", []):
+        for tk, tval in q.get("tracks", {}).items():
+            if tk in name_map:
+                tval["name"] = name_map[tk]
+    kr_active = bool(use_kratos and is_kratos_available())
+
+    q_builders = {
+        "T01_ID": (_build_t01, _eval_t01, (15.0,), 0.35),
+        "T01_OOD": (_build_t01, _eval_t01, (75.0,), 0.35),
+        "T06_ID": (_build_t06, _eval_t06, (20.0, 0.22), 0.34),
+        "T06_OOD": (_build_t06, _eval_t06, (60.0, 0.40), 0.34),
+    }
+    spec_map = {sp["key"]: sp for sp in TRACK_SPECS}
+    target_keys = ("track_a_td_bal_itd", "track_a_td_high_itd")
+
+    for q in payload["queries"]:
+        build_fn, eval_fn, params, vf = q_builders[q["query_id"]]
+        p_ref = build_fn(params)
+        f_glob, fixed_dofs = eval_fn(p_ref, params)
+        res_fem = p_ref.solve(vol_frac=vf, n_iter=24, optimizer="oc", solver_mode="fem_3d", beta_max=8.0)
+        rho_fem = np.asarray(res_fem.rho_3d, dtype=np.float64)
+        c_fem = float(q["tracks"]["track_fem"]["c_kratos_Nmm"])
+        t_fem = float(q["tracks"]["track_fem"]["elapsed_s"])
+
+        for tk in target_keys:
+            sp = spec_map[tk]
+            p = build_fn(params)
+            t0 = time.perf_counter()
+            res_obj = p.solve(
+                vol_frac=vf,
+                n_iter=sp["n_iter"],
+                optimizer="oc",
+                solver_mode=sp["solver_mode"],
+                pgd_preset=sp["pgd_preset"],
+                pgd_refined=sp.get("pgd_refined"),
+                inn_enhanced=sp["inn"],
+                use_rb_recycle=sp["rb"],
+                use_itd_bc=sp["itd"],
+                beta_max=8.0,
+                pgd_n_modes=int(sp.get("pgd_n_modes", 12)),
+                pgd_n_als=int(sp.get("pgd_n_als", 4)),
+                pgd_tol=float(sp.get("pgd_tol", 1e-4)),
+            )
+            elapsed = float(time.perf_counter() - t0)
+            rho = np.asarray(res_obj.rho_3d, dtype=np.float64)
+            ver = _verify_topology(p, rho, f_glob, fixed_dofs, kr_active=kr_active)
+            iou_pct = float(compute_topology_iou(rho, rho_fem, threshold=0.45)) * 100.0
+            dc_signed = (ver["c_kratos_Nmm"] - c_fem) / max(abs(c_fem), 1e-30) * 100.0
+            rec = {
+                "name": sp["name"],
+                "n_iter": sp["n_iter"],
+                "elapsed_s": round(elapsed, 2),
+                "elapsed_ms": round(elapsed * 1000.0, 2),
+                "speedup_vs_fem": round(t_fem / max(elapsed, 1e-6), 2),
+                "c_kratos_Nmm": ver["c_kratos_Nmm"],
+                "dc_signed_pct": round(dc_signed, 2),
+                "iou_vs_fem_pct": round(iou_pct, 2),
+                "vm_p99_mpa": ver["vm_p99_mpa"],
+                "grayness_mnd_pct": ver["grayness_mnd_pct"],
+                "connected_26": ver["connected_26"],
+                "k_mem_mb": 0.0,
+                "itd_bc_leakage": float(res_obj.metadata.get("itd_bc_leakage", 0.0)),
+                "total_pcg_iters": 0,
+                "pgd_modes": int(res_obj.metadata.get("pgd_modes") or 0),
+                "backfit_accepted": int(res_obj.metadata.get("backfit_accepted") or 0),
+                "u_rel_err_py": ver["u_rel_err_py"],
+            }
+            q["tracks"][tk] = rec
+            print(
+                f"[TD+ITD] {q['label']:22s} | {sp['name']:24s} | {rec['elapsed_s']:6.2f}s ({rec['speedup_vs_fem']:.2f}×) "
+                f"| C={rec['c_kratos_Nmm']:.3f} ({rec['dc_signed_pct']:+.2f}%) | IoU={rec['iou_vs_fem_pct']:.1f}% "
+                f"| M={rec['pgd_modes']} | leak={rec['itd_bc_leakage']:.1e} | {'OK' if rec['connected_26'] else 'W'}",
+                flush=True,
+            )
+
+    payload["suite"] = "Unified 13-Track x 4-Query TO Matrix (T01/T06 ID & OOD, incl. TD-Bal/High48+ITD)"
+    payload["track_specs"] = [{k: v for k, v in sp.items() if k != "short"} for sp in TRACK_SPECS]
+    out_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return render_from_existing_json(output_dir=output_dir, use_kratos=use_kratos)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run unified 11-track TO matrix benchmark.")
+    parser = argparse.ArgumentParser(description="Run unified 13-track TO matrix benchmark.")
     parser.add_argument("--render-from-json", action="store_true", help="Render PNG/MD from existing summary JSON.")
     parser.add_argument("--add-balanced", action="store_true", help="Add Track A (TD-Balanced) to existing JSON and re-render.")
     parser.add_argument("--refresh-itd", action="store_true", help="Re-measure +ITD tracks with true Deflated PCG and re-render.")
+    parser.add_argument("--add-td-itd", action="store_true", help="Add Track A (TD-Bal/High48)+ITD to existing JSON and re-render.")
     parser.add_argument("--no-kratos", action="store_true", help="Disable Kratos verification.")
     args = parser.parse_args()
-    if args.refresh_itd:
+    if args.add_td_itd:
+        add_td_itd_tracks(use_kratos=not args.no_kratos)
+    elif args.refresh_itd:
         refresh_itd_tracks(use_kratos=not args.no_kratos)
     elif args.add_balanced:
         add_balanced_preset(use_kratos=not args.no_kratos)

@@ -1835,6 +1835,8 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         ["Track A (TD-Base)", "0회", "미사용", "0 B", "1D CP + 1D PGD-ALS (M×M 스칼라, M≤12)", "페널티", "대규모 직교 TO", "초저메모리 / 고대비·롤러 오차 큼"],
         ["Track A (TD-Balanced)", "0회", "미사용", "0 B", "1D PGD-ALS (3M×3M, M≤16, 1×Top-3, tol 2e-3)", "페널티", "1D PGD 균형 권장", "Refined 대비 2.4~2.9× 단축 · 오차 급감"],
         ["Track A (TD-Refined)", "0회", "미사용", "0 B", "1D PGD-ALS (3M×3M, M≤24, 2×Top-6, tol 1e-4)", "페널티", "1D PGD 최고 정밀", "Base 대비 대폭 정밀 / CPU 느림"],
+        ["Track A (TD-Bal)+ITD", "0회", "사용", "0 B", "정확 그래프 컬러링 +ITD PGD (M≤16, CP 오차 0)", "0.0", "순수 -TD +ITD 균형", "TD-Bal 대비 오차↓ · PC+RB 대비 느림"],
+        ["Track A (TD-High48)+ITD", "0회", "사용", "0 B", "정확 그래프 컬러링 +ITD PGD (M≤48, 2×Top-6)", "0.0", "순수 -TD 한계 검증", "T06 IoU 99.6%/ΔC +0.00% / CPU 0.08~0.10×"],
         ["Track A (PCG)", "0회", "미사용", "0 B", "1D 비조립 matvec + 3×3 Jacobi PCG", "0.0(직교)", "직교 H8 3D TO", "IoU 100% / 단일 벡터 초기해"],
         ["Track A (PCG)+ITD", "0회", "사용", "0 B", "Track A (PCG) + SDF 블렌딩 강제 BC", "0.0", "곡면/비평면 BC TO", "IoU 100% / 직교면선 미세 오버헤드"],
         ["Track A+PC+RB (구 A+D+E)", "0회", "미사용", "0 B", "A(PCG) + +PC(잔차게이트) + +RB(Deflated RB)", "0.0(직교)", "직교 H8 3D TO (최속)", "IoU 100%·0 B / 직교 문제 최고 속도"],
@@ -1853,6 +1855,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         ["Track A (TD-Base)", "원 논문 (순수)", "Li et al. (2023) Comput. Mech. 72:363 — C-HiDeNN-TD-TO", "hidenn_td, pgd_preset='base'", "대규모 GPU 특화 / CPU 고대비 한계"],
         ["Track A (TD-Balanced)", "3단 프리셋 (권장)", "PGD 분해 모드(M≤16) · 3M×3M · 1×Top-3 Back-Fit", "hidenn_td, pgd_preset='balanced'", "Refined 대비 2.4~2.9× 빠른 균형점"],
         ["Track A (TD-Refined)", "원 논문 보강", "Park et al. (2023) / Guo et al. (2025) — 3M×3M·2×Top-6", "hidenn_td, pgd_preset='refined'", "Base 대비 오차 급감 / CPU 느림"],
+        ["Track A (TD-Bal/High48)+ITD", "순수 -TD + +ITD", "Li et al. (2023) + Zhang et al. (2026) (그래프 컬러링, CP 0)", "hidenn_td, use_itd_bc=True (M≤16/48)", "정확도 한계 실증(T06 99.6%) / CPU 느림"],
         ["Track A (PCG)", "하이브리드 비조립", "1D 분리 연산자 + Block-Jacobi PCG (풀 3D u 유지)", "hidenn_pcg (use_pc_rb=False)", "IoU 100%·ΔC 0.00% 보장"],
         ["+ITD 옵션 레이어", "원 논문 (침지 BC)", "Zhang et al. (2026) — Immersed Tensor Decomposition", "use_itd_bc=True (itd_sdf_blending.py)", "곡면/홀 Dirichlet BC 누설 0.0"],
         ["Track B (INN-TD)", "원 논문 (데이터)", "Park et al. (2025) Nat. Commun. / Guo et al. (2025) ICML", "ParametricTOSurrogate (rom_inn_surrogate.py)", "유일한 INN 표기 · 시드 전용"],
@@ -1969,9 +1972,9 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
 
     figures = [
         FigureCard(
-            title="통일 Track 체계 10종 비교: T06 ID (+20°, 0.22) 핵심 6-Track 3D 위상 & 전 10-Track 막대그래프",
+            title="통일 Track 체계 13종 비교: T06 ID (+20°, 0.22) 핵심 6-Track 3D 위상 & 전 13-Track 막대그래프",
             rel_src="track_matrix_comparison.png",
-            caption="Track FEM · 원 논문 Track A (TD OFF/ON) · Track A (PCG)+ITD · Track A+PC+RB+ITD · Track B+PC+RB+ITD를 동일 격자·동일 MPa 컬러바 위에서 직접 비교합니다.",
+            caption="Track FEM · Track A (TD-Base / Refined) · Track A (TD-High48)+ITD · Track A+PC+RB+ITD · Track B+PC+RB+ITD를 동일 격자·동일 MPa 컬러바 위에서 직접 비교합니다.",
         ),
         FigureCard(
             title="Track FEM vs Track A+PC+RB+ITD 1:1 위상·응력 비교 (T01 θ=+15° & T06 (+20°, 0.22))",
@@ -1994,7 +1997,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
     spec = BenchmarkReportSpec(
         benchmark_id="RB_TO",
         stage_label="통일 Track 종합 리포트 · 원 논문 vs 결합·확장",
-        title="전 Track 조합 기술 정의 · 원 논문 매핑 · 동일 조건 10-Track TO 실측 비교",
+        title="전 Track 조합 기술 정의 · 원 논문 매핑 · 동일 조건 13-Track TO 실측 비교",
         subtitle="Track FEM · Track A (TD · PCG) · Track B (INN-TD) · Track C (4D/5D) + 옵션 레이어 (+PC · +RB · +ITD)",
         script_rel_path="examples/stage_t_parametric_to_transfer/run_track_matrix_benchmark.py",
         run_command='$env:MPLBACKEND="Agg"; uv run python examples/stage_t_parametric_to_transfer/run_track_matrix_benchmark.py',
@@ -2015,7 +2018,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
             ("Track B (Zero-Shot 단독)", "1.56~2.69 ms", "Go 0/6 (시드 전용, 단독 금지)"),
         ],
         figures=figures,
-        table_title="Table 1. 전 Track 조합(14종) 기술적 설명 테이블",
+        table_title="Table 1. 전 Track 조합(16종) 기술적 설명 테이블",
         table_headers=tech_headers,
         table_rows=tech_rows,
         extra_tables=[
@@ -2025,7 +2028,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
                 paper_rows,
             ),
             (
-                f"Table 3. 동일 조건 11-Track × 4쿼리 실측 비교표 ({tm_note}) — Track B+ITD·C·C+ITD는 자유 TO 비대상",
+                f"Table 3. 동일 조건 13-Track × 4쿼리 실측 비교표 ({tm_note}) — Track B+ITD·C·C+ITD는 자유 TO 비대상",
                 ["쿼리", "Track", "반복", "시간 (가속비)", "C_Kratos (ΔC%)", "IoU", "Mnd", "3D K", "Conn"],
                 matrix_rows,
             ),
@@ -2042,13 +2045,18 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         ],
         how_to_read=[
             "Table 1과 Table 2에서 주 엔진(Track FEM / A / B / C)과 3대 옵션 레이어(+PC · +RB · +ITD), `use_pc_rb`(구 `use_rb_recycle`) 매핑을 먼저 확인하세요.",
-            "Table 3(11-Track 실측, 진성 Deflated PCG 적용 · 표준 5노트 T01 무누수 갱신)에서 `Track A+PC+RB+ITD`는 `T01 ID 1.38× / OOD 2.21×`, `T06 ID 2.99× / OOD 2.76×`로 가속되어 직교 `Track A+PC+RB`(T06 ID 2.73×, OOD 3.09×)와 동등 수준에 도달했습니다(전수 IoU 100.0% / ΔC 0.00%). 기본값 `solver_mode='auto'`도 `>= 6,000 DoF`에서 `hidenn_pcg + use_pc_rb=True`를 자동 선택합니다(T06 7,425 DoF: 11.48s → 3.86s, 2.97×, IoU 100.00%).",
-            "Table 3에서 원 논문 `Track A (TD-Base)` → 보강형 `Track A (TD-Refined)` 개선 폭(T01 ID +63.7%→+4.01%, T06 ID IoU 92.0%→97.5%)과 `TD-Balanced` 균형점을 직접 확인하세요.",
+            "Table 3(13-Track 실측, 진성 Deflated PCG · 정확 그래프 컬러링 `+ITD` 순수 PGD-ALS 적용)에서 **`Track A (TD-High48)+ITD`**(CP 근사 오차 0, `M≤48`, `BC 누설 0.0`)는 `T06 ID` **`IoU 99.6% / ΔC +0.00%`**, `T06 OOD` **`99.6% / +0.08%`**, `T01 ID` **`90.2% / +2.64%`**, `T01 OOD` **`89.8% / +6.51%`**로 순수 `-TD` 정확도 격차를 크게 해소했습니다. 그러나 CPU 실행 시간이 **`62.19~78.87s (0.08~0.10×)`**로 `Track A+PC+RB+ITD`(`2.31~3.57s`, **`1.38~2.99×`**, **`IoU 100.0% / ΔC 0.00%`**) 대비 **`17.6~30.8×` 느립니다**.",
+            "Table 3에서 **`Track A+PC+RB+ITD`**는 직교 `Track A+PC+RB`(`T06 ID 2.73×, OOD 3.09×`)와 동등 수준 속도를 내며, 기본값 `solver_mode='auto'`도 `>= 6,000 DoF`에서 `hidenn_pcg + use_pc_rb=True`를 자동 선택합니다(T06 7,425 DoF: 11.48s → 3.86s, 2.97×, IoU 100.00%).",
+            "Table 3에서 원 논문 `Track A (TD-Base)` → 보강형 `Track A (TD-Refined)` → 정확 비조립 `Track A (TD-High48)+ITD` 개선 폭(`T01 ID +63.70%→+4.01%→+2.64%`, `T06 ID IoU 92.0%→97.5%→99.6%`)을 직접 비교하세요.",
         ],
         qa_items=[
             QaItem(
                 "원 논문 C-HiDeNN-TD-TO는 어떤 Track에 해당하며, 모드(M)와 INN 표기는 어떻게 구분하나요?",
                 "Li et al. (2023) 원 논문 기본형은 Track A (TD-Base) (pgd_preset='base'), 중간 균형형은 TD-Balanced ('balanced', M≤16, 1×Top-3, Refined 대비 2.4~2.9× 빠름), 최고 정밀형은 TD-Refined ('refined', M≤24, 2×Top-6)입니다. 여기서 모드는 고유진동수 모드(f_k)가 아니라 PGD 텐서 분해 모드(M)이며, INN 약어는 Track B (INN-TD) 데이터 보간기에만 씁니다.",
+            ),
+            QaItem(
+                "순수 -TD에 +ITD를 결합하고 모드를 M=48로 늘리면 Track A+PC+RB+ITD를 대체할 수 있나요?",
+                "정확도는 크게 개선됩니다(T06 ID/OOD IoU 99.6%, ΔC +0.00%/+0.08%, T01 ID +2.64%, BC 누설 0.0). 다만 순수 PGD-ALS의 3축 교대 풀이 특성상 CPU에서 62~79s(0.08~0.10× vs FEM)가 소요되어 Track A+PC+RB+ITD(2.31~3.57s, 1.38~2.99×, IoU 100.0%/ΔC 0.00%)보다 17.6~30.8× 느립니다. 따라서 CPU 환경 실무 1순위는 여전히 Track A+PC+RB+ITD입니다.",
             ),
             QaItem(
                 "Track A+PC+RB와 Track A+PC+RB+ITD 중 무엇을 쓰나요?",
@@ -2072,7 +2080,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
     entry = {
         "id": "RB_TO",
         "stage": "통일 Track 종합 비교",
-        "title": "전 Track 기술 정의 · +PC/+RB/+ITD · 11-Track TO 비교",
+        "title": "전 Track 기술 정의 · +PC/+RB/+ITD · 13-Track TO 비교",
         "summary": "Track FEM · A · B · C + 옵션 레이어(+PC · +RB · +ITD) 기술/논문/실측 통합 리포트",
         "kpi": "Track A+PC+RB 1.25~3.09× · +ITD 1.38~4.30× · IoU 100.0% · 0 B 3D K",
         "guide_href": "stage_t/cold_rb_to_vs_fem_guide.html",
