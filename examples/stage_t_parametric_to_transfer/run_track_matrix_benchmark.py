@@ -39,15 +39,15 @@ TRACK_SPECS: list[dict[str, Any]] = [
     {"key": "track_a_td_on", "name": "Track A (TD-Refined)", "short": "TD\nRef", "kind": "cold", "solver_mode": "hidenn_td", "inn": True, "pgd_preset": "refined", "rb": False, "itd": False, "n_iter": 24, "origin": "PGD 최고 정밀 (M<=24, 2×Top-6)"},
     {"key": "track_a_pcg", "name": "Track A (PCG)", "short": "A-PCG", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": False, "itd": False, "n_iter": 24, "origin": "1D 비조립 + Jacobi PCG"},
     {"key": "track_a_pcg_itd", "name": "Track A (PCG)+ITD", "short": "A-PCG\n+ITD", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": False, "itd": True, "n_iter": 24, "origin": "Zhang et al. (2026) +ITD"},
-    {"key": "track_a_de", "name": "Track A+D+E", "short": "A+D+E", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": True, "itd": False, "n_iter": 24, "origin": "직교 최속 Deflated RB"},
-    {"key": "track_a_de_itd", "name": "Track A+D+E+ITD", "short": "A+D+E\n+ITD", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": True, "itd": True, "n_iter": 24, "origin": "범용 1순위 (구 Cold RB-TO)"},
+    {"key": "track_a_de", "name": "Track A+PC+RB", "short": "A+PC\n+RB", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": True, "itd": False, "n_iter": 24, "origin": "직교 최속 (+PC+RB, 구 A+D+E)"},
+    {"key": "track_a_de_itd", "name": "Track A+PC+RB+ITD", "short": "A+PC\n+RB+ITD", "kind": "cold", "solver_mode": "hidenn_pcg", "inn": False, "pgd_preset": None, "rb": True, "itd": True, "n_iter": 24, "origin": "범용 1순위 (구 A+D+E+ITD)"},
     {"key": "track_b_zs", "name": "Track B (INN-TD)", "short": "B\nINN-TD", "kind": "zs", "solver_mode": "inn_td", "inn": True, "pgd_preset": None, "rb": False, "itd": False, "n_iter": 0, "origin": "원 논문 Park/Guo (2025)"},
-    {"key": "track_b_ade", "name": "Track B+A+D+E", "short": "B+A\n+D+E", "kind": "warm", "solver_mode": "hidenn_pcg", "inn": True, "pgd_preset": None, "rb": True, "itd": False, "n_iter": 8, "origin": "Track B 시드 + RB-TO"},
-    {"key": "track_b_ade_itd", "name": "Track B+A+D+E+ITD", "short": "B+A+D\n+E+ITD", "kind": "warm", "solver_mode": "hidenn_pcg", "inn": True, "pgd_preset": None, "rb": True, "itd": True, "n_iter": 8, "origin": "ID 반복 2순위 (구 Warm)"},
+    {"key": "track_b_ade", "name": "Track B+PC+RB", "short": "B+PC\n+RB", "kind": "warm", "solver_mode": "hidenn_pcg", "inn": True, "pgd_preset": None, "rb": True, "itd": False, "n_iter": 8, "origin": "Track B 시드 + A+PC+RB"},
+    {"key": "track_b_ade_itd", "name": "Track B+PC+RB+ITD", "short": "B+PC+RB\n+ITD", "kind": "warm", "solver_mode": "hidenn_pcg", "inn": True, "pgd_preset": None, "rb": True, "itd": True, "n_iter": 8, "origin": "ID 반복 2순위 (구 B+A+D+E+ITD)"},
 ]
 
 NOT_DIRECT_TO_TRACKS: list[dict[str, str]] = [
-    {"name": "Track B+ITD", "scope": "FE/형상 변화(H04, H08)", "reason": "고정 배경 격자 POD + SDF 경계 강제(단독 TO에서는 BC 시드 보간 전용 — 본 표의 Track B+A+D+E+ITD로 결합 검증)"},
+    {"name": "Track B+ITD", "scope": "FE/형상 변화(H04, H08)", "reason": "고정 배경 격자 POD + SDF 경계 강제(단독 TO에서는 BC 시드 보간 전용 — 본 표의 Track B+PC+RB+ITD로 결합 검증)"},
     {"name": "Track C", "scope": "FE 아핀 1D/2D (H07~09, H13~14, P01~P12)", "reason": "요소별 N_e차원 SIMP 밀도는 아핀 저차원 분리가 수학적으로 불가(스냅샷 0회 기구설계 전용)"},
     {"name": "Track C+ITD", "scope": "FE 아핀+곡면/홀 (H04, H08 s_x)", "reason": "아핀 형상/재료 4D/5D + SDF 경계 강제(자유 위상 SIMP TO에는 적용 불가)"},
 ]
@@ -170,7 +170,7 @@ def _render_matrix_png(
         fig.text(
             0.5,
             0.935,
-            "상·중단: T06 ID (+20°, 0.22) 핵심 6개 Track 최종 3D 위상·응력 비교 (동일 MPa 컬러바) | 하단: 전 10-Track IoU · 가속비",
+            "상·중단: T06 ID (+20°, 0.22) 핵심 6개 Track 최종 3D 위상·응력 비교 (동일 MPa 컬러바) | 하단: 전 11-Track IoU · 가속비",
             ha="center",
             fontsize=9.0,
             color="#475569",
@@ -373,6 +373,14 @@ def render_from_existing_json(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kra
     out_png = output_dir / "track_matrix_comparison.png"
     out_md = output_dir / "track_matrix_comparison.md"
     payload = json.loads(out_json.read_text(encoding="utf-8"))
+    name_map = {sp["key"]: sp["name"] for sp in TRACK_SPECS}
+    for q in payload.get("queries", []):
+        for tk, tval in q.get("tracks", {}).items():
+            if tk in name_map:
+                tval["name"] = name_map[tk]
+    payload["track_specs"] = [{k: v for k, v in sp.items() if k != "short"} for sp in TRACK_SPECS]
+    payload["not_direct_to_tracks"] = NOT_DIRECT_TO_TRACKS
+    out_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     kr_active = bool(use_kratos and is_kratos_available())
     ver_label = payload["verification_backend"]
 
@@ -444,6 +452,14 @@ def add_balanced_preset(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: b
     output_dir = Path(output_dir)
     out_json = output_dir / "track_matrix_comparison_summary.json"
     payload = json.loads(out_json.read_text(encoding="utf-8"))
+    name_map = {sp["key"]: sp["name"] for sp in TRACK_SPECS}
+    for q in payload.get("queries", []):
+        for tk, tval in q.get("tracks", {}).items():
+            if tk in name_map:
+                tval["name"] = name_map[tk]
+    payload["track_specs"] = [{k: v for k, v in sp.items() if k != "short"} for sp in TRACK_SPECS]
+    payload["not_direct_to_tracks"] = NOT_DIRECT_TO_TRACKS
+    out_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     kr_active = bool(use_kratos and is_kratos_available())
 
     q_builders = {
@@ -518,6 +534,14 @@ def refresh_itd_tracks(output_dir: Path = STAGE_T_DEFAULT_OUT, *, use_kratos: bo
     output_dir = Path(output_dir)
     out_json = output_dir / "track_matrix_comparison_summary.json"
     payload = json.loads(out_json.read_text(encoding="utf-8"))
+    name_map = {sp["key"]: sp["name"] for sp in TRACK_SPECS}
+    for q in payload.get("queries", []):
+        for tk, tval in q.get("tracks", {}).items():
+            if tk in name_map:
+                tval["name"] = name_map[tk]
+    payload["track_specs"] = [{k: v for k, v in sp.items() if k != "short"} for sp in TRACK_SPECS]
+    payload["not_direct_to_tracks"] = NOT_DIRECT_TO_TRACKS
+    out_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     kr_active = bool(use_kratos and is_kratos_available())
 
     surr_t01, _ = _fit_surrogate([np.array([-60.0, -30.0, 0.0, 30.0, 60.0])], _build_t01, 0.35, 24)

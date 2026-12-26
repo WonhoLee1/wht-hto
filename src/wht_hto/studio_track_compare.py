@@ -49,9 +49,14 @@ TO_TRACK_KEYS: tuple[str, ...] = (
     "track_a_td_balanced",
     "track_a_td_refined",
     "track_a_pcg",
-    "track_a_de",
-    "track_a_de_itd",
+    "track_a_pc_rb",
+    "track_a_pc_rb_itd",
 )
+
+TRACK_KEY_ALIASES: dict[str, str] = {
+    "track_a_de": "track_a_pc_rb",
+    "track_a_de_itd": "track_a_pc_rb_itd",
+}
 
 TRACK_LABELS: dict[str, str] = {
     "track_fem": "Track FEM",
@@ -60,8 +65,8 @@ TRACK_LABELS: dict[str, str] = {
     "track_a_td_refined": "Track A (TD-Refined)",
     "track_a_pcg": "Track A (PCG)",
     "track_a_pcg_itd": "Track A (PCG)+ITD",
-    "track_a_de": "Track A+D+E",
-    "track_a_de_itd": "Track A+D+E+ITD",
+    "track_a_pc_rb": "Track A+PC+RB",
+    "track_a_pc_rb_itd": "Track A+PC+RB+ITD",
 }
 
 GEOMETRY_PRESETS: dict[str, dict[str, Any]] = {
@@ -462,10 +467,10 @@ def run_studio_track_comparison(
         req_tracks = list(
             ("track_fem", "track_a_td_balanced", "track_a_pcg", "track_a_pcg_itd")
             if task_type == "fe_analysis"
-            else ("track_fem", "track_a_td_balanced", "track_a_de", "track_a_de_itd")
+            else ("track_fem", "track_a_td_balanced", "track_a_pc_rb", "track_a_pc_rb_itd")
         )
     else:
-        req_tracks = [str(tk) for tk in tracks]
+        req_tracks = [TRACK_KEY_ALIASES.get(str(tk), str(tk)) for tk in tracks]
     invalid = [tk for tk in req_tracks if tk not in allowed]
     if invalid:
         raise ValueError(
@@ -685,11 +690,11 @@ def run_studio_track_comparison(
             elif tk == "track_a_td_refined":
                 solve_kw.update({"solver_mode": "hidenn_td", "pgd_preset": "refined"})
             elif tk == "track_a_pcg":
-                solve_kw.update({"solver_mode": "hidenn_pcg", "use_rb_recycle": False, "use_itd_bc": False})
-            elif tk == "track_a_de":
-                solve_kw.update({"solver_mode": "hidenn_pcg", "use_rb_recycle": True, "use_itd_bc": False})
-            else:  # track_a_de_itd
-                solve_kw.update({"solver_mode": "hidenn_pcg", "use_rb_recycle": True, "use_itd_bc": True})
+                solve_kw.update({"solver_mode": "hidenn_pcg", "use_pc_rb": False, "use_itd_bc": False})
+            elif tk == "track_a_pc_rb":
+                solve_kw.update({"solver_mode": "hidenn_pcg", "use_pc_rb": True, "use_itd_bc": False})
+            else:  # track_a_pc_rb_itd
+                solve_kw.update({"solver_mode": "hidenn_pcg", "use_pc_rb": True, "use_itd_bc": True})
 
             t0 = time.perf_counter()
             res_obj = p_run.solve(**solve_kw)
@@ -712,7 +717,7 @@ def run_studio_track_comparison(
             leak: float | None = (
                 0.0
                 if tk == "track_fem"
-                else (float(res_obj.metadata.get("itd_bc_leakage", 0.0)) if tk == "track_a_de_itd" else None)
+                else (float(res_obj.metadata.get("itd_bc_leakage", 0.0)) if tk == "track_a_pc_rb_itd" else None)
             )
             pcg_it = int(res_obj.metadata.get("total_pcg_iters", 0))
             pgd_m = int(res_obj.metadata.get("pgd_modes") or 0)
@@ -731,6 +736,7 @@ def run_studio_track_comparison(
                 "optimizer": "oc",
                 "elapsed_s": round(elapsed, 3),
                 "use_itd_bc": bool(res_obj.metadata.get("use_itd_bc", False)),
+                "use_pc_rb": bool(res_obj.metadata.get("use_pc_rb", res_obj.metadata.get("use_rb_recycle", False))),
                 "use_rb_recycle": bool(res_obj.metadata.get("use_rb_recycle", False)),
                 "total_pcg_iters": pcg_it,
                 "itd_bc_leakage": leak,

@@ -1220,7 +1220,7 @@ function buildRunPayload() {
     pgd_preset: $("pgdPreset") ? $("pgdPreset").value : "balanced",
     use_chidenn: $("chkChidenn").checked,
     use_itd_bc: $("chkItdBc").checked,
-    use_rb_recycle: ($("chkRbRecycle") && $("chkRbRecycle").checked)
+    use_pc_rb: ($("chkPcRb") && $("chkPcRb").checked)
       ? true
       : ($("solverMode").value === "auto" ? null : false),
     dynamic_method: mode === "dynamic" ? $("dynamicMethod").value : "esl",
@@ -1669,13 +1669,13 @@ async function init() {
           });
           if (r.method === "track_e") {
             box.innerHTML =
-              `<b>Track E (Greedy RB)</b>: 기저 <b>${r.n_basis}</b>개 · 정직교 <code>${r.orthonormality_err.toExponential(1)}</code><br>`
+              `<b>+RB (Greedy RB, 구 Track E)</b>: 기저 <b>${r.n_basis}</b>개 · 정직교 <code>${r.orthonormality_err.toExponential(1)}</code><br>`
               + `u_L2: <b>${(r.u_rel_l2 * 100).toFixed(4)}%</b> · 가속: <b>${r.speedup}×</b> (${r.online_ms} ms vs ${r.fem_ms} ms)<br>`
               + `<a href="${r.portal_url}" target="_blank" style="color:var(--accent)">→ H16 상세 리포트 열기</a>`;
           } else {
             const modeTxt = r.corrected ? `자동 보정 (${r.pcg_iters} PCG)` : "게이트 즉시 통과 (0 PCG)";
             box.innerHTML =
-              `<b>Track D (+ITD)</b>: <b>${modeTxt}</b> · BC 누설 <code>${r.bc_leakage_after.toExponential(1)}</code><br>`
+              `<b>+PC (Predict-Correct +ITD, 구 Track D)</b>: <b>${modeTxt}</b> · BC 누설 <code>${r.bc_leakage_after.toExponential(1)}</code><br>`
               + `잔차: <code>${r.rel_res_before.toExponential(1)} → ${r.rel_res_after.toExponential(1)}</code><br>`
               + `u_L2: <b>${(r.u_rel_l2_before * 100).toFixed(3)}% → ${(r.u_rel_l2_after * 100).toFixed(4)}%</b> · 가속 <b>${r.speedup}×</b><br>`
               + `<a href="${r.portal_url}" target="_blank" style="color:var(--accent)">→ H15 상세 리포트 열기</a>`;

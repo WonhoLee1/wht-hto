@@ -342,3 +342,14 @@
   - **3대 트레이드오프(현실적 한계)**: ① **2D+ 차원의 저주**($n^d$ 오프라인 비용 폭증), ② **위상최적화(TO) 비선형 부재 점프**(성긴 간격 시 ID 내 `Zero-Shot` 저하), ③ **이산적 조건 변경**(`Pinned→Roller`, 볼트홀/비설계영역/하중 개수 변경 등 본질적 OOD).
   - **실전 선택 기준**: 1~2변수·고정 범위·10회+ 반복 탐색 → 넓은 ID 범위 `Track B+A+D+E+ITD` (`2.5~4.7×`); 3변수+·신규 모델·구속 변경·소수 회차 → 사전학습 `0초` `Track A+D+E(+ITD)` (`2~4.3×`, `IoU 100.0% / ΔC 0.00%`).
 - **반영 위치**: `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ④`, `§8.2 v3.22.1`) 및 본 누적 로그. (코드 변경 없음, 기준선 `227 passed, 2 CUDA deselected` 유지.)
+
+---
+
+### Turn 64 — `2026-12-26` (`v3.23.0`: 옵션 레이어 `+PC` · `+RB` · `+ITD` 명칭 통일 및 `use_pc_rb` 승격)
+- **사용자 요청**: 구 `Track D`를 **`+PC`**, 구 `Track E`를 **`+RB`** 로 명명하여 `+ITD`와 동일한 옵션 레이어 체계로 설명을 통일하고, `use_rb_recycle`도 `+PC`와 `+RB`를 함께 쓴다는 의미가 드러나는 이름으로 변경.
+- **작업 내용**:
+  1. `api.py` · `parametric_to_surrogate.py` · `examples_catalog.py` · `app/server.py`: 표준 파라미터 **`use_pc_rb: bool | None = None`** 신설 (`use_rb_recycle` 하위 호환 별칭 유지, 충돌 시 `ValueError`, 메타/응답 양쪽 기록).
+  2. `studio_track_compare.py`: 표준 키 `track_a_pc_rb` / `track_a_pc_rb_itd` (`Track A+PC+RB` / `Track A+PC+RB+ITD`) + 구 키 별칭(`track_a_de`/`track_a_de_itd`) 자동 매핑.
+  3. `app/static/index.html` · `app/static/js/main.js`: `#chkPcRb`, `+PC+RB 가속`, `+PC (Predict-Correct +ITD)` / `+RB (Greedy RB)` 라벨 반영.
+  4. `run_track_matrix_benchmark.py --render-from-json` + `benchmark_guides.py` (`60 HTML`) + `MASTER_PLAN_PRD_TDD.md` (`§4.5.3`, `§8.2 v3.23.0`) + `AGENTS.md` + `README.md`.
+  5. 테스트 3개 파일(`test_studio_track_compare.py`, `test_studio_all_in_one.py`, `test_track_d_and_itd_integration.py`)에 `use_pc_rb`, 충돌 검증, 별칭 매핑 검증 추가.

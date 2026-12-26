@@ -541,6 +541,7 @@ def run_interactive_to_job(
     pgd_preset: Literal["base", "balanced", "refined"] | None = None,
     use_chidenn: bool = False,
     use_itd_bc: bool = False,
+    use_pc_rb: bool | None = None,
     use_rb_recycle: bool | None = None,
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
     fast_iter: bool = False,
@@ -557,6 +558,9 @@ def run_interactive_to_job(
     """Thin web/CLI adapter delegating directly to `DesignProblem` + `LoadCaseSet`."""
     if load_scale <= 0.0:
         raise ValueError(f"load_scale must be positive, got {load_scale}.")
+    if use_pc_rb is not None and use_rb_recycle is not None and bool(use_pc_rb) != bool(use_rb_recycle):
+        raise ValueError("Conflicting values passed for use_pc_rb and legacy alias use_rb_recycle.")
+    pc_rb_arg = use_pc_rb if use_pc_rb is not None else use_rb_recycle
     preset, prob = build_problem_from_preset(
         model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz
     )
@@ -650,7 +654,7 @@ def run_interactive_to_job(
         pgd_preset=pgd_preset,
         use_chidenn=use_chidenn,
         use_itd_bc=use_itd_bc,
-        use_rb_recycle=use_rb_recycle,
+        use_pc_rb=pc_rb_arg,
         fast_iter=fast_iter,
         include_inertia_sensitivity=include_inertia_sensitivity,
         normalize_loadcases=normalize_loadcases,
@@ -672,6 +676,7 @@ def run_interactive_to_job(
         "dynamic_method": dynamic_method,
         "use_chidenn": bool(use_chidenn),
         "use_itd_bc": bool(result.metadata.get("use_itd_bc", False)),
+        "use_pc_rb": bool(result.metadata.get("use_pc_rb", result.metadata.get("use_rb_recycle", False))),
         "use_rb_recycle": bool(result.metadata.get("use_rb_recycle", False)),
         "total_pcg_iters": int(result.metadata.get("total_pcg_iters", 0)),
         "total_rb_matvecs": int(result.metadata.get("total_rb_matvecs", 0)),

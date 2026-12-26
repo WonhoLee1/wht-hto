@@ -121,6 +121,7 @@ class RunJobRequest(BaseModel):
     pgd_preset: Literal["base", "balanced", "refined"] = "balanced"
     use_chidenn: bool = False
     use_itd_bc: bool = False
+    use_pc_rb: bool | None = None
     use_rb_recycle: bool | None = None
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl"
     fast_iter: bool = False
@@ -508,6 +509,7 @@ def _execute_request_core(
         pgd_preset=(req.pgd_preset if req.solver_mode == "hidenn_td" else None),
         use_chidenn=req.use_chidenn,
         use_itd_bc=req.use_itd_bc,
+        use_pc_rb=req.use_pc_rb,
         use_rb_recycle=req.use_rb_recycle,
         dynamic_method=req.dynamic_method,
         fast_iter=req.fast_iter,

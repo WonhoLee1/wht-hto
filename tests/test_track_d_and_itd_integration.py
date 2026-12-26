@@ -442,3 +442,12 @@ def test_solver_mode_auto_crossover_6000_dof_and_guards() -> None:
     )
     assert r_explicit_off.metadata["effective_solver"] == "hidenn_pcg"
     assert r_explicit_off.metadata["use_rb_recycle"] is False
+    assert r_explicit_off.metadata["use_pc_rb"] is False
+
+    # Conflicting canonical use_pc_rb and legacy use_rb_recycle alias raises ValueError.
+    import pytest
+
+    with pytest.raises(ValueError, match="Conflicting"):
+        _make_med().solve(
+            vol_frac=0.45, n_iter=1, solver_mode="hidenn_pcg", use_pc_rb=True, use_rb_recycle=False
+        )

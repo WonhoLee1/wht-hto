@@ -1157,6 +1157,7 @@ class DesignProblem:
         use_chidenn: bool = False,
         chidenn_p1_finish: bool = False,
         use_itd_bc: bool = False,
+        use_pc_rb: bool | None = None,
         use_rb_recycle: bool | None = None,
         rb_max_basis: int = 10,
         rb_tol: float = 1e-3,
@@ -1185,9 +1186,13 @@ class DesignProblem:
         (`dynamic_method="modal_adjoint"` or `"direct_adjoint"`).
 
         Args:
-            use_rb_recycle: Enable On-the-Fly Deflated/Recycled PCG (`Track D+E`).
-                When ``None`` (default), recycling is enabled automatically whenever
-                ``solver_mode="auto"`` selects ``"hidenn_pcg"``, and disabled otherwise.
+            use_pc_rb: Enable combined ``+PC+RB`` acceleration (Predict-Correct residual
+                gate + On-the-Fly Deflated/Recycled Reduced-Basis PCG). When both
+                ``use_pc_rb`` and legacy alias ``use_rb_recycle`` are ``None`` (default),
+                ``+PC+RB`` is enabled automatically whenever ``solver_mode="auto"``
+                selects ``"hidenn_pcg"``, and disabled otherwise.
+            use_rb_recycle: Backward-compatible alias for ``use_pc_rb``. Passing
+                conflicting explicit booleans raises ``ValueError``.
             normalize_loadcases: If True and multiple static/ESL load cases are present,
                 normalize each case's objective and sensitivity contribution by its initial
                 compliance `C_k(x_0)` for the current outer cycle (keeping reported
@@ -1212,6 +1217,9 @@ class DesignProblem:
             not np.isfinite(initial_density) or initial_density <= 0.0 or initial_density > 1.0
         ):
             raise ValueError(f"initial_density must be finite and in (0, 1], got {initial_density!r}.")
+        if use_pc_rb is not None and use_rb_recycle is not None and bool(use_pc_rb) != bool(use_rb_recycle):
+            raise ValueError("Conflicting values passed for use_pc_rb and legacy alias use_rb_recycle.")
+        pc_rb_arg = use_pc_rb if use_pc_rb is not None else use_rb_recycle
         if dynamic_method not in ("esl", "modal_adjoint", "direct_adjoint"):
             raise ValueError(f"Unsupported dynamic_method={dynamic_method!r}")
         has_dynamic = any(isinstance(lc, DynamicMBDLoadCase) for lc in self.loadcases)
@@ -1291,6 +1299,7 @@ class DesignProblem:
                 use_chidenn=use_chidenn,
                 chidenn_p1_finish=chidenn_p1_finish,
                 use_itd_bc=use_itd_bc,
+                use_pc_rb=use_pc_rb,
                 use_rb_recycle=use_rb_recycle,
                 rb_max_basis=rb_max_basis,
                 rb_tol=rb_tol,
@@ -1532,8 +1541,8 @@ class DesignProblem:
             effective_solver = "hidenn_pcg"
         use_rb_recycle_eff = (
             bool(solver_mode == "auto" and effective_solver == "hidenn_pcg" and not use_beyond_esl)
-            if use_rb_recycle is None
-            else bool(use_rb_recycle and effective_solver == "hidenn_pcg" and not use_beyond_esl)
+            if pc_rb_arg is None
+            else bool(pc_rb_arg and effective_solver == "hidenn_pcg" and not use_beyond_esl)
         )
         in_final_polish: bool = False
 
@@ -2809,6 +2818,7 @@ class DesignProblem:
                 "effective_cp_rank": last_cp_rank,
                 "pgd_modes": last_pgd_modes,
                 "pgd_pcg_iters": last_pcg_iters,
+                "use_pc_rb": bool(use_rb_recycle_eff),
                 "use_rb_recycle": bool(use_rb_recycle_eff),
                 "auto_crossover_dof": int(AUTO_HIDENN_PCG_MIN_DOF),
                 "total_pcg_iters": int(total_pcg_iters),

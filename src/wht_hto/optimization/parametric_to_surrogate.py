@@ -189,7 +189,8 @@ class ParametricTOSurrogate:
         n_iter_warm: int = 8,
         optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "oc",
         solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "hidenn_pcg",
-        use_rb_recycle: bool = True,
+        use_pc_rb: bool | None = None,
+        use_rb_recycle: bool | None = None,
         use_itd_bc: bool = True,
         beta_init: float = 3.0,
         beta_max: float = 8.0,
@@ -205,7 +206,8 @@ class ParametricTOSurrogate:
             n_iter_warm: Number of physical TO correction iterations after warm-start.
             optimizer: Optimization engine (``"oc"``, ``"nlopt_ccsaq"``, ``"nlopt_mma"``).
             solver_mode: Linear solver mode (default ``"hidenn_pcg"`` for 0 B 3D K).
-            use_rb_recycle: Enable On-the-Fly Deflated/Recycled PCG (Layer 2).
+            use_pc_rb: Enable combined ``+PC+RB`` Predict-Correct + Deflated RB PCG (default ``True``).
+            use_rb_recycle: Backward-compatible alias for ``use_pc_rb``.
             use_itd_bc: Enable ``+ITD`` SDF-blended Dirichlet BC enforcement.
             beta_init: Initial Heaviside sharpness for the warm-started refinement stage.
             beta_max: Final Heaviside sharpness.
@@ -215,6 +217,11 @@ class ParametricTOSurrogate:
         Returns:
             Tuple ``(result, rho_zero_shot_3d, zero_shot_elapsed_s)``.
         """
+        if use_pc_rb is not None and use_rb_recycle is not None and bool(use_pc_rb) != bool(use_rb_recycle):
+            raise ValueError("Conflicting values passed for use_pc_rb and legacy alias use_rb_recycle.")
+        eff_pc_rb = True if (use_pc_rb is None and use_rb_recycle is None) else bool(
+            use_pc_rb if use_pc_rb is not None else use_rb_recycle
+        )
         rho_0, zs_elapsed_s = self.predict_zero_shot(
             query_params,
             vol_frac=vol_frac,
@@ -232,7 +239,7 @@ class ParametricTOSurrogate:
             n_iter=n_iter_warm,
             optimizer=optimizer,
             solver_mode=solver_mode,
-            use_rb_recycle=use_rb_recycle,
+            use_pc_rb=eff_pc_rb,
             use_itd_bc=use_itd_bc,
             warm_start_rho=rho_0,
             regularization=reg_warm,

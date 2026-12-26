@@ -319,7 +319,7 @@
           <div class="chk-grid mt6">
             <label class="chk-row"><input id="chkChidenn" type="checkbox" /> C-HiDeNN 패치 (p=2)</label>
             <label class="chk-row" title="Immersed Tensor Decomposition SDF 블렌딩으로 곡면/홀/SPCD 경계 누설 0.0 보장 (직교 고정면만 있으면 미선택이 더 빠름)"><input id="chkItdBc" type="checkbox" /> +ITD 강제 BC (곡면/CAD 누설 0)</label>
-            <label class="chk-row" title="Track A+D+E: 사전학습 0초 · On-the-Fly Deflated/Recycled PCG (PCG 반복수 ~48% 절감, IoU 100%). 자동 모드(auto)에서 6,000 DoF 이상이면 기본 자동 활성화됩니다."><input id="chkRbRecycle" type="checkbox" /> Track A+D+E 가속 (Deflated RB-TO)</label>
+            <label class="chk-row" title="+PC+RB (구 Track D+E): +PC(잔차 검증·자동 PCG 보정) + +RB(사전학습 0초 On-the-Fly Deflated RB). PCG 반복수 ~48% 절감, IoU 100%. 자동 모드(auto)에서 6,000 DoF 이상이면 기본 자동 활성화됩니다."><input id="chkPcRb" type="checkbox" /> +PC+RB 가속 (Predict-Correct + Deflated RB)</label>
             <label class="chk-row"><input id="chkFastIter" type="checkbox" checked /> 반복 가속 (Fast HiDeNN)</label>
             <label class="chk-row"><input id="chkInertiaSens" type="checkbox" checked /> 관성 민감도 포함</label>
           </div>
@@ -346,13 +346,13 @@
         </div>
 
         <div class="card">
-          <h2>⚡ 파라메트릭 추론 (Track D / Track E)</h2>
+          <h2>⚡ 파라메트릭 추론 (+PC / +RB)</h2>
           <div class="row2">
             <div>
               <label>추론 기법</label>
               <select id="paramMethod">
-                <option value="track_e" selected>Track E (Greedy RB)</option>
-                <option value="track_d">Track D (Predict+Correct +ITD)</option>
+                <option value="track_e" selected>+RB (Greedy RB, 구 Track E)</option>
+                <option value="track_d">+PC (Predict-Correct +ITD, 구 Track D)</option>
               </select>
             </div>
             <div>
@@ -362,7 +362,7 @@
           </div>
           <div class="row2 mt6">
             <div>
-              <label>길이 스케일 s_x (Track D)</label>
+              <label>길이 스케일 s_x (+PC)</label>
               <input id="paramSx" type="number" step="0.05" min="0.5" max="2.0" value="1.00" />
             </div>
             <div style="display:flex;align-items:flex-end;padding-bottom:4px">
@@ -443,8 +443,8 @@
             <label class="chk-row"><input type="checkbox" class="cmp-track-chk" value="track_a_td_refined" /> Track A (TD-Refined)</label>
             <label class="chk-row"><input type="checkbox" class="cmp-track-chk" value="track_a_pcg" /> Track A (PCG)</label>
             <label class="chk-row" id="cmpLblPcgItd" style="display:none"><input type="checkbox" class="cmp-track-chk" value="track_a_pcg_itd" checked /> Track A (PCG)+ITD</label>
-            <label class="chk-row" id="cmpLblDe"><input type="checkbox" class="cmp-track-chk" value="track_a_de" checked /> Track A+D+E</label>
-            <label class="chk-row" id="cmpLblDeItd"><input type="checkbox" class="cmp-track-chk" value="track_a_de_itd" checked /> Track A+D+E+ITD</label>
+            <label class="chk-row" id="cmpLblDe"><input type="checkbox" class="cmp-track-chk" value="track_a_pc_rb" checked /> Track A+PC+RB</label>
+            <label class="chk-row" id="cmpLblDeItd"><input type="checkbox" class="cmp-track-chk" value="track_a_pc_rb_itd" checked /> Track A+PC+RB+ITD</label>
           </div>
           <div class="hint mt6">
             실행 후 하단 <b>Track 비교표</b> 탭의 행을 클릭하면 해당 Track의 3D 결과(위상 또는 응력/에너지장)가 즉시 뷰포트에 표시됩니다.

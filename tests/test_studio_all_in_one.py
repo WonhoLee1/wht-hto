@@ -27,8 +27,8 @@ def test_portal_summary_and_static_mount() -> None:
 
 
 def test_studio_rb_recycle_flag() -> None:
-    """Studio forwards use_rb_recycle=True through RunJobRequest to solver_info metadata."""
-    req = RunJobRequest(
+    """Studio forwards canonical use_pc_rb and legacy use_rb_recycle alias through RunJobRequest."""
+    req_legacy = RunJobRequest(
         model_id="M01",
         analysis_type="static",
         nx=8,
@@ -40,10 +40,29 @@ def test_studio_rb_recycle_flag() -> None:
         solver_mode="hidenn_pcg",
         use_rb_recycle=True,
     )
-    payload, res_obj, _ = _execute_request_core(req)
-    assert payload["solver_info"]["use_rb_recycle"] is True
-    assert res_obj.metadata["use_rb_recycle"] is True
-    assert payload["solver_info"]["total_pcg_iters"] > 0
+    payload_l, res_l, _ = _execute_request_core(req_legacy)
+    assert payload_l["solver_info"]["use_pc_rb"] is True
+    assert payload_l["solver_info"]["use_rb_recycle"] is True
+    assert res_l.metadata["use_pc_rb"] is True
+    assert res_l.metadata["use_rb_recycle"] is True
+    assert payload_l["solver_info"]["total_pcg_iters"] > 0
+
+    req_new = RunJobRequest(
+        model_id="M01",
+        analysis_type="static",
+        nx=8,
+        ny=3,
+        nz=3,
+        n_iter=2,
+        vol_frac=0.45,
+        optimizer="oc",
+        solver_mode="hidenn_pcg",
+        use_pc_rb=True,
+    )
+    payload_n, res_n, _ = _execute_request_core(req_new)
+    assert payload_n["solver_info"]["use_pc_rb"] is True
+    assert payload_n["solver_info"]["use_rb_recycle"] is True
+    assert res_n.metadata["use_pc_rb"] is True
 
 
 def test_studio_direct_adjoint_dynamic_method() -> None:

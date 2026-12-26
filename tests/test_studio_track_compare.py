@@ -115,6 +115,7 @@ def test_track_compare_fe_analysis_vs_fem() -> None:
 
 def test_track_compare_topology_opt_vs_fem() -> None:
     """TO Track comparator evaluates all final topologies on identical 3D FEM stiffness."""
+    # Also verify canonical +PC+RB keys and legacy alias normalization
     req = TrackCompareRequest(
         geometry_preset="ge_bracket_3d",
         task_type="topology_opt",
@@ -126,21 +127,38 @@ def test_track_compare_topology_opt_vs_fem() -> None:
         support_type="fixed",
         vol_frac=0.40,
         n_iter=6,
-        tracks=["track_fem", "track_a_td_base", "track_a_de", "track_a_de_itd"],
+        tracks=["track_fem", "track_a_td_base", "track_a_pc_rb", "track_a_pc_rb_itd"],
     )
     out = run_track_compare(req)
     assert out["task_type"] == "topology_opt"
     by_key = {r["track_key"]: r for r in out["results"]}
     assert by_key["track_fem"]["k_mem_mb"] > 0.0
 
-    for key in ("track_a_de", "track_a_de_itd"):
+    for key in ("track_a_pc_rb", "track_a_pc_rb_itd"):
         rec = by_key[key]
         assert rec["iou_vs_fem_pct"] >= 98.0
         assert abs(rec["dc_signed_pct"]) < 0.5
         assert rec["k_mem_mb"] == 0.0
         assert len(rec["viewer_payload"]["voxels"]) > 0
-    assert by_key["track_a_de_itd"]["bc_leakage"] == 0.0
+    assert by_key["track_a_pc_rb_itd"]["bc_leakage"] == 0.0
+    assert by_key["track_a_pc_rb"]["track_name"] == "Track A+PC+RB"
+    assert by_key["track_a_pc_rb_itd"]["track_name"] == "Track A+PC+RB+ITD"
     assert by_key["track_a_td_base"]["k_mem_mb"] == 0.0
+
+    # Legacy alias normalization: track_a_de -> track_a_pc_rb
+    out_alias = run_track_compare(
+        TrackCompareRequest(
+            geometry_preset="cantilever_3d",
+            task_type="topology_opt",
+            nx=8,
+            ny=3,
+            nz=3,
+            vol_frac=0.45,
+            n_iter=2,
+            tracks=["track_a_de"],
+        )
+    )
+    assert [r["track_key"] for r in out_alias["results"]] == ["track_fem", "track_a_pc_rb"]
 
 
 def test_track_compare_validation_and_unknown_track_rejected() -> None:
