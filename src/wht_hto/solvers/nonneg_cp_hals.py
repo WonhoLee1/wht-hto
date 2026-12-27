@@ -160,6 +160,22 @@ def adaptive_nonneg_cp_hals_3d(
     max_rank_eff = max(r_cur, min(int(max_rank), max_valid))
     step = max(1, int(rank_step))
 
+    init_use: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    if (
+        init_factors is not None
+        and len(init_factors) == 3
+        and init_factors[0].shape[0] == nx
+        and init_factors[1].shape[0] == ny
+        and init_factors[2].shape[0] == nz
+    ):
+        r_init = int(init_factors[0].shape[1])
+        if init_factors[1].shape[1] == r_init and init_factors[2].shape[1] == r_init and r_init >= 1:
+            if r_cur <= r_init <= max_rank_eff:
+                r_cur = r_init
+                init_use = init_factors
+            elif r_init == r_cur:
+                init_use = init_factors
+
     f0, A, B, C, rel_err = nonneg_cp_hals_3d(
         T,
         rank=r_cur,
@@ -167,7 +183,7 @@ def adaptive_nonneg_cp_hals_3d(
         floor_val=floor_val,
         seed=seed,
         tol=tol,
-        init_factors=init_factors,
+        init_factors=init_use,
     )
     rank_history: list[tuple[int, float]] = [(int(A.shape[1]), float(rel_err))]
 

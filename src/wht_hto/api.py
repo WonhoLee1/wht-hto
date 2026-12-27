@@ -1772,6 +1772,8 @@ class DesignProblem:
         last_revolve_mem_saved: float = 0.0
         fixed_ks_scales: dict[str, float] = {}
         prev_u_cache: dict[str, np.ndarray] = {}
+        prev_cp_factors: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        prev_td_modes: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         rb_spaces: dict[str, OnTheFlyRBSpace] = {}
         total_pcg_iters: int = 0
         total_rb_matvecs: int = 0
@@ -1933,7 +1935,7 @@ class DesignProblem:
             total_w_cur: float,
         ) -> tuple[float, np.ndarray, np.ndarray, float, dict[str, float], Any, Any, list[np.ndarray], list[dict[str, np.ndarray] | None]]:
             nonlocal last_cp_rel_err, last_cp_rank, last_pgd_modes, last_pcg_iters, last_backfit_accepted
-            nonlocal td_solver, td_solver_p1, p1_switched, last_itd_leakage
+            nonlocal td_solver, td_solver_p1, p1_switched, last_itd_leakage, prev_cp_factors
             nonlocal total_pcg_iters, total_rb_matvecs, rb_fast_accepts, rb_total_solves
             if p1_finish_active and global_it >= p1_finish_start and (not p1_switched):
                 td_solver_p1 = CHiDeNNTDSolver3D(
@@ -1949,6 +1951,8 @@ class DesignProblem:
                 )
                 td_solver = td_solver_p1
                 prev_u_cache.clear()
+                prev_cp_factors = None
+                prev_td_modes.clear()
                 p1_switched = True
             active_chidenn = bool(use_chidenn and (not p1_switched))
             has_spcd = any(c["kind"] == "spcd" for c in solver_cases_cur)
@@ -1984,10 +1988,13 @@ class DesignProblem:
                     op_td = td_solver.build_separated_operator(
                         E_3d,
                         rank_rho=12,
-                        max_rank=24,
-                        adaptive_tol=0.08 if fast_iter else 0.05,
-                        n_als_cp=8 if fast_iter else 15,
+                        max_rank=32 if use_pgd_td else 24,
+                        adaptive_tol=(0.04 if fast_iter else 0.02) if use_pgd_td else (0.08 if fast_iter else 0.05),
+                        n_als_cp=(6 if prev_cp_factors is not None else (8 if fast_iter else 15)) if use_pgd_td else (8 if fast_iter else 15),
+                        init_factors=prev_cp_factors if use_pgd_td else None,
                     )
+                    if use_pgd_td and op_td.cp_factors is not None:
+                        prev_cp_factors = op_td.cp_factors
                     last_cp_rel_err = round(float(op_td.cp_rel_err), 5)
                     last_cp_rank = int(op_td.effective_rank or op_td.R)
 
@@ -2052,6 +2059,7 @@ class DesignProblem:
                             backfit_passes=pgd_bf_passes,
                             backfit_top_k=pgd_bf_top_k,
                             inn_enhanced=pgd_refined_eff,
+                            init_modes=prev_td_modes.get(cspec["name"]),
                         )
                         u = itd_sol.reconstruct_u_glob()
                         last_cp_rel_err = 0.0
@@ -2059,6 +2067,8 @@ class DesignProblem:
                         last_pgd_modes = int(itd_sol.n_modes)
                         last_backfit_accepted = int(itd_sol.backfit_accepted)
                         last_pcg_iters = 0
+                        if itd_sol.n_modes > 0:
+                            prev_td_modes[cspec["name"]] = (itd_sol.X_modes, itd_sol.Y_modes, itd_sol.Z_modes)
                         prev_u_cache[cspec["name"]] = u
                     else:
                         u_prev_case = prev_u_cache.get(cspec["name"])
@@ -2124,8 +2134,11 @@ class DesignProblem:
                         adaptive_mode_cap=pgd_adaptive_cap,
                         backfit_passes=pgd_bf_passes,
                         backfit_top_k=pgd_bf_top_k,
+                        init_modes=prev_td_modes.get(cspec["name"]),
                     )
                     u = pgd_sol.reconstruct_u_glob()
+                    if pgd_sol.n_modes > 0:
+                        prev_td_modes[cspec["name"]] = (pgd_sol.X_modes, pgd_sol.Y_modes, pgd_sol.Z_modes)
                     last_pgd_modes = int(pgd_sol.n_modes)
                     last_backfit_accepted = int(pgd_sol.backfit_accepted)
                 elif use_hybrid_td and td_solver is not None:

@@ -487,3 +487,19 @@
   - `32×12×12 sharp01` (`16,731 DoF`, `1e-6`, `tol=1e-7`): `BJ 1,928it(6.314s)` → `GMG-Arith-V 263it(6.101s)` → **`GMG-Gal-V 252it(4.918s, 1.28×, 15.18 MB)`** / `GMG-Gal-W 239it(8.473s)`.
   - `16×8×8 uniform`: `BJ 102it(0.065s)` → `GMG-Gal-V 12it(0.175s)` / `GMG-Gal-W 10it(0.161s)`.
 - **문서 동기화**: `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md`, `docs/GPU_GMG_PORTING_GUIDE.md`, `docs/MASTER_PLAN_PRD_TDD.md`, `AGENTS.md`, `README.md`.
+
+
+---
+
+### Turn 73 — `2026-12-27` (`v3.29.0`: `hidenn_td` 구현 병목 해소 & `4k~121k DoF` 공정 재벤치마크)
+- **사용자 질문**: 원 논문 `C-HiDeNN-TD-TO` 대비 우리 구현 실수로 `-TD`가 불리하게 측정된 것은 아닌지 공정 재검증 요청.
+- **실제 발견·수정 4건**:
+  1. `nonneg_cp_hals.py`: `adaptive_nonneg_cp_hals_3d` warm-start 시 승격 랭크 보존.
+  2. `chidenn_td_solver.py`: `_assemble_1d` 벡터화, `_assemble_block_X/Y/Z` BLAS 전환(핫루프 `np.einsum` 제거), 1D 모드-연산자 캐시(`O(M²Rn²)→O(MRn)`), `scipy_solve(assume_a='sym')`, `cp_factors`/`init_modes` warm-start (`24×8×10` Gram 전치 버그 즉시 교정).
+  3. `itd_sdf_blending.py`: `solve_itd_pure_pgd_als(..., init_modes=...)`.
+  4. `api.py`: TO 루프 CP+PGD warm-start & `adaptive_tol=0.02, max_rank=32`, `p1_switched` 초기화.
+- **실측 핵심**:
+  - `24×8×10` 16모드 `PGD-ALS`: `0.875s → 0.180s (4.86× cold) / 0.068s (12.8× warm)`, `C=11.1219` 일치.
+  - `64×24×24 (121,875 DoF)`: **`TD-Bal 0.403s / 1.5 MB (4.54× vs GMG, 12.9× vs BJ, ΔC -0.10%)`**, cavity **`0.555s / 8.0 MB (3.06× vs GMG, ΔC -0.44%)`**.
+  - `24×8×10` 15it TO: `FEM 3.04s(100%)` · `A+PC+RB 3.97s(100%)` · `TD-Bal 7.93s(72.5%, cp_err=0.132)` · `TD-Ref 14.28s(81.0%)` · `TD-Bal+ITD 11.47s(90.1%, cp_err=0.0)`.
+- **문서 동기화**: `solver_advisor.py`, `docs/MASTER_PLAN_PRD_TDD.md` (`v3.29.0`), `AGENTS.md`, `README.md`.

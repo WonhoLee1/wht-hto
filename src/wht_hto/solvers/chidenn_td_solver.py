@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
+from scipy.linalg import solve as scipy_solve
 
 from wht_hto.solvers.chidenn_1d_basis import build_1d_element_basis
 from wht_hto.solvers.nonneg_cp_hals import adaptive_nonneg_cp_hals_3d, nonneg_cp_hals_3d
@@ -32,6 +33,7 @@ class SeparatedOperator3D:
     mu: float | None = None
     effective_rank: int = 0
     rank_history: list[tuple[int, float]] | None = None
+    cp_factors: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
 
 
 @dataclass
@@ -232,15 +234,25 @@ def _assemble_block_X(
     Z1: np.ndarray,
     Y2: np.ndarray,
     Z2: np.ndarray,
+    Dx_t: np.ndarray | None = None,
 ) -> np.ndarray:
     nnx = Mx_s.shape[1]
     A = np.zeros((3 * nnx, 3 * nnx), dtype=np.float64)
-    Dx_t = np.swapaxes(Dx_s, 1, 2)
+    dx_t_s = np.swapaxes(Dx_s, 1, 2) if Dx_t is None else Dx_t
+    my_v = [My_s @ Y2[b] for b in range(3)]
+    dy_v = [Dy_s @ Y2[b] for b in range(3)]
+    sy_v = [Sy_s @ Y2[b] for b in range(3)]
+    mz_v = [Mz_s @ Z2[b] for b in range(3)]
+    dz_v = [Dz_s @ Z2[b] for b in range(3)]
+    sz_v = [Sz_s @ Z2[b] for b in range(3)]
+    same_y = Y1 is Y2
+    same_z = Z1 is Z2
+
     for a in range(3):
-        my = np.einsum("i,rij,j->r", Y1[a], My_s, Y2[a])
-        sy = np.einsum("i,rij,j->r", Y1[a], Sy_s, Y2[a])
-        mz = np.einsum("i,rij,j->r", Z1[a], Mz_s, Z2[a])
-        sz = np.einsum("i,rij,j->r", Z1[a], Sz_s, Z2[a])
+        my = my_v[a] @ Y1[a]
+        sy = sy_v[a] @ Y1[a]
+        mz = mz_v[a] @ Z1[a]
+        sz = sz_v[a] @ Z1[a]
         sl = slice(a * nnx, (a + 1) * nnx)
         if a == 0:
             ws = c11 * my * mz
@@ -251,36 +263,48 @@ def _assemble_block_X(
         else:
             ws = mu * my * mz
             wm = mu * sy * mz + c11 * my * sz
-        A[sl, sl] = np.einsum("r,rij->ij", ws, Sx_s) + np.einsum("r,rij->ij", wm, Mx_s)
+        A[sl, sl] = np.tensordot(ws, Sx_s, axes=(0, 0)) + np.tensordot(wm, Mx_s, axes=(0, 0))
 
     s0, s1, s2 = slice(0, nnx), slice(nnx, 2 * nnx), slice(2 * nnx, 3 * nnx)
-    w_01_a = lam * np.einsum("i,rij,j->r", Y1[0], Dy_s, Y2[1]) * np.einsum("i,rij,j->r", Z1[0], Mz_s, Z2[1])
-    w_01_b = mu * np.einsum("i,rji,j->r", Y1[0], Dy_s, Y2[1]) * np.einsum("i,rij,j->r", Z1[0], Mz_s, Z2[1])
-    A[s0, s1] = np.einsum("r,rij->ij", w_01_a, Dx_t) + np.einsum("r,rij->ij", w_01_b, Dx_s)
-
-    w_10_a = lam * np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[0]) * np.einsum("i,rij,j->r", Z1[1], Mz_s, Z2[0])
-    w_10_b = mu * np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[0]) * np.einsum("i,rij,j->r", Z1[1], Mz_s, Z2[0])
-    A[s1, s0] = np.einsum("r,rij->ij", w_10_a, Dx_s) + np.einsum("r,rij->ij", w_10_b, Dx_t)
-
-    w_02_a = lam * np.einsum("i,rij,j->r", Y1[0], My_s, Y2[2]) * np.einsum("i,rij,j->r", Z1[0], Dz_s, Z2[2])
-    w_02_b = mu * np.einsum("i,rij,j->r", Y1[0], My_s, Y2[2]) * np.einsum("i,rji,j->r", Z1[0], Dz_s, Z2[2])
-    A[s0, s2] = np.einsum("r,rij->ij", w_02_a, Dx_t) + np.einsum("r,rij->ij", w_02_b, Dx_s)
-
-    w_20_a = lam * np.einsum("i,rij,j->r", Y1[2], My_s, Y2[0]) * np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[0])
-    w_20_b = mu * np.einsum("i,rij,j->r", Y1[2], My_s, Y2[0]) * np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[0])
-    A[s2, s0] = np.einsum("r,rij->ij", w_20_a, Dx_s) + np.einsum("r,rij->ij", w_20_b, Dx_t)
-
-    w_12 = (
-        lam * np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[2]) * np.einsum("i,rij,j->r", Z1[1], Dz_s, Z2[2])
-        + mu * np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[2]) * np.einsum("i,rji,j->r", Z1[1], Dz_s, Z2[2])
+    dy_01 = dy_v[1] @ Y1[0]
+    dy_t_01 = (dy_v[0] @ Y1[1]) if same_y else ((Dy_s @ Y1[0]) @ Y2[1])
+    mz_01 = mz_v[1] @ Z1[0]
+    A[s0, s1] = np.tensordot(lam * dy_01 * mz_01, dx_t_s, axes=(0, 0)) + np.tensordot(
+        mu * dy_t_01 * mz_01, Dx_s, axes=(0, 0)
     )
-    A[s1, s2] = np.einsum("r,rij->ij", w_12, Mx_s)
 
-    w_21 = (
-        lam * np.einsum("i,rij,j->r", Y1[2], Dy_s, Y2[1]) * np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[1])
-        + mu * np.einsum("i,rji,j->r", Y1[2], Dy_s, Y2[1]) * np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[1])
+    dy_10 = dy_v[0] @ Y1[1]
+    dy_t_10 = (dy_v[1] @ Y1[0]) if same_y else ((Dy_s @ Y1[1]) @ Y2[0])
+    mz_10 = mz_v[0] @ Z1[1]
+    A[s1, s0] = np.tensordot(lam * dy_t_10 * mz_10, Dx_s, axes=(0, 0)) + np.tensordot(
+        mu * dy_10 * mz_10, dx_t_s, axes=(0, 0)
     )
-    A[s2, s1] = np.einsum("r,rij->ij", w_21, Mx_s)
+
+    my_02 = my_v[2] @ Y1[0]
+    dz_02 = dz_v[2] @ Z1[0]
+    dz_t_02 = (dz_v[0] @ Z1[2]) if same_z else ((Dz_s @ Z1[0]) @ Z2[2])
+    A[s0, s2] = np.tensordot(lam * my_02 * dz_02, dx_t_s, axes=(0, 0)) + np.tensordot(
+        mu * my_02 * dz_t_02, Dx_s, axes=(0, 0)
+    )
+
+    my_20 = my_v[0] @ Y1[2]
+    dz_20 = dz_v[0] @ Z1[2]
+    dz_t_20 = (dz_v[2] @ Z1[0]) if same_z else ((Dz_s @ Z1[2]) @ Z2[0])
+    A[s2, s0] = np.tensordot(lam * my_20 * dz_t_20, Dx_s, axes=(0, 0)) + np.tensordot(
+        mu * my_20 * dz_20, dx_t_s, axes=(0, 0)
+    )
+
+    dy_12 = dy_v[2] @ Y1[1]
+    dy_t_12 = (dy_v[1] @ Y1[2]) if same_y else ((Dy_s @ Y1[1]) @ Y2[2])
+    dz_12 = dz_v[2] @ Z1[1]
+    dz_t_12 = (dz_v[1] @ Z1[2]) if same_z else ((Dz_s @ Z1[1]) @ Z2[2])
+    A[s1, s2] = np.tensordot(lam * dy_t_12 * dz_12 + mu * dy_12 * dz_t_12, Mx_s, axes=(0, 0))
+
+    dy_21 = dy_v[1] @ Y1[2]
+    dy_t_21 = (dy_v[2] @ Y1[1]) if same_y else ((Dy_s @ Y1[2]) @ Y2[1])
+    dz_21 = dz_v[1] @ Z1[2]
+    dz_t_21 = (dz_v[2] @ Z1[1]) if same_z else ((Dz_s @ Z1[2]) @ Z2[1])
+    A[s2, s1] = np.tensordot(lam * dy_21 * dz_t_21 + mu * dy_t_21 * dz_21, Mx_s, axes=(0, 0))
     return A
 
 
@@ -301,15 +325,25 @@ def _assemble_block_Y(
     Z1: np.ndarray,
     X2: np.ndarray,
     Z2: np.ndarray,
+    Dy_t: np.ndarray | None = None,
 ) -> np.ndarray:
     nny = My_s.shape[1]
     A = np.zeros((3 * nny, 3 * nny), dtype=np.float64)
-    Dy_t = np.swapaxes(Dy_s, 1, 2)
+    dy_t_s = np.swapaxes(Dy_s, 1, 2) if Dy_t is None else Dy_t
+    mx_v = [Mx_s @ X2[b] for b in range(3)]
+    dx_v = [Dx_s @ X2[b] for b in range(3)]
+    sx_v = [Sx_s @ X2[b] for b in range(3)]
+    mz_v = [Mz_s @ Z2[b] for b in range(3)]
+    dz_v = [Dz_s @ Z2[b] for b in range(3)]
+    sz_v = [Sz_s @ Z2[b] for b in range(3)]
+    same_x = X1 is X2
+    same_z = Z1 is Z2
+
     for a in range(3):
-        mx = np.einsum("i,rij,j->r", X1[a], Mx_s, X2[a])
-        sx = np.einsum("i,rij,j->r", X1[a], Sx_s, X2[a])
-        mz = np.einsum("i,rij,j->r", Z1[a], Mz_s, Z2[a])
-        sz = np.einsum("i,rij,j->r", Z1[a], Sz_s, Z2[a])
+        mx = mx_v[a] @ X1[a]
+        sx = sx_v[a] @ X1[a]
+        mz = mz_v[a] @ Z1[a]
+        sz = sz_v[a] @ Z1[a]
         sl = slice(a * nny, (a + 1) * nny)
         if a == 0:
             ws = mu * mx * mz
@@ -320,36 +354,48 @@ def _assemble_block_Y(
         else:
             ws = mu * mx * mz
             wm = mu * sx * mz + c11 * mx * sz
-        A[sl, sl] = np.einsum("r,rij->ij", ws, Sy_s) + np.einsum("r,rij->ij", wm, My_s)
+        A[sl, sl] = np.tensordot(ws, Sy_s, axes=(0, 0)) + np.tensordot(wm, My_s, axes=(0, 0))
 
     s0, s1, s2 = slice(0, nny), slice(nny, 2 * nny), slice(2 * nny, 3 * nny)
-    w_01_a = lam * np.einsum("i,rji,j->r", X1[0], Dx_s, X2[1]) * np.einsum("i,rij,j->r", Z1[0], Mz_s, Z2[1])
-    w_01_b = mu * np.einsum("i,rij,j->r", X1[0], Dx_s, X2[1]) * np.einsum("i,rij,j->r", Z1[0], Mz_s, Z2[1])
-    A[s0, s1] = np.einsum("r,rij->ij", w_01_a, Dy_s) + np.einsum("r,rij->ij", w_01_b, Dy_t)
-
-    w_10_a = lam * np.einsum("i,rij,j->r", X1[1], Dx_s, X2[0]) * np.einsum("i,rij,j->r", Z1[1], Mz_s, Z2[0])
-    w_10_b = mu * np.einsum("i,rji,j->r", X1[1], Dx_s, X2[0]) * np.einsum("i,rij,j->r", Z1[1], Mz_s, Z2[0])
-    A[s1, s0] = np.einsum("r,rij->ij", w_10_a, Dy_t) + np.einsum("r,rij->ij", w_10_b, Dy_s)
-
-    w_02 = (
-        lam * np.einsum("i,rji,j->r", X1[0], Dx_s, X2[2]) * np.einsum("i,rij,j->r", Z1[0], Dz_s, Z2[2])
-        + mu * np.einsum("i,rij,j->r", X1[0], Dx_s, X2[2]) * np.einsum("i,rji,j->r", Z1[0], Dz_s, Z2[2])
+    dx_01 = dx_v[1] @ X1[0]
+    dx_t_01 = (dx_v[0] @ X1[1]) if same_x else ((Dx_s @ X1[0]) @ X2[1])
+    mz_01 = mz_v[1] @ Z1[0]
+    A[s0, s1] = np.tensordot(lam * dx_t_01 * mz_01, Dy_s, axes=(0, 0)) + np.tensordot(
+        mu * dx_01 * mz_01, dy_t_s, axes=(0, 0)
     )
-    A[s0, s2] = np.einsum("r,rij->ij", w_02, My_s)
 
-    w_20 = (
-        lam * np.einsum("i,rij,j->r", X1[2], Dx_s, X2[0]) * np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[0])
-        + mu * np.einsum("i,rji,j->r", X1[2], Dx_s, X2[0]) * np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[0])
+    dx_10 = dx_v[0] @ X1[1]
+    dx_t_10 = (dx_v[1] @ X1[0]) if same_x else ((Dx_s @ X1[1]) @ X2[0])
+    mz_10 = mz_v[0] @ Z1[1]
+    A[s1, s0] = np.tensordot(lam * dx_10 * mz_10, dy_t_s, axes=(0, 0)) + np.tensordot(
+        mu * dx_t_10 * mz_10, Dy_s, axes=(0, 0)
     )
-    A[s2, s0] = np.einsum("r,rij->ij", w_20, My_s)
 
-    w_12_a = lam * np.einsum("i,rij,j->r", X1[1], Mx_s, X2[2]) * np.einsum("i,rij,j->r", Z1[1], Dz_s, Z2[2])
-    w_12_b = mu * np.einsum("i,rij,j->r", X1[1], Mx_s, X2[2]) * np.einsum("i,rji,j->r", Z1[1], Dz_s, Z2[2])
-    A[s1, s2] = np.einsum("r,rij->ij", w_12_a, Dy_t) + np.einsum("r,rij->ij", w_12_b, Dy_s)
+    dx_02 = dx_v[2] @ X1[0]
+    dx_t_02 = (dx_v[0] @ X1[2]) if same_x else ((Dx_s @ X1[0]) @ X2[2])
+    dz_02 = dz_v[2] @ Z1[0]
+    dz_t_02 = (dz_v[0] @ Z1[2]) if same_z else ((Dz_s @ Z1[0]) @ Z2[2])
+    A[s0, s2] = np.tensordot(lam * dx_t_02 * dz_02 + mu * dx_02 * dz_t_02, My_s, axes=(0, 0))
 
-    w_21_a = lam * np.einsum("i,rij,j->r", X1[2], Mx_s, X2[1]) * np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[1])
-    w_21_b = mu * np.einsum("i,rij,j->r", X1[2], Mx_s, X2[1]) * np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[1])
-    A[s2, s1] = np.einsum("r,rij->ij", w_21_a, Dy_s) + np.einsum("r,rij->ij", w_21_b, Dy_t)
+    dx_20 = dx_v[0] @ X1[2]
+    dx_t_20 = (dx_v[2] @ X1[0]) if same_x else ((Dx_s @ X1[2]) @ X2[0])
+    dz_20 = dz_v[0] @ Z1[2]
+    dz_t_20 = (dz_v[2] @ Z1[0]) if same_z else ((Dz_s @ Z1[2]) @ Z2[0])
+    A[s2, s0] = np.tensordot(lam * dx_20 * dz_t_20 + mu * dx_t_20 * dz_20, My_s, axes=(0, 0))
+
+    mx_12 = mx_v[2] @ X1[1]
+    dz_12 = dz_v[2] @ Z1[1]
+    dz_t_12 = (dz_v[1] @ Z1[2]) if same_z else ((Dz_s @ Z1[1]) @ Z2[2])
+    A[s1, s2] = np.tensordot(lam * mx_12 * dz_12, dy_t_s, axes=(0, 0)) + np.tensordot(
+        mu * mx_12 * dz_t_12, Dy_s, axes=(0, 0)
+    )
+
+    mx_21 = mx_v[1] @ X1[2]
+    dz_21 = dz_v[1] @ Z1[2]
+    dz_t_21 = (dz_v[2] @ Z1[1]) if same_z else ((Dz_s @ Z1[2]) @ Z2[1])
+    A[s2, s1] = np.tensordot(lam * mx_21 * dz_t_21, Dy_s, axes=(0, 0)) + np.tensordot(
+        mu * mx_21 * dz_21, dy_t_s, axes=(0, 0)
+    )
     return A
 
 
@@ -370,15 +416,25 @@ def _assemble_block_Z(
     Y1: np.ndarray,
     X2: np.ndarray,
     Y2: np.ndarray,
+    Dz_t: np.ndarray | None = None,
 ) -> np.ndarray:
     nnz = Mz_s.shape[1]
     A = np.zeros((3 * nnz, 3 * nnz), dtype=np.float64)
-    Dz_t = np.swapaxes(Dz_s, 1, 2)
+    dz_t_s = np.swapaxes(Dz_s, 1, 2) if Dz_t is None else Dz_t
+    mx_v = [Mx_s @ X2[b] for b in range(3)]
+    dx_v = [Dx_s @ X2[b] for b in range(3)]
+    sx_v = [Sx_s @ X2[b] for b in range(3)]
+    my_v = [My_s @ Y2[b] for b in range(3)]
+    dy_v = [Dy_s @ Y2[b] for b in range(3)]
+    sy_v = [Sy_s @ Y2[b] for b in range(3)]
+    same_x = X1 is X2
+    same_y = Y1 is Y2
+
     for a in range(3):
-        mx = np.einsum("i,rij,j->r", X1[a], Mx_s, X2[a])
-        sx = np.einsum("i,rij,j->r", X1[a], Sx_s, X2[a])
-        my = np.einsum("i,rij,j->r", Y1[a], My_s, Y2[a])
-        sy = np.einsum("i,rij,j->r", Y1[a], Sy_s, Y2[a])
+        mx = mx_v[a] @ X1[a]
+        sx = sx_v[a] @ X1[a]
+        my = my_v[a] @ Y1[a]
+        sy = sy_v[a] @ Y1[a]
         sl = slice(a * nnz, (a + 1) * nnz)
         if a == 0:
             ws = mu * mx * my
@@ -389,36 +445,48 @@ def _assemble_block_Z(
         else:
             ws = c11 * mx * my
             wm = mu * sx * my + mu * mx * sy
-        A[sl, sl] = np.einsum("r,rij->ij", ws, Sz_s) + np.einsum("r,rij->ij", wm, Mz_s)
+        A[sl, sl] = np.tensordot(ws, Sz_s, axes=(0, 0)) + np.tensordot(wm, Mz_s, axes=(0, 0))
 
     s0, s1, s2 = slice(0, nnz), slice(nnz, 2 * nnz), slice(2 * nnz, 3 * nnz)
-    w_01 = (
-        lam * np.einsum("i,rji,j->r", X1[0], Dx_s, X2[1]) * np.einsum("i,rij,j->r", Y1[0], Dy_s, Y2[1])
-        + mu * np.einsum("i,rij,j->r", X1[0], Dx_s, X2[1]) * np.einsum("i,rji,j->r", Y1[0], Dy_s, Y2[1])
+    dx_01 = dx_v[1] @ X1[0]
+    dx_t_01 = (dx_v[0] @ X1[1]) if same_x else ((Dx_s @ X1[0]) @ X2[1])
+    dy_01 = dy_v[1] @ Y1[0]
+    dy_t_01 = (dy_v[0] @ Y1[1]) if same_y else ((Dy_s @ Y1[0]) @ Y2[1])
+    A[s0, s1] = np.tensordot(lam * dx_t_01 * dy_01 + mu * dx_01 * dy_t_01, Mz_s, axes=(0, 0))
+
+    dx_10 = dx_v[0] @ X1[1]
+    dx_t_10 = (dx_v[1] @ X1[0]) if same_x else ((Dx_s @ X1[1]) @ X2[0])
+    dy_10 = dy_v[0] @ Y1[1]
+    dy_t_10 = (dy_v[1] @ Y1[0]) if same_y else ((Dy_s @ Y1[1]) @ Y2[0])
+    A[s1, s0] = np.tensordot(lam * dx_10 * dy_t_10 + mu * dx_t_10 * dy_10, Mz_s, axes=(0, 0))
+
+    dx_02 = dx_v[2] @ X1[0]
+    dx_t_02 = (dx_v[0] @ X1[2]) if same_x else ((Dx_s @ X1[0]) @ X2[2])
+    my_02 = my_v[2] @ Y1[0]
+    A[s0, s2] = np.tensordot(lam * dx_t_02 * my_02, Dz_s, axes=(0, 0)) + np.tensordot(
+        mu * dx_02 * my_02, dz_t_s, axes=(0, 0)
     )
-    A[s0, s1] = np.einsum("r,rij->ij", w_01, Mz_s)
 
-    w_10 = (
-        lam * np.einsum("i,rij,j->r", X1[1], Dx_s, X2[0]) * np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[0])
-        + mu * np.einsum("i,rji,j->r", X1[1], Dx_s, X2[0]) * np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[0])
+    dx_20 = dx_v[0] @ X1[2]
+    dx_t_20 = (dx_v[2] @ X1[0]) if same_x else ((Dx_s @ X1[2]) @ X2[0])
+    my_20 = my_v[0] @ Y1[2]
+    A[s2, s0] = np.tensordot(lam * dx_20 * my_20, dz_t_s, axes=(0, 0)) + np.tensordot(
+        mu * dx_t_20 * my_20, Dz_s, axes=(0, 0)
     )
-    A[s1, s0] = np.einsum("r,rij->ij", w_10, Mz_s)
 
-    w_02_a = lam * np.einsum("i,rji,j->r", X1[0], Dx_s, X2[2]) * np.einsum("i,rij,j->r", Y1[0], My_s, Y2[2])
-    w_02_b = mu * np.einsum("i,rij,j->r", X1[0], Dx_s, X2[2]) * np.einsum("i,rij,j->r", Y1[0], My_s, Y2[2])
-    A[s0, s2] = np.einsum("r,rij->ij", w_02_a, Dz_s) + np.einsum("r,rij->ij", w_02_b, Dz_t)
+    mx_12 = mx_v[2] @ X1[1]
+    dy_12 = dy_v[2] @ Y1[1]
+    dy_t_12 = (dy_v[1] @ Y1[2]) if same_y else ((Dy_s @ Y1[1]) @ Y2[2])
+    A[s1, s2] = np.tensordot(lam * mx_12 * dy_t_12, Dz_s, axes=(0, 0)) + np.tensordot(
+        mu * mx_12 * dy_12, dz_t_s, axes=(0, 0)
+    )
 
-    w_20_a = lam * np.einsum("i,rij,j->r", X1[2], Dx_s, X2[0]) * np.einsum("i,rij,j->r", Y1[2], My_s, Y2[0])
-    w_20_b = mu * np.einsum("i,rji,j->r", X1[2], Dx_s, X2[0]) * np.einsum("i,rij,j->r", Y1[2], My_s, Y2[0])
-    A[s2, s0] = np.einsum("r,rij->ij", w_20_a, Dz_t) + np.einsum("r,rij->ij", w_20_b, Dz_s)
-
-    w_12_a = lam * np.einsum("i,rij,j->r", X1[1], Mx_s, X2[2]) * np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[2])
-    w_12_b = mu * np.einsum("i,rij,j->r", X1[1], Mx_s, X2[2]) * np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[2])
-    A[s1, s2] = np.einsum("r,rij->ij", w_12_a, Dz_s) + np.einsum("r,rij->ij", w_12_b, Dz_t)
-
-    w_21_a = lam * np.einsum("i,rij,j->r", X1[2], Mx_s, X2[1]) * np.einsum("i,rij,j->r", Y1[2], Dy_s, Y2[1])
-    w_21_b = mu * np.einsum("i,rij,j->r", X1[2], Mx_s, X2[1]) * np.einsum("i,rji,j->r", Y1[2], Dy_s, Y2[1])
-    A[s2, s1] = np.einsum("r,rij->ij", w_21_a, Dz_t) + np.einsum("r,rij->ij", w_21_b, Dz_s)
+    mx_21 = mx_v[1] @ X1[2]
+    dy_21 = dy_v[1] @ Y1[2]
+    dy_t_21 = (dy_v[2] @ Y1[1]) if same_y else ((Dy_s @ Y1[2]) @ Y2[1])
+    A[s2, s1] = np.tensordot(lam * mx_21 * dy_21, dz_t_s, axes=(0, 0)) + np.tensordot(
+        mu * mx_21 * dy_t_21, Dz_s, axes=(0, 0)
+    )
     return A
 
 
@@ -798,16 +866,20 @@ def solve_pure_pgd_als(
     adaptive_mode_cap: bool = True,
     backfit_passes: int = 2,
     backfit_top_k: int = 6,
+    init_modes: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> PGDSolution3D:
     """Solve 3D linear elasticity purely via 1D-separated PGD-ALS (zero 3D matrix assembly).
 
+    Uses precomputed 1D mode-operator caches for ``O(M * R * n)`` RHS projections and
+    vectorized Gram-matrix updates (no ``O(M^2 * R * n^2)`` dense block reassembly).
+    Supports optional ``init_modes=(X_prev, Y_prev, Z_prev)`` warm-start across TO steps.
+
     When ``inn_enhanced=False`` (paper baseline), uses scalar ``M x M`` Global Galerkin projection.
-    When ``inn_enhanced=True`` (INN/VSNA enhanced), enables:
-      (a) component-separated ``3M x 3M`` Global Galerkin via ``elastic_bilinear_3x3`` with
-          incremental ``G_cache`` and scale-invariant ridge + ``lstsq(rcond=1e-9)`` conditioning,
+    When ``inn_enhanced=True`` (PGD-Refined), enables:
+      (a) component-separated ``3M x 3M`` Global Galerkin with incremental ``G_cache``,
       (b) mesh-coupled adaptive mode cap ``max(max_modes, min(24, nx + nz))`` and 2-step
           consecutive convergence check,
-      (c) top-4 mode 1D ALS Back-Fitting re-sweep guarded by variational monotonicity.
+      (c) top-``k`` mode 1D ALS Back-Fitting re-sweep guarded by variational monotonicity.
     """
     t0 = time.perf_counter()
     c11_v = op.c11 if c11 is None else float(c11)
@@ -855,6 +927,27 @@ def solve_pure_pgd_als(
         )
 
     rng = np.random.default_rng(seed)
+    r_op = Mx_s.shape[0]
+    Dx_t_s = np.ascontiguousarray(np.swapaxes(Dx_s, 1, 2))
+    Dy_t_s = np.ascontiguousarray(np.swapaxes(Dy_s, 1, 2))
+    Dz_t_s = np.ascontiguousarray(np.swapaxes(Dz_s, 1, 2))
+
+    # Precomputed 1D mode-operator caches: eliminate O(M^2 * R * n^2) dense Bk reassembly!
+    MxX_c = np.zeros((max_modes_eff, 3, r_op, nnx), dtype=np.float64)
+    DxX_c = np.zeros((max_modes_eff, 3, r_op, nnx), dtype=np.float64)
+    DxTX_c = np.zeros((max_modes_eff, 3, r_op, nnx), dtype=np.float64)
+    SxX_c = np.zeros((max_modes_eff, 3, r_op, nnx), dtype=np.float64)
+
+    MyY_c = np.zeros((max_modes_eff, 3, r_op, nny), dtype=np.float64)
+    DyY_c = np.zeros((max_modes_eff, 3, r_op, nny), dtype=np.float64)
+    DyTY_c = np.zeros((max_modes_eff, 3, r_op, nny), dtype=np.float64)
+    SyY_c = np.zeros((max_modes_eff, 3, r_op, nny), dtype=np.float64)
+
+    MzZ_c = np.zeros((max_modes_eff, 3, r_op, nnz), dtype=np.float64)
+    DzZ_c = np.zeros((max_modes_eff, 3, r_op, nnz), dtype=np.float64)
+    DzTZ_c = np.zeros((max_modes_eff, 3, r_op, nnz), dtype=np.float64)
+    SzZ_c = np.zeros((max_modes_eff, 3, r_op, nnz), dtype=np.float64)
+
     Xs: list[np.ndarray] = []
     Ys: list[np.ndarray] = []
     Zs: list[np.ndarray] = []
@@ -865,13 +958,97 @@ def solve_pure_pgd_als(
     g_scalar = np.zeros((max_modes_eff, max_modes_eff), dtype=np.float64)
     rhs_scalar = np.zeros(max_modes_eff, dtype=np.float64)
     alpha_cur = np.zeros(0, dtype=np.float64)
+    alpha_w = np.zeros((0, 3), dtype=np.float64)
     prev_c = 0.0
     consec_conv = 0
     backfit_accepted = 0
 
+    def _store_mode_cache(k: int, Xk: np.ndarray, Yk: np.ndarray, Zk: np.ndarray) -> None:
+        for a in range(3):
+            xa, ya, za = Xk[a], Yk[a], Zk[a]
+            MxX_c[k, a] = Mx_s @ xa
+            DxX_c[k, a] = Dx_s @ xa
+            DxTX_c[k, a] = Dx_t_s @ xa
+            SxX_c[k, a] = Sx_s @ xa
+            MyY_c[k, a] = My_s @ ya
+            DyY_c[k, a] = Dy_s @ ya
+            DyTY_c[k, a] = Dy_t_s @ ya
+            SyY_c[k, a] = Sy_s @ ya
+            MzZ_c[k, a] = Mz_s @ za
+            DzZ_c[k, a] = Dz_s @ za
+            DzTZ_c[k, a] = Dz_t_s @ za
+            SzZ_c[k, a] = Sz_s @ za
+
+    def _overlap_axis(
+        V: np.ndarray,
+        M_c: np.ndarray,
+        D_c: np.ndarray,
+        DT_c: np.ndarray,
+        S_c: np.ndarray,
+        m_cur: int,
+    ) -> tuple[list[list[np.ndarray]], list[list[np.ndarray]], list[list[np.ndarray]], list[list[np.ndarray]]]:
+        nn = V.shape[1]
+        m_ab = [[np.empty(0) for _ in range(3)] for _ in range(3)]
+        d_ab = [[np.empty(0) for _ in range(3)] for _ in range(3)]
+        dt_ab = [[np.empty(0) for _ in range(3)] for _ in range(3)]
+        s_ab = [[np.empty(0) for _ in range(3)] for _ in range(3)]
+        mr = m_cur * r_op
+        for b in range(3):
+            mb = M_c[:m_cur, b].reshape(mr, nn)
+            db = D_c[:m_cur, b].reshape(mr, nn)
+            dtb = DT_c[:m_cur, b].reshape(mr, nn)
+            sb = S_c[:m_cur, b].reshape(mr, nn)
+            for a in range(3):
+                va = V[a]
+                m_ab[a][b] = (mb @ va).reshape(m_cur, r_op)
+                d_ab[a][b] = (db @ va).reshape(m_cur, r_op)
+                dt_ab[a][b] = (dtb @ va).reshape(m_cur, r_op)
+                s_ab[a][b] = (sb @ va).reshape(m_cur, r_op)
+        return m_ab, d_ab, dt_ab, s_ab
+
+    def _update_gram_row(i_idx: int, Xi: np.ndarray, Yi: np.ndarray, Zi: np.ndarray, m_cur: int) -> None:
+        mx, dx, dxT, sx = _overlap_axis(Xi, MxX_c, DxX_c, DxTX_c, SxX_c, m_cur)
+        my, dy, dyT, sy = _overlap_axis(Yi, MyY_c, DyY_c, DyTY_c, SyY_c, m_cur)
+        mz, dz, dzT, sz = _overlap_axis(Zi, MzZ_c, DzZ_c, DzTZ_c, SzZ_c, m_cur)
+
+        B = np.empty((m_cur, 3, 3), dtype=np.float64)
+        B[:, 0, 0] = np.sum(c11_v * sx[0][0] * my[0][0] * mz[0][0] + mu_v * mx[0][0] * sy[0][0] * mz[0][0] + mu_v * mx[0][0] * my[0][0] * sz[0][0], axis=1)
+        B[:, 1, 1] = np.sum(mu_v * sx[1][1] * my[1][1] * mz[1][1] + c11_v * mx[1][1] * sy[1][1] * mz[1][1] + mu_v * mx[1][1] * my[1][1] * sz[1][1], axis=1)
+        B[:, 2, 2] = np.sum(mu_v * sx[2][2] * my[2][2] * mz[2][2] + mu_v * mx[2][2] * sy[2][2] * mz[2][2] + c11_v * mx[2][2] * my[2][2] * sz[2][2], axis=1)
+        B[:, 0, 1] = np.sum((lam_v * dxT[0][1] * dy[0][1] + mu_v * dx[0][1] * dyT[0][1]) * mz[0][1], axis=1)
+        B[:, 1, 0] = np.sum((lam_v * dx[1][0] * dyT[1][0] + mu_v * dxT[1][0] * dy[1][0]) * mz[1][0], axis=1)
+        B[:, 0, 2] = np.sum((lam_v * dxT[0][2] * dz[0][2] + mu_v * dx[0][2] * dzT[0][2]) * my[0][2], axis=1)
+        B[:, 2, 0] = np.sum((lam_v * dx[2][0] * dzT[2][0] + mu_v * dxT[2][0] * dz[2][0]) * my[2][0], axis=1)
+        B[:, 1, 2] = np.sum((lam_v * dyT[1][2] * dz[1][2] + mu_v * dy[1][2] * dzT[1][2]) * mx[1][2], axis=1)
+        B[:, 2, 1] = np.sum((lam_v * dy[2][1] * dzT[2][1] + mu_v * dyT[2][1] * dz[2][1]) * mx[2][1], axis=1)
+
+        if penalty_bcs:
+            for p in penalty_bcs:
+                c = p.comp
+                xc = Xi[c] * p.wx
+                yc = Yi[c] * p.wy
+                zc = Zi[c] * p.wz
+                for j in range(m_cur):
+                    B[j, c, c] += p.gamma * float(xc @ Xs[j][c]) * float(yc @ Ys[j][c]) * float(zc @ Zs[j][c])
+
+        if inn_enhanced:
+            s_i = slice(3 * i_idx, 3 * i_idx + 3)
+            # B has shape (m_cur, a=row_i, b=col_j); reorder to (a, m_cur*b) = (3, 3*m_cur)
+            b_flat = np.transpose(B, (1, 0, 2)).reshape(3, 3 * m_cur)
+            g_cache[s_i, : 3 * m_cur] = b_flat
+            g_cache[: 3 * m_cur, s_i] = b_flat.T
+        else:
+            vals = np.sum(B, axis=(1, 2))
+            g_scalar[i_idx, :m_cur] = vals
+            g_scalar[:m_cur, i_idx] = vals
+
     def _solve_reg(A: np.ndarray, b: np.ndarray) -> np.ndarray:
         diag_mean = max(float(np.mean(np.abs(np.diag(A)))), 1e-12)
-        return np.linalg.solve(A + (1e-13 * diag_mean) * np.eye(A.shape[0], dtype=np.float64), b)
+        a_reg = A + (1e-13 * diag_mean) * np.eye(A.shape[0], dtype=np.float64)
+        try:
+            return np.asarray(scipy_solve(a_reg, b, assume_a="sym", check_finite=False), dtype=np.float64)
+        except np.linalg.LinAlgError:
+            return np.linalg.solve(a_reg, b)
 
     def _unit_rows_comp(
         mat: np.ndarray,
@@ -911,13 +1088,47 @@ def solve_pure_pgd_als(
         for q in range(r_f):
             for a in range(3):
                 bx[a * nnx : (a + 1) * nnx] += float(Y[a] @ fy_l[q, a]) * float(Z[a] @ fz_l[q, a]) * fx_l[q, a]
-        for k in range(len(Xs_w)):
-            if k == exclude_k:
-                continue
-            Bk = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y, Z, Ys[k], Zs[k])
-            if penalty_bcs:
-                _add_penalty_X(Bk, nnx, penalty_bcs, Y, Z, Ys[k], Zs[k])
-            bx -= Bk @ Xs_w[k].ravel()
+        m_cur = len(Xs)
+        if m_cur == 0:
+            return bx
+        my, dy, dyT, sy = _overlap_axis(Y, MyY_c, DyY_c, DyTY_c, SyY_c, m_cur)
+        mz, dz, dzT, sz = _overlap_axis(Z, MzZ_c, DzZ_c, DzTZ_c, SzZ_c, m_cur)
+        aw = alpha_w
+        if 0 <= exclude_k < m_cur:
+            aw = alpha_w.copy()
+            aw[exclude_k] = 0.0
+        mr = m_cur * r_op
+        s0, s1, s2 = slice(0, nnx), slice(nnx, 2 * nnx), slice(2 * nnx, 3 * nnx)
+        # Diagonal blocks (a, a)
+        bx[s0] -= (aw[:, 0:1] * (c11_v * my[0][0] * mz[0][0])).ravel() @ SxX_c[:m_cur, 0].reshape(mr, nnx)
+        bx[s0] -= (aw[:, 0:1] * (mu_v * (sy[0][0] * mz[0][0] + my[0][0] * sz[0][0]))).ravel() @ MxX_c[:m_cur, 0].reshape(mr, nnx)
+        bx[s1] -= (aw[:, 1:2] * (mu_v * my[1][1] * mz[1][1])).ravel() @ SxX_c[:m_cur, 1].reshape(mr, nnx)
+        bx[s1] -= (aw[:, 1:2] * (c11_v * sy[1][1] * mz[1][1] + mu_v * my[1][1] * sz[1][1])).ravel() @ MxX_c[:m_cur, 1].reshape(mr, nnx)
+        bx[s2] -= (aw[:, 2:3] * (mu_v * my[2][2] * mz[2][2])).ravel() @ SxX_c[:m_cur, 2].reshape(mr, nnx)
+        bx[s2] -= (aw[:, 2:3] * (mu_v * sy[2][2] * mz[2][2] + c11_v * my[2][2] * sz[2][2])).ravel() @ MxX_c[:m_cur, 2].reshape(mr, nnx)
+        # Off-diagonal blocks (a, b)
+        bx[s0] -= (aw[:, 1:2] * (lam_v * dy[0][1] * mz[0][1])).ravel() @ DxTX_c[:m_cur, 1].reshape(mr, nnx)
+        bx[s0] -= (aw[:, 1:2] * (mu_v * dyT[0][1] * mz[0][1])).ravel() @ DxX_c[:m_cur, 1].reshape(mr, nnx)
+        bx[s1] -= (aw[:, 0:1] * (lam_v * dyT[1][0] * mz[1][0])).ravel() @ DxX_c[:m_cur, 0].reshape(mr, nnx)
+        bx[s1] -= (aw[:, 0:1] * (mu_v * dy[1][0] * mz[1][0])).ravel() @ DxTX_c[:m_cur, 0].reshape(mr, nnx)
+        bx[s0] -= (aw[:, 2:3] * (lam_v * my[0][2] * dz[0][2])).ravel() @ DxTX_c[:m_cur, 2].reshape(mr, nnx)
+        bx[s0] -= (aw[:, 2:3] * (mu_v * my[0][2] * dzT[0][2])).ravel() @ DxX_c[:m_cur, 2].reshape(mr, nnx)
+        bx[s2] -= (aw[:, 0:1] * (lam_v * my[2][0] * dzT[2][0])).ravel() @ DxX_c[:m_cur, 0].reshape(mr, nnx)
+        bx[s2] -= (aw[:, 0:1] * (mu_v * my[2][0] * dz[2][0])).ravel() @ DxTX_c[:m_cur, 0].reshape(mr, nnx)
+        bx[s1] -= (aw[:, 2:3] * (lam_v * dyT[1][2] * dz[1][2] + mu_v * dy[1][2] * dzT[1][2])).ravel() @ MxX_c[:m_cur, 2].reshape(mr, nnx)
+        bx[s2] -= (aw[:, 1:2] * (lam_v * dy[2][1] * dzT[2][1] + mu_v * dyT[2][1] * dz[2][1])).ravel() @ MxX_c[:m_cur, 1].reshape(mr, nnx)
+        if penalty_bcs:
+            for p in penalty_bcs:
+                c = p.comp
+                sl = slice(c * nnx, (c + 1) * nnx)
+                yc = Y[c] * p.wy
+                zc = Z[c] * p.wz
+                for k in range(m_cur):
+                    if k == exclude_k:
+                        continue
+                    s_val = p.gamma * float(yc @ Ys[k][c]) * float(zc @ Zs[k][c]) * float(aw[k, c])
+                    if s_val != 0.0:
+                        bx[sl] -= s_val * (p.wx * Xs[k][c])
         return bx
 
     def _rhs_y(X: np.ndarray, Z: np.ndarray, exclude_k: int = -1) -> np.ndarray:
@@ -925,13 +1136,45 @@ def solve_pure_pgd_als(
         for q in range(r_f):
             for a in range(3):
                 by[a * nny : (a + 1) * nny] += float(X[a] @ fx_l[q, a]) * float(Z[a] @ fz_l[q, a]) * fy_l[q, a]
-        for k in range(len(Xs_w)):
-            if k == exclude_k:
-                continue
-            Bk = _assemble_block_Y(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X, Z, Xs_w[k], Zs[k])
-            if penalty_bcs:
-                _add_penalty_Y(Bk, nny, penalty_bcs, X, Z, Xs_w[k], Zs[k])
-            by -= Bk @ Ys[k].ravel()
+        m_cur = len(Xs)
+        if m_cur == 0:
+            return by
+        mx, dx, dxT, sx = _overlap_axis(X, MxX_c, DxX_c, DxTX_c, SxX_c, m_cur)
+        mz, dz, dzT, sz = _overlap_axis(Z, MzZ_c, DzZ_c, DzTZ_c, SzZ_c, m_cur)
+        aw = alpha_w
+        if 0 <= exclude_k < m_cur:
+            aw = alpha_w.copy()
+            aw[exclude_k] = 0.0
+        mr = m_cur * r_op
+        s0, s1, s2 = slice(0, nny), slice(nny, 2 * nny), slice(2 * nny, 3 * nny)
+        by[s0] -= (aw[:, 0:1] * (mu_v * mx[0][0] * mz[0][0])).ravel() @ SyY_c[:m_cur, 0].reshape(mr, nny)
+        by[s0] -= (aw[:, 0:1] * (c11_v * sx[0][0] * mz[0][0] + mu_v * mx[0][0] * sz[0][0])).ravel() @ MyY_c[:m_cur, 0].reshape(mr, nny)
+        by[s1] -= (aw[:, 1:2] * (c11_v * mx[1][1] * mz[1][1])).ravel() @ SyY_c[:m_cur, 1].reshape(mr, nny)
+        by[s1] -= (aw[:, 1:2] * (mu_v * sx[1][1] * mz[1][1] + mu_v * mx[1][1] * sz[1][1])).ravel() @ MyY_c[:m_cur, 1].reshape(mr, nny)
+        by[s2] -= (aw[:, 2:3] * (mu_v * mx[2][2] * mz[2][2])).ravel() @ SyY_c[:m_cur, 2].reshape(mr, nny)
+        by[s2] -= (aw[:, 2:3] * (mu_v * sx[2][2] * mz[2][2] + c11_v * mx[2][2] * sz[2][2])).ravel() @ MyY_c[:m_cur, 2].reshape(mr, nny)
+        by[s0] -= (aw[:, 1:2] * (lam_v * dxT[0][1] * mz[0][1])).ravel() @ DyY_c[:m_cur, 1].reshape(mr, nny)
+        by[s0] -= (aw[:, 1:2] * (mu_v * dx[0][1] * mz[0][1])).ravel() @ DyTY_c[:m_cur, 1].reshape(mr, nny)
+        by[s1] -= (aw[:, 0:1] * (lam_v * dx[1][0] * mz[1][0])).ravel() @ DyTY_c[:m_cur, 0].reshape(mr, nny)
+        by[s1] -= (aw[:, 0:1] * (mu_v * dxT[1][0] * mz[1][0])).ravel() @ DyY_c[:m_cur, 0].reshape(mr, nny)
+        by[s0] -= (aw[:, 2:3] * (lam_v * dxT[0][2] * dz[0][2] + mu_v * dx[0][2] * dzT[0][2])).ravel() @ MyY_c[:m_cur, 2].reshape(mr, nny)
+        by[s2] -= (aw[:, 0:1] * (lam_v * dx[2][0] * dzT[2][0] + mu_v * dxT[2][0] * dz[2][0])).ravel() @ MyY_c[:m_cur, 0].reshape(mr, nny)
+        by[s1] -= (aw[:, 2:3] * (lam_v * mx[1][2] * dz[1][2])).ravel() @ DyTY_c[:m_cur, 2].reshape(mr, nny)
+        by[s1] -= (aw[:, 2:3] * (mu_v * mx[1][2] * dzT[1][2])).ravel() @ DyY_c[:m_cur, 2].reshape(mr, nny)
+        by[s2] -= (aw[:, 1:2] * (lam_v * mx[2][1] * dzT[2][1])).ravel() @ DyY_c[:m_cur, 1].reshape(mr, nny)
+        by[s2] -= (aw[:, 1:2] * (mu_v * mx[2][1] * dz[2][1])).ravel() @ DyTY_c[:m_cur, 1].reshape(mr, nny)
+        if penalty_bcs:
+            for p in penalty_bcs:
+                c = p.comp
+                sl = slice(c * nny, (c + 1) * nny)
+                xc = X[c] * p.wx
+                zc = Z[c] * p.wz
+                for k in range(m_cur):
+                    if k == exclude_k:
+                        continue
+                    s_val = p.gamma * float(xc @ Xs[k][c]) * float(zc @ Zs[k][c]) * float(aw[k, c])
+                    if s_val != 0.0:
+                        by[sl] -= s_val * (p.wy * Ys[k][c])
         return by
 
     def _rhs_z(X: np.ndarray, Y: np.ndarray, exclude_k: int = -1) -> np.ndarray:
@@ -939,13 +1182,45 @@ def solve_pure_pgd_als(
         for q in range(r_f):
             for a in range(3):
                 bz[a * nnz : (a + 1) * nnz] += float(X[a] @ fx_l[q, a]) * float(Y[a] @ fy_l[q, a]) * fz_l[q, a]
-        for k in range(len(Xs_w)):
-            if k == exclude_k:
-                continue
-            Bk = _assemble_block_Z(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X, Y, Xs_w[k], Ys[k])
-            if penalty_bcs:
-                _add_penalty_Z(Bk, nnz, penalty_bcs, X, Y, Xs_w[k], Ys[k])
-            bz -= Bk @ Zs[k].ravel()
+        m_cur = len(Xs)
+        if m_cur == 0:
+            return bz
+        mx, dx, dxT, sx = _overlap_axis(X, MxX_c, DxX_c, DxTX_c, SxX_c, m_cur)
+        my, dy, dyT, sy = _overlap_axis(Y, MyY_c, DyY_c, DyTY_c, SyY_c, m_cur)
+        aw = alpha_w
+        if 0 <= exclude_k < m_cur:
+            aw = alpha_w.copy()
+            aw[exclude_k] = 0.0
+        mr = m_cur * r_op
+        s0, s1, s2 = slice(0, nnz), slice(nnz, 2 * nnz), slice(2 * nnz, 3 * nnz)
+        bz[s0] -= (aw[:, 0:1] * (mu_v * mx[0][0] * my[0][0])).ravel() @ SzZ_c[:m_cur, 0].reshape(mr, nnz)
+        bz[s0] -= (aw[:, 0:1] * (c11_v * sx[0][0] * my[0][0] + mu_v * mx[0][0] * sy[0][0])).ravel() @ MzZ_c[:m_cur, 0].reshape(mr, nnz)
+        bz[s1] -= (aw[:, 1:2] * (mu_v * mx[1][1] * my[1][1])).ravel() @ SzZ_c[:m_cur, 1].reshape(mr, nnz)
+        bz[s1] -= (aw[:, 1:2] * (mu_v * sx[1][1] * my[1][1] + c11_v * mx[1][1] * sy[1][1])).ravel() @ MzZ_c[:m_cur, 1].reshape(mr, nnz)
+        bz[s2] -= (aw[:, 2:3] * (c11_v * mx[2][2] * my[2][2])).ravel() @ SzZ_c[:m_cur, 2].reshape(mr, nnz)
+        bz[s2] -= (aw[:, 2:3] * (mu_v * sx[2][2] * my[2][2] + mu_v * mx[2][2] * sy[2][2])).ravel() @ MzZ_c[:m_cur, 2].reshape(mr, nnz)
+        bz[s0] -= (aw[:, 1:2] * (lam_v * dxT[0][1] * dy[0][1] + mu_v * dx[0][1] * dyT[0][1])).ravel() @ MzZ_c[:m_cur, 1].reshape(mr, nnz)
+        bz[s1] -= (aw[:, 0:1] * (lam_v * dx[1][0] * dyT[1][0] + mu_v * dxT[1][0] * dy[1][0])).ravel() @ MzZ_c[:m_cur, 0].reshape(mr, nnz)
+        bz[s0] -= (aw[:, 2:3] * (lam_v * dxT[0][2] * my[0][2])).ravel() @ DzZ_c[:m_cur, 2].reshape(mr, nnz)
+        bz[s0] -= (aw[:, 2:3] * (mu_v * dx[0][2] * my[0][2])).ravel() @ DzTZ_c[:m_cur, 2].reshape(mr, nnz)
+        bz[s2] -= (aw[:, 0:1] * (lam_v * dx[2][0] * my[2][0])).ravel() @ DzTZ_c[:m_cur, 0].reshape(mr, nnz)
+        bz[s2] -= (aw[:, 0:1] * (mu_v * dxT[2][0] * my[2][0])).ravel() @ DzZ_c[:m_cur, 0].reshape(mr, nnz)
+        bz[s1] -= (aw[:, 2:3] * (lam_v * mx[1][2] * dyT[1][2])).ravel() @ DzZ_c[:m_cur, 2].reshape(mr, nnz)
+        bz[s1] -= (aw[:, 2:3] * (mu_v * mx[1][2] * dy[1][2])).ravel() @ DzTZ_c[:m_cur, 2].reshape(mr, nnz)
+        bz[s2] -= (aw[:, 1:2] * (lam_v * mx[2][1] * dy[2][1])).ravel() @ DzTZ_c[:m_cur, 1].reshape(mr, nnz)
+        bz[s2] -= (aw[:, 1:2] * (mu_v * mx[2][1] * dyT[2][1])).ravel() @ DzZ_c[:m_cur, 1].reshape(mr, nnz)
+        if penalty_bcs:
+            for p in penalty_bcs:
+                c = p.comp
+                sl = slice(c * nnz, (c + 1) * nnz)
+                xc = X[c] * p.wx
+                yc = Y[c] * p.wy
+                for k in range(m_cur):
+                    if k == exclude_k:
+                        continue
+                    s_val = p.gamma * float(xc @ Xs[k][c]) * float(yc @ Ys[k][c]) * float(aw[k, c])
+                    if s_val != 0.0:
+                        bz[sl] -= s_val * (p.wz * Zs[k][c])
         return bz
 
     def _mode_rhs_vec(Xm: np.ndarray, Ym: np.ndarray, Zm: np.ndarray) -> np.ndarray:
@@ -980,7 +1255,70 @@ def solve_pure_pgd_als(
         e_var = float(2.0 * (alpha_s @ r_sub) - alpha_s @ (g_sym @ alpha_s))
         return alpha_s, e_var
 
-    for m in range(max_modes_eff):
+    # Optional warm-start from previous TO iteration's separated PGD modes
+    if init_modes is not None and len(init_modes) == 3:
+        x_p = np.asarray(init_modes[0], dtype=np.float64)
+        y_p = np.asarray(init_modes[1], dtype=np.float64)
+        z_p = np.asarray(init_modes[2], dtype=np.float64)
+        if (
+            x_p.ndim == 3
+            and y_p.ndim == 3
+            and z_p.ndim == 3
+            and x_p.shape[1:] == (3, nnx)
+            and y_p.shape[1:] == (3, nny)
+            and z_p.shape[1:] == (3, nnz)
+            and x_p.shape[0] == y_p.shape[0] == z_p.shape[0]
+            and x_p.shape[0] >= 1
+        ):
+            m0 = int(x_p.shape[0])
+            k_keep = min(m0, max(1, max_modes_eff - 4))
+            m_norms = np.array(
+                [
+                    float(np.linalg.norm(x_p[i]) * np.linalg.norm(y_p[i]) * np.linalg.norm(z_p[i]))
+                    for i in range(m0)
+                ],
+                dtype=np.float64,
+            )
+            order = [int(i) for i in np.argsort(-m_norms) if np.isfinite(m_norms[i]) and m_norms[i] > 1e-30][:k_keep]
+            for i_w in order:
+                Xw = _unit_rows_comp(x_p[i_w], fx_c) if inn_enhanced else _unit_global(x_p[i_w], fx_c)
+                Yw = _unit_rows_comp(y_p[i_w], fy_c)
+                Zw = _unit_rows_comp(z_p[i_w], fz_c)
+                idx_w = len(Xs)
+                Xs.append(Xw)
+                Ys.append(Yw)
+                Zs.append(Zw)
+                _store_mode_cache(idx_w, Xw, Yw, Zw)
+                if inn_enhanced:
+                    rhs_blocks[idx_w] = _mode_rhs_vec(Xw, Yw, Zw)
+                else:
+                    rhs_scalar[idx_w] = float(np.sum(_mode_rhs_vec(Xw, Yw, Zw)))
+                _update_gram_row(idx_w, Xw, Yw, Zw, idx_w + 1)
+            if Xs:
+                m_w = len(Xs)
+                if inn_enhanced:
+                    alpha_mat, c_w = _solve_galerkin_3x3(m_w)
+                    alpha_cur = alpha_mat
+                    alpha_w = alpha_mat
+                    Xs_w = [Xs[i] * alpha_mat[i, :, None] for i in range(m_w)]
+                else:
+                    alpha_s, c_w = _solve_galerkin_scalar(m_w)
+                    alpha_cur = alpha_s
+                    alpha_w = np.repeat(alpha_s[:, None], 3, axis=1)
+                    Xs_w = [Xs[i] * float(alpha_s[i]) for i in range(m_w)]
+                if np.isfinite(c_w) and c_w > 0.0:
+                    prev_c = c_w
+                    energy_history.append(c_w)
+                else:
+                    Xs.clear()
+                    Ys.clear()
+                    Zs.clear()
+                    Xs_w.clear()
+                    alpha_cur = np.zeros(0, dtype=np.float64)
+                    alpha_w = np.zeros((0, 3), dtype=np.float64)
+
+    m_start = len(Xs)
+    for m in range(m_start, max_modes_eff):
         if m == 0:
             Y = np.ones((3, nny), dtype=np.float64)
             Y[1] = np.linspace(-1.0, 1.0, nny)
@@ -1006,7 +1344,7 @@ def solve_pure_pgd_als(
         X = np.zeros((3, nnx), dtype=np.float64)
 
         for _ in range(max(1, int(n_als))):
-            Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y, Z, Y, Z)
+            Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y, Z, Y, Z, Dx_t=Dx_t_s)
             if penalty_bcs:
                 _add_penalty_X(Ax, nnx, penalty_bcs, Y, Z, Y, Z)
             bx = _rhs_x(Y, Z)
@@ -1017,21 +1355,21 @@ def solve_pure_pgd_als(
                     X[a, int(ni)] = 0.0
 
             X_unit = _unit_rows_comp(X, fx_c)
-            Ay = _assemble_block_Y(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_unit, Z, X_unit, Z)
+            Ay = _assemble_block_Y(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_unit, Z, X_unit, Z, Dy_t=Dy_t_s)
             if penalty_bcs:
                 _add_penalty_Y(Ay, nny, penalty_bcs, X_unit, Z, X_unit, Z)
             by = _rhs_y(X_unit, Z)
             _apply_1d_dirichlet_comp(Ay, by, nny, fy_c)
             Y = _unit_rows_comp(_solve_reg(Ay, by).reshape(3, nny), fy_c)
 
-            Az = _assemble_block_Z(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_unit, Y, X_unit, Y)
+            Az = _assemble_block_Z(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_unit, Y, X_unit, Y, Dz_t=Dz_t_s)
             if penalty_bcs:
                 _add_penalty_Z(Az, nnz, penalty_bcs, X_unit, Y, X_unit, Y)
             bz = _rhs_z(X_unit, Y)
             _apply_1d_dirichlet_comp(Az, bz, nnz, fz_c)
             Z = _unit_rows_comp(_solve_reg(Az, bz).reshape(3, nnz), fz_c)
 
-        Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y, Z, Y, Z)
+        Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y, Z, Y, Z, Dx_t=Dx_t_s)
         if penalty_bcs:
             _add_penalty_X(Ax, nnx, penalty_bcs, Y, Z, Y, Z)
         bx = _rhs_x(Y, Z)
@@ -1044,39 +1382,21 @@ def solve_pure_pgd_als(
         Zs.append(Z)
         m_cur = len(Xs)
         i_last = m_cur - 1
+        _store_mode_cache(i_last, X_s, Y, Z)
 
         if inn_enhanced:
             rhs_blocks[i_last] = _mode_rhs_vec(X_s, Y, Z)
-            s_i = slice(3 * i_last, 3 * i_last + 3)
-            for j in range(m_cur):
-                s_j = slice(3 * j, 3 * j + 3)
-                blk = elastic_bilinear_3x3(
-                    c11_v, lam_v, mu_v,
-                    Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s,
-                    Xs[i_last], Ys[i_last], Zs[i_last],
-                    Xs[j], Ys[j], Zs[j],
-                    penalty_bcs=penalty_bcs,
-                )
-                g_cache[s_i, s_j] = blk
-                g_cache[s_j, s_i] = blk.T
+            _update_gram_row(i_last, X_s, Y, Z, m_cur)
             alpha_mat, c_pgd = _solve_galerkin_3x3(m_cur)
             alpha_cur = alpha_mat
+            alpha_w = alpha_mat
             Xs_w = [Xs[i] * alpha_mat[i, :, None] for i in range(m_cur)]
         else:
             rhs_scalar[i_last] = float(np.sum(_mode_rhs_vec(X_s, Y, Z)))
-            for j in range(m_cur):
-                blk = elastic_bilinear_3x3(
-                    c11_v, lam_v, mu_v,
-                    Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s,
-                    Xs[i_last], Ys[i_last], Zs[i_last],
-                    Xs[j], Ys[j], Zs[j],
-                    penalty_bcs=penalty_bcs,
-                )
-                val = float(np.sum(blk))
-                g_scalar[i_last, j] = val
-                g_scalar[j, i_last] = val
+            _update_gram_row(i_last, X_s, Y, Z, m_cur)
             alpha_s, c_pgd = _solve_galerkin_scalar(m_cur)
             alpha_cur = alpha_s
+            alpha_w = np.repeat(alpha_s[:, None], 3, axis=1)
             Xs_w = [Xs[i] * float(alpha_s[i]) for i in range(m_cur)]
 
         energy_history.append(c_pgd)
@@ -1111,29 +1431,28 @@ def solve_pure_pgd_als(
                 g_row_old = g_cache[s_k, : 3 * m_tot].copy()
                 g_col_old = g_cache[: 3 * m_tot, s_k].copy()
 
-                # 1 full 1D ALS sweep against residual excluding mode k
-                Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_old, Z_old, Y_old, Z_old)
+                Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_old, Z_old, Y_old, Z_old, Dx_t=Dx_t_s)
                 if penalty_bcs:
                     _add_penalty_X(Ax, nnx, penalty_bcs, Y_old, Z_old, Y_old, Z_old)
                 bx = _rhs_x(Y_old, Z_old, exclude_k=k)
                 _apply_1d_dirichlet_comp(Ax, bx, nnx, fx_c)
                 X_try = _unit_rows_comp(_solve_reg(Ax, bx).reshape(3, nnx), fx_c)
 
-                Ay = _assemble_block_Y(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Z_old, X_try, Z_old)
+                Ay = _assemble_block_Y(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Z_old, X_try, Z_old, Dy_t=Dy_t_s)
                 if penalty_bcs:
                     _add_penalty_Y(Ay, nny, penalty_bcs, X_try, Z_old, X_try, Z_old)
                 by = _rhs_y(X_try, Z_old, exclude_k=k)
                 _apply_1d_dirichlet_comp(Ay, by, nny, fy_c)
                 Y_try = _unit_rows_comp(_solve_reg(Ay, by).reshape(3, nny), fy_c)
 
-                Az = _assemble_block_Z(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Y_try, X_try, Y_try)
+                Az = _assemble_block_Z(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, X_try, Y_try, X_try, Y_try, Dz_t=Dz_t_s)
                 if penalty_bcs:
                     _add_penalty_Z(Az, nnz, penalty_bcs, X_try, Y_try, X_try, Y_try)
                 bz = _rhs_z(X_try, Y_try, exclude_k=k)
                 _apply_1d_dirichlet_comp(Az, bz, nnz, fz_c)
                 Z_try = _unit_rows_comp(_solve_reg(Az, bz).reshape(3, nnz), fz_c)
 
-                Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_try, Z_try, Y_try, Z_try)
+                Ax = _assemble_block_X(c11_v, lam_v, mu_v, Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s, Y_try, Z_try, Y_try, Z_try, Dx_t=Dx_t_s)
                 if penalty_bcs:
                     _add_penalty_X(Ax, nnx, penalty_bcs, Y_try, Z_try, Y_try, Z_try)
                 bx = _rhs_x(Y_try, Z_try, exclude_k=k)
@@ -1141,27 +1460,20 @@ def solve_pure_pgd_als(
                 X_try = _unit_rows_comp(_solve_reg(Ax, bx).reshape(3, nnx), fx_c)
 
                 Xs[k], Ys[k], Zs[k] = X_try, Y_try, Z_try
+                _store_mode_cache(k, X_try, Y_try, Z_try)
                 rhs_blocks[k] = _mode_rhs_vec(X_try, Y_try, Z_try)
-                for j in range(m_tot):
-                    s_j = slice(3 * j, 3 * j + 3)
-                    blk = elastic_bilinear_3x3(
-                        c11_v, lam_v, mu_v,
-                        Mx_s, Dx_s, Sx_s, My_s, Dy_s, Sy_s, Mz_s, Dz_s, Sz_s,
-                        Xs[k], Ys[k], Zs[k],
-                        Xs[j], Ys[j], Zs[j],
-                        penalty_bcs=penalty_bcs,
-                    )
-                    g_cache[s_k, s_j] = blk
-                    g_cache[s_j, s_k] = blk.T
+                _update_gram_row(k, X_try, Y_try, Z_try, m_tot)
                 alpha_try, e_try = _solve_galerkin_3x3(m_tot)
                 if np.isfinite(e_try) and e_try >= old_e:
                     old_e = e_try
                     alpha_cur = alpha_try
+                    alpha_w = alpha_try
                     Xs_w = [Xs[i] * alpha_try[i, :, None] for i in range(m_tot)]
                     backfit_accepted += 1
                     pass_accepted += 1
                 else:
                     Xs[k], Ys[k], Zs[k] = X_old, Y_old, Z_old
+                    _store_mode_cache(k, X_old, Y_old, Z_old)
                     rhs_blocks[k] = rhs_old
                     g_cache[s_k, : 3 * m_tot] = g_row_old
                     g_cache[: 3 * m_tot, s_k] = g_col_old
@@ -1349,7 +1661,18 @@ class CHiDeNNTDSolver3D:
         enodes = basis["elem_nodes"]
         n_act = basis["elem_n_act"]
         Me, De, Se = basis["Me"], basis["De"], basis["Se"]
-        for e, w in enumerate(weights):
+        w_arr = np.asarray(weights, dtype=np.float64)
+        # Fast vectorized path when all elements share the same active node count (e.g. standard H8).
+        if enodes.shape[0] > 0 and bool(np.all(n_act == n_act[0])):
+            m_act = int(n_act[0])
+            idx = enodes[:, :m_act]
+            rr = np.repeat(idx, m_act, axis=1).ravel()
+            cc = np.tile(idx, (1, m_act)).ravel()
+            np.add.at(M, (rr, cc), (w_arr[:, None, None] * Me[:, :m_act, :m_act]).ravel())
+            np.add.at(D, (rr, cc), (w_arr[:, None, None] * De[:, :m_act, :m_act]).ravel())
+            np.add.at(S, (rr, cc), (w_arr[:, None, None] * Se[:, :m_act, :m_act]).ravel())
+            return M, D, S
+        for e, w in enumerate(w_arr):
             if abs(w) < 1e-18:
                 continue
             m = int(n_act[e])
@@ -1368,6 +1691,7 @@ class CHiDeNNTDSolver3D:
         adaptive_tol: float | None = 0.05,
         max_rank: int = 24,
         rank_step: int = 4,
+        init_factors: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     ) -> SeparatedOperator3D:
         """Build SPD 1D-separated stiffness operator via Adaptive Non-Negative HALS CP."""
         if adaptive_tol is not None:
@@ -1378,9 +1702,12 @@ class CHiDeNNTDSolver3D:
                 rank_step=rank_step,
                 target_rel_err=adaptive_tol,
                 n_iter=n_als_cp,
+                init_factors=init_factors,
             )
         else:
-            f0, fx, fy, fz, rel_err = nonneg_cp_hals_3d(E_field, rank=rank_rho, n_iter=n_als_cp)
+            f0, fx, fy, fz, rel_err = nonneg_cp_hals_3d(
+                E_field, rank=rank_rho, n_iter=n_als_cp, init_factors=init_factors
+            )
             rank_history = [(int(fx.shape[1]), float(rel_err))]
 
         Mx_l, Dx_l, Sx_l = [], [], []
@@ -1429,6 +1756,7 @@ class CHiDeNNTDSolver3D:
             mu=self.mu_unit,
             effective_rank=int(R_cp),
             rank_history=rank_history,
+            cp_factors=(fx, fy, fz),
         )
 
     def elastic_bilinear_form(
@@ -1681,6 +2009,7 @@ class CHiDeNNTDSolver3D:
         adaptive_mode_cap: bool = True,
         backfit_passes: int = 2,
         backfit_top_k: int = 6,
+        init_modes: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     ) -> PGDSolution3D:
         """Solve 3D linear elasticity purely via 1D PGD-ALS with optional PGD-Refined enhancements."""
         fx_comp, fy_comp, fz_comp, penalties = self._decompose_bcs(
@@ -1708,6 +2037,7 @@ class CHiDeNNTDSolver3D:
             adaptive_mode_cap=adaptive_mode_cap,
             backfit_passes=backfit_passes,
             backfit_top_k=backfit_top_k,
+            init_modes=init_modes,
         )
 
     def solve_hybrid_pgd_pcg(

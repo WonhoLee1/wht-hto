@@ -637,3 +637,38 @@ def test_itd_pure_pgd_als_banded_exactness_mode_convergence_and_to() -> None:
     assert res_td_itd.metadata["itd_bc_leakage"] == 0.0
     assert res_td_itd.metadata["cp_rel_err"] == 0.0
     assert len(res_td_itd.audit_checks) == 5
+
+
+def test_itd_pure_pgd_als_warm_start_zero_leakage_and_accuracy() -> None:
+    """Verify solve_itd_pure_pgd_als(..., init_modes=...) keeps 0.0 leakage and matches cold solve."""
+    mesh = StructuredHexMesh3D(nx=10, ny=4, nz=4, Lx=100.0, Ly=40.0, Lz=40.0, E0=70_000.0, nu=0.33)
+    td = CHiDeNNTDSolver3D(nx=10, ny=4, nz=4, Lx=100.0, Ly=40.0, Lz=40.0, E0=70_000.0, nu=0.33, use_chidenn=False)
+    e1 = np.full((10, 4, 4), 70_000.0, dtype=np.float64)
+    e1[3:7, 1:3, 1:3] = 1e-3 * 70_000.0
+    f = _make_tip_load(mesh, fz=-500.0)
+    x0_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 0], 0.0))
+    zmin_x0 = x0_nodes[np.isclose(mesh.coords[x0_nodes, 2], mesh.coords[:, 2].min())]
+    roller_dofs = np.unique(
+        np.concatenate([3 * x0_nodes + 0, 3 * zmin_x0 + 2, np.array([3 * int(zmin_x0[0]) + 1], dtype=np.int64)])
+    )
+    blend = build_itd_blending_from_fixed_dofs(
+        roller_dofs, mesh.nnx, mesh.nny, mesh.nnz, mesh.coords, delta_mm=mesh.dx, profile="tanh"
+    )
+    mc = blend.phi_3d.ravel() <= 0.0
+    s1 = solve_itd_pure_pgd_als(td, e1, f, blend, max_modes=12, n_als=3, pgd_tol=1e-3)
+    e2 = e1.copy()
+    e2[2:5, 0, -1] *= 0.85
+    s2_c = solve_itd_pure_pgd_als(td, e2, f, blend, max_modes=12, n_als=3, pgd_tol=1e-3)
+    s2_w = solve_itd_pure_pgd_als(
+        td,
+        e2,
+        f,
+        blend,
+        max_modes=12,
+        n_als=3,
+        pgd_tol=1e-3,
+        init_modes=(s1.X_modes, s1.Y_modes, s1.Z_modes),
+    )
+    assert float(np.max(np.abs(s2_w.reconstruct_u_glob()[mc]))) == 0.0
+    assert abs(s2_w.compliance_Nmm - s2_c.compliance_Nmm) / max(abs(s2_c.compliance_Nmm), 1e-12) < 5e-2
+    assert s2_w.energy_history[-1] >= s2_w.energy_history[0] - 1e-12

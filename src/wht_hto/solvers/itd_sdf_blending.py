@@ -695,6 +695,7 @@ def solve_itd_pure_pgd_als(
     backfit_passes: int = 0,
     backfit_top_k: int = 0,
     inn_enhanced: bool = False,
+    init_modes: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> PGDSolution3D:
     """Solve Track A (TD)+ITD via exact graph-colored matrix-free PGD-ALS (0 B 3D K, zero CP error).
 
@@ -722,6 +723,7 @@ def solve_itd_pure_pgd_als(
         backfit_passes: Optional number of post-loop monotone back-fitting passes.
         backfit_top_k: Maximum number of highest-contribution modes refreshed per back-fit pass.
         inn_enhanced: Metadata flag preserved for parity with ``PGDSolution3D``.
+        init_modes: Optional warm-start ``(X_modes, Y_modes, Z_modes)`` from a previous TO step.
     """
     t0 = time.perf_counter()
     nnx, nny, nnz = int(solver.nnx), int(solver.nny), int(solver.nnz)
@@ -789,7 +791,60 @@ def solve_itd_pure_pgd_als(
     rel_res = 1.0
     n_sweeps = max(1, int(n_als))
 
-    for _m in range(int(max_modes)):
+    # Optional warm-start from previous TO iteration's separated modes (re-projected via exact Galerkin).
+    if init_modes is not None and len(init_modes) == 3:
+        x_p = np.asarray(init_modes[0], dtype=np.float64)
+        y_p = np.asarray(init_modes[1], dtype=np.float64)
+        z_p = np.asarray(init_modes[2], dtype=np.float64)
+        if (
+            x_p.ndim == 3
+            and y_p.ndim == 3
+            and z_p.ndim == 3
+            and x_p.shape[1:] == (3, nnx)
+            and y_p.shape[1:] == (3, nny)
+            and z_p.shape[1:] == (3, nnz)
+            and x_p.shape[0] == y_p.shape[0] == z_p.shape[0]
+            and x_p.shape[0] >= 1
+        ):
+            m0 = int(x_p.shape[0])
+            k_keep = min(m0, max(1, int(max_modes) - 4))
+            m_norms = np.array(
+                [
+                    float(np.linalg.norm(x_p[i]) * np.linalg.norm(y_p[i]) * np.linalg.norm(z_p[i]))
+                    for i in range(m0)
+                ],
+                dtype=np.float64,
+            )
+            order = [int(i) for i in np.argsort(-m_norms) if np.isfinite(m_norms[i]) and m_norms[i] > 1e-30][:k_keep]
+            for i_w in order:
+                Xw = _normalize_axis_factors(x_p[i_w])
+                Yw = _normalize_axis_factors(y_p[i_w])
+                Zw = _normalize_axis_factors(z_p[i_w])
+                comps_w, vecs_w = _mode_component_basis(Xw, Yw, Zw, active_4d, nnx, nny, nnz)
+                if not vecs_w:
+                    continue
+                s0_w = len(v_list)
+                v_list.extend(vecs_w)
+                w_list.extend([_matvec_itd(v) for v in vecs_w])
+                mode_xyz.append((Xw, Yw, Zw))
+                mode_slices.append((s0_w, len(vecs_w), comps_w))
+            if v_list:
+                q_w, e_w, r_w = _solve_galerkin_eigh(v_list, w_list, rhs_eff)
+                if np.isfinite(e_w) and e_w > 0.0:
+                    q_cur = q_w
+                    r_vec = r_w
+                    r_vec[~active] = 0.0
+                    energy_cur = float(e_w)
+                    energy_hist.append(float(energy_cur))
+                    rel_res = float(np.linalg.norm(r_vec)) / rhs_norm
+                else:
+                    v_list.clear()
+                    w_list.clear()
+                    mode_xyz.clear()
+                    mode_slices.clear()
+
+    m_start = len(mode_xyz)
+    for _m in range(m_start, int(max_modes)):
         if rel_res <= float(pgd_tol):
             break
         r_4d = r_vec.reshape(nnx, nny, nnz, 3)

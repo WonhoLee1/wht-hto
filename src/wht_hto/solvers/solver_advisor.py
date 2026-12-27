@@ -417,9 +417,9 @@ def _benchmark_evidence(pardiso_available: bool) -> dict[str, tuple[str, str, st
             "v3.19~v3.24 실측 (Stage T T01~T06 Kratos 10.4.4)",
         ),
         "track_a_td": (
-            "TD-Bal 0.19~0.30× · TD-High48+ITD 0.08~0.10× CPU (억 DoF/GPU 특화)",
-            "TD-Bal IoU 80.4~93.9% · TD-High48+ITD T06 99.6%/+0.00%",
-            "v3.20~v3.24 실측 (13-Track Kratos 10.4.4)",
+            "v3.29 PGD 캐시·Warm(12.8×↑): 121k DoF 0.40s(4.5× vs GMG, 1.5 MB) · 24×8×10 TO 7.9~11.5s",
+            "단일 121k ΔC -0.10~-0.44% · 24×8×10 TO Bal 72.5% / Bal+ITD 90.1%(cp_err=0)",
+            "v3.29.0 공정 재벤치마크 (4k~121k DoF + 15it TO)",
         ),
         "kratos_only": (
             "S06(30×6×10) 28.4s (~0.3× vs PCG)",
@@ -804,14 +804,17 @@ def recommend_solvers(
         None if hw.pyfantom_available else "선택 설치 외부 패키지 (로컬 비교용, 미설치 시 WHT-HTO GMG 사용)",
     )
 
-    # 7. Track A (TD) — Pure 1D PGD-ALS (ultra-low memory research)
+    # 7. Track A (TD) — Pure 1D PGD-ALS (ultra-low memory; excels on >=42k DoF smooth/cavity)
     td_elig = is_structured and matrix_type == "spd" and not use_beyond_esl and not is_free_free
-    td_spd = 25.0 if td_elig else 0.0
-    td_why = (
-        "극저 메모리(0 B 3D 벡터) — CPU 느림, 억 DoF/GPU 연구용"
-        if td_elig
-        else "직교 H8 SPD 전용"
-    )
+    if td_elig and dof_eff >= 42_000:
+        td_spd = 78.0
+        td_why = "대형(≥42k DoF) 극저메모리(1.5~8 MB)·상수시간 O(N^1/3) 강점 (단 급경계 0/1 TO 주의)"
+    elif td_elig:
+        td_spd = 42.0
+        td_why = "극저 메모리(0 B 3D 벡터) — 소·중형 TO에서는 FEM/PCG 대비 정확도·속도 열세"
+    else:
+        td_spd = 0.0
+        td_why = "직교 H8 SPD 전용"
     _add(
         "track_a_td",
         "Track A (TD-Balanced) (순수 1D PGD-ALS)",

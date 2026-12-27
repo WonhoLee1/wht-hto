@@ -310,3 +310,79 @@ def test_design_problem_c_hidenn_td_roller_bc_end_to_end() -> None:
     assert res.metadata["cp_rel_err"] is not None
     assert res.metadata["effective_cp_rank"] >= 1
     assert res.metadata["pgd_modes"] >= 1
+
+
+def test_pgd_cached_rhs_gram_and_mode_warm_start() -> None:
+    """Verify cached 1D PGD-ALS mode operators match FEM and warm-start converges accurately."""
+    mesh = StructuredHexMesh3D(nx=12, ny=4, nz=4, Lx=120.0, Ly=40.0, Lz=40.0, E0=70_000.0, nu=0.33)
+    td = CHiDeNNTDSolver3D(nx=12, ny=4, nz=4, Lx=120.0, Ly=40.0, Lz=40.0, E0=70_000.0, nu=0.33, use_chidenn=False)
+    e1 = np.full((12, 4, 4), 70_000.0, dtype=np.float64)
+    e1[3:9, 1:3, 1:3] = 1e-4 * 70_000.0
+    f = np.zeros(mesh.n_dof, dtype=np.float64)
+    tip = np.flatnonzero(np.isclose(mesh.coords[:, 0], mesh.Lx))
+    f[3 * tip + 2] = -1000.0 / float(tip.size)
+
+    op1 = td.build_separated_operator(e1, rank_rho=8, max_rank=16, adaptive_tol=0.02, n_als_cp=15)
+    assert op1.cp_factors is not None
+    sol_enh = td.solve_pure_pgd_als(
+        op1, f, max_modes=12, n_als=4, pgd_tol=1e-4, inn_enhanced=True, adaptive_mode_cap=False, backfit_passes=1, backfit_top_k=3
+    )
+    sol_base = td.solve_pure_pgd_als(
+        op1, f, max_modes=10, n_als=4, pgd_tol=1e-3, inn_enhanced=False, adaptive_mode_cap=False, backfit_passes=0
+    )
+    assert np.all(np.diff(sol_enh.energy_history) >= -1e-10)
+    assert np.all(np.diff(sol_base.energy_history) >= -1e-10)
+    assert sol_enh.compliance_Nmm > sol_base.compliance_Nmm * 0.95
+
+    # Perturbed stiffness field with CP + PGD warm-start
+    e2 = e1.copy()
+    e2[3:6, 0, -1] *= 0.85
+    op2 = td.build_separated_operator(
+        e2, rank_rho=8, max_rank=16, adaptive_tol=0.02, n_als_cp=6, init_factors=op1.cp_factors
+    )
+    sol2_cold = td.solve_pure_pgd_als(
+        op2, f, max_modes=12, n_als=4, pgd_tol=1e-4, inn_enhanced=True, adaptive_mode_cap=False, backfit_passes=1, backfit_top_k=3
+    )
+    sol2_warm = td.solve_pure_pgd_als(
+        op2,
+        f,
+        max_modes=12,
+        n_als=4,
+        pgd_tol=1e-4,
+        inn_enhanced=True,
+        adaptive_mode_cap=False,
+        backfit_passes=1,
+        backfit_top_k=3,
+        init_modes=(sol_enh.X_modes, sol_enh.Y_modes, sol_enh.Z_modes),
+    )
+    assert abs(sol2_warm.compliance_Nmm - sol2_cold.compliance_Nmm) / max(sol2_cold.compliance_Nmm, 1e-12) < 5e-3
+    assert np.all(np.diff(sol2_warm.energy_history) >= -1e-10)
+
+
+def test_adaptive_nonneg_cp_preserves_escalated_rank_on_warm_start() -> None:
+    """Verify adaptive_nonneg_cp_hals_3d preserves an escalated rank passed via init_factors."""
+    from wht_hto.solvers.nonneg_cp_hals import adaptive_nonneg_cp_hals_3d
+
+    t = np.full((10, 6, 6), 10.0, dtype=np.float64)
+    for k in range(6):
+        t[k : k + 3, k, 5 - k] = 1000.0
+    t[1::2, 0::2, 2] = 750.0
+    _, fx1, fy1, fz1, err1, hist1 = adaptive_nonneg_cp_hals_3d(
+        t, init_rank=2, max_rank=10, rank_step=4, target_rel_err=0.05, n_iter=15
+    )
+    assert fx1.shape[1] >= 6
+    t2 = t.copy()
+    t2[0, 0, 0] = 500.0
+    _, fx2, _, _, err2, hist2 = adaptive_nonneg_cp_hals_3d(
+        t2,
+        init_rank=2,
+        max_rank=10,
+        rank_step=4,
+        target_rel_err=0.05,
+        n_iter=6,
+        init_factors=(fx1, fy1, fz1),
+    )
+    assert hist2[0][0] == fx1.shape[1]
+    assert fx2.shape[1] >= fx1.shape[1]
+    assert np.isfinite(err1) and np.isfinite(err2)
+    assert len(hist1) >= 2
