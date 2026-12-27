@@ -558,3 +558,16 @@
   4. `app/static/{index.html,style.css,js/main.js,js/viewer3d.js,js/charts.js,js/api.js}`: 리사이즈 스플리터(`[`/`]`, `localStorage`), `Auto/Expert` 스위치 + 라이브 `Auto-Router` 요약 카드, 플로팅 KPI 바, 3점 조명/바닥 그리드/PNG 캡처, 차트 호버 크로스헤어·툴팁, 단축키 모달(`?`).
   5. `tests/test_studio_all_in_one.py`: `test_studio_v45_wizard_endpoint_and_dual_mode_static_assets` 추가.
 - **검증**: `ALL_JS_OK`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, `ROUTES_AND_WIZARD_OK`, Studio 4개 테스트 모듈 **`34 passed`** (전체 기준선 `249 passed, 4 CUDA deselected`).
+
+---
+
+### Turn 78 — `2026-12-28` (`v3.33.0`: Studio v4.6 백엔드 연결 버그 수정 · 단독 정·동해석 · 해석 전용 5종(`A01~A05`) · FEM vs 다중/1:1 `|B-A|` 비교 · 60 HTML 리포트 브라우저 · 오프라인 복셀 프리뷰)
+- **사용자 요청**: (1) 백엔드 실행 후 프론트 실행 시에도 오프라인으로 표시되는 문제, (2) 위상최적화 외 단독 정해석/동해석 지원 + 해석 전용 3D 형상 모델 5종(`A01~A05`) + FEM vs 다른 알고리즘 / 임의의 두 알고리즘 1:1 비교, (3) 벤치마크 HTML 리포트 링크/브라우저, (4) 복셀 프리뷰 부재 개선.
+- **근본 원인**: `app/static/index.html`의 `importmap`에 `"three/addons/controls/": "./vendor/three/"` 매핑이 빠져 `viewer3d.js`의 `OrbitControls.js` 임포트가 404 → ESM 전체 부트 실패 → `offline_studio_boot.js` 강제 진입. `offline_studio_boot.js`는 단순 와이어프레임 박스만 그려 복셀 프리뷰가 보이지 않았음.
+- **구현**:
+  1. `index.html`, `main.js`, `app/server.py`, `offline_studio_boot.js`: `importmap` 수정 + `__WHT_ESM_BOOTED__` 즉시 설정 + `CORSMiddleware` + `GET /api/health` + 연결 상태 배지(`#backendStatusBadge`) + `file://` 시 실행 중 백엔드 자동 감지/전환 배너.
+  2. `src/wht_hto/examples_catalog.py`: `ANALYSIS_MODEL_CATALOG` (`A01` 리브 L-브래킷, `A02` 원형 홀 클레비스 판, `A03` 계단형 I-형강, `A04` 아치 포털 프레임, `A05` 중공 윈도우 로봇 암) 추가 (`M01~M14` 14종 불변).
+  3. `src/wht_hto/studio_analysis.py` 신설: `run_standalone_analysis`(정해석 7키+`auto`/SPCD/멀티LC, 동해석 5키: `dyn_fem_modal`/`dyn_cms`/`dyn_td_modal`/`dyn_spacetime_pgd`/`dyn_esl_peak`, `audit_checks` 5항목) 및 `run_analysis_comparison`(`vs_fem` / `pair_ab` 1:1 `|B-A|` 차이장 `diff_viewer_payload`), `GET /api/analysis/models`, `POST /api/analysis/run`, `POST /api/analysis/compare`.
+  4. `index.html`, `style.css`, `api.js`, `viewer3d.js`, `charts.js`, `main.js`, `guide_wizard_data.js`, `guide_wizard.js`, `offline_studio_boot.js`: `#btnAnalyze`(단독 정/동해석), `von_mises`/`disp_mag` + 실제 `MPa`/`mm` 컬러바, `[단독 해석 비교 (A01~A05)]` 서브탭 + `[A]/[B]/[|B-A|]` 버튼 + 동적 `U(t)` 차트, `GET /api/portal/reports` + `#btnOpenReports` 60 HTML 검색·필터 브라우저, 오프라인 depth-sorted 3D 표면 복셀 프리뷰 렌더러.
+  5. `tests/test_studio_standalone_analysis.py` 신설 (+6건, `importmap` 실파일 검증 포함).
+- **검증**: JS 7파일 `node --check` `EXIT=0`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, **`255 passed, 4 deselected in 161.24s`** (`39`개 모듈).

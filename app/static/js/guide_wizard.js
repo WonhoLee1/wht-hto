@@ -111,6 +111,9 @@
     const notify = opts.notify || (() => {});
     const isBackendOnline = opts.isBackendOnline || (() => false);
     const fetchWizard = opts.fetchWizardRecommendation || null;
+    const fetchReports = opts.fetchPortalReports || null;
+    let allReportsCache = null;
+    let reportCat = "all";
 
     let activeTab = "wizard";
     let selectedFcId = "crossover";
@@ -285,34 +288,105 @@
       }
     };
 
+    const renderReportBrowserList = () => {
+      const listEl = document.getElementById("repBrowserList");
+      if (!listEl) return;
+      const q = String(document.getElementById("repSearchInput")?.value || "").trim().toLowerCase();
+      const rows = (allReportsCache || D.OFFLINE_ALL_REPORTS || []).filter((r) => {
+        if (reportCat === "quickstart") {
+          if (r.category !== "quickstart" && r.category !== "index") return false;
+        } else if (reportCat !== "all" && r.category !== reportCat) {
+          return false;
+        }
+        if (q && !String(r.title || "").toLowerCase().includes(q) && !String(r.url || "").toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const countEl = document.getElementById("repCountLbl");
+      if (countEl) countEl.textContent = `${rows.length}개 리포트 표시 중`;
+      listEl.innerHTML = rows
+        .map(
+          (lk) =>
+            `<a class="bd-link-card" href="${_esc(D.resolvePortalHref(lk.url))}" target="_blank" rel="noopener">`
+            + `<strong>↗ ${_esc(lk.title)}</strong>`
+            + `<span class="hint">${_esc(lk.category_label || lk.category)} · ${_esc(lk.url)}</span>`
+            + `</a>`
+        )
+        .join("") || `<div class="hint" style="padding:12px">조건에 맞는 리포트가 없습니다.</div>`;
+    };
+
+    const loadAllReports = async () => {
+      if (allReportsCache) {
+        renderReportBrowserList();
+        return;
+      }
+      if (isBackendOnline() && fetchReports) {
+        try {
+          const data = await fetchReports();
+          if (Array.isArray(data?.reports) && data.reports.length > 0) {
+            allReportsCache = data.reports;
+          }
+        } catch (_e) {
+          allReportsCache = null;
+        }
+      }
+      if (!allReportsCache) allReportsCache = D.OFFLINE_ALL_REPORTS || [];
+      renderReportBrowserList();
+    };
+
     const renderBenchmarkTab = () => {
       const box = document.getElementById("benchDigestWrap");
-      if (!box || box.dataset.built) return;
-      box.dataset.built = "1";
-      const bd = D.BENCHMARK_DIGEST;
-      box.innerHTML = `
-        <div class="bd-kpi-grid">
-          ${bd.kpis.map((k) => `<div class="bd-kpi"><div class="hint">${_esc(k.label)}</div><div class="bd-kpi-val">${_esc(k.val)}</div><div class="hint">${_esc(k.note)}</div></div>`).join("")}
-        </div>
-        <h3 class="bd-h3">1. 격자 크기별 속도 · 메모리 역전표 (실측 FP64)</h3>
-        <div class="esl-wrap">
-          <table class="cmp-table">
-            <thead><tr><th style="text-align:left">격자 (DoF)</th><th>문제</th><th>PyPARDISO / FEM</th><th>GMG (Gal-V)</th><th>BJ-PCG</th><th>TD-Bal (v3.29)</th></tr></thead>
-            <tbody>${bd.scalingRows.map((r) => `<tr>${r.map((c, i) => `<td style="${i === 0 ? "text-align:left;font-weight:600" : ""}">${_esc(c)}</td>`).join("")}</tr>`).join("")}</tbody>
-          </table>
-        </div>
-        <h3 class="bd-h3">2. 주요 솔버 한눈에 비교 (13-Track 요약)</h3>
-        <div class="esl-wrap">
-          <table class="cmp-table">
-            <thead><tr><th style="text-align:left">솔버</th><th>3D K</th><th>IoU</th><th>ΔC%</th><th style="text-align:left">언제 쓰면 좋은지 (쉬운 정리)</th></tr></thead>
-            <tbody>${bd.trackSummaryRows.map((r) => `<tr>${r.map((c, i) => `<td style="${i === 0 || i === 4 ? "text-align:left" : ""}">${_esc(c)}</td>`).join("")}</tr>`).join("")}</tbody>
-          </table>
-        </div>
-        <h3 class="bd-h3">3. 오프라인 60 HTML 상세 벤치마크 리포트 바로 열기</h3>
-        <div class="bd-link-grid">
-          ${bd.portalLinks.map((lk) => `<a class="bd-link-card" href="${_esc(D.resolvePortalHref(lk.href))}" target="_blank" rel="noopener"><strong>↗ ${_esc(lk.title)}</strong><span class="hint">${_esc(lk.desc)}</span></a>`).join("")}
-        </div>
-      `;
+      if (!box) return;
+      if (!box.dataset.built) {
+        box.dataset.built = "1";
+        const bd = D.BENCHMARK_DIGEST;
+        const cats = [
+          ["all", "전체 (60)"],
+          ["stage0", "Stage 0 (H01~17)"],
+          ["stage1", "Stage 1 (S01~15)"],
+          ["stage2", "Stage 2 (D01~07)"],
+          ["stage_p", "Stage P (P01~12)"],
+          ["stage_t", "Stage T (T01~06·RB)"],
+          ["quickstart", "QS/통합"],
+        ];
+        box.innerHTML = `
+          <div class="bd-kpi-grid">
+            ${bd.kpis.map((k) => `<div class="bd-kpi"><div class="hint">${_esc(k.label)}</div><div class="bd-kpi-val">${_esc(k.val)}</div><div class="hint">${_esc(k.note)}</div></div>`).join("")}
+          </div>
+          <h3 class="bd-h3">1. 격자 크기별 속도 · 메모리 역전표 (실측 FP64)</h3>
+          <div class="esl-wrap">
+            <table class="cmp-table">
+              <thead><tr><th style="text-align:left">격자 (DoF)</th><th>문제</th><th>PyPARDISO / FEM</th><th>GMG (Gal-V)</th><th>BJ-PCG</th><th>TD-Bal (v3.29)</th></tr></thead>
+              <tbody>${bd.scalingRows.map((r) => `<tr>${r.map((c, i) => `<td style="${i === 0 ? "text-align:left;font-weight:600" : ""}">${_esc(c)}</td>`).join("")}</tr>`).join("")}</tbody>
+            </table>
+          </div>
+          <h3 class="bd-h3">2. 주요 솔버 한눈에 비교 (13-Track 요약)</h3>
+          <div class="esl-wrap">
+            <table class="cmp-table">
+              <thead><tr><th style="text-align:left">솔버</th><th>3D K</th><th>IoU</th><th>ΔC%</th><th style="text-align:left">언제 쓰면 좋은지 (쉬운 정리)</th></tr></thead>
+              <tbody>${bd.trackSummaryRows.map((r) => `<tr>${r.map((c, i) => `<td style="${i === 0 || i === 4 ? "text-align:left" : ""}">${_esc(c)}</td>`).join("")}</tr>`).join("")}</tbody>
+            </table>
+          </div>
+          <h3 class="bd-h3">3. 전체 벤치마크 HTML 리포트 브라우저 (<span id="repCountLbl">로딩 중...</span>)</h3>
+          <div class="rep-toolbar">
+            <div class="rep-filter-bar" id="repFilterBar">
+              ${cats.map(([k, lbl]) => `<button type="button" class="rep-cat-btn ${k === "all" ? "active" : ""}" data-rcat="${k}">${_esc(lbl)}</button>`).join("")}
+            </div>
+            <input id="repSearchInput" type="search" placeholder="리포트 검색 (예: L-브래킷, H17, D03, CMS)..." style="max-width:250px" />
+          </div>
+          <div class="bd-link-grid" id="repBrowserList"></div>
+        `;
+        box.querySelectorAll(".rep-cat-btn").forEach((b) => {
+          b.onclick = () => {
+            const raw = b.dataset.rcat || "all";
+            reportCat = raw;
+            box.querySelectorAll(".rep-cat-btn").forEach((x) => x.classList.toggle("active", x === b));
+            renderReportBrowserList();
+          };
+        });
+        const rSearch = document.getElementById("repSearchInput");
+        if (rSearch) rSearch.oninput = renderReportBrowserList;
+      }
+      loadAllReports();
     };
 
     const syncWizardMeshFromStudio = () => {
@@ -377,6 +451,8 @@
     if (btnOpenWiz) btnOpenWiz.onclick = () => open("wizard");
     const btnOpenGuide = document.getElementById("btnOpenGuide");
     if (btnOpenGuide) btnOpenGuide.onclick = () => open("api");
+    const btnOpenReports = document.getElementById("btnOpenReports");
+    if (btnOpenReports) btnOpenReports.onclick = () => open("bench");
     const btnWizInline = document.getElementById("btnInlineWizard");
     if (btnWizInline) btnWizInline.onclick = () => open("wizard");
     const btnFcInline = document.getElementById("btnInlineFlowchart");

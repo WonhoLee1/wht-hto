@@ -11,8 +11,9 @@
     <div class="brand">
       <button class="tb-btn" id="btnToggleSidebar" type="button" title="좌측 패널 접기/펼치기 (단축키 [)">◧</button>
       <div class="brand-mark">WH</div>
-      <h1>WHT-HTO Studio <span style="font-weight:500;color:var(--accent);font-size:11px">v4.5</span></h1>
-      <span class="brand-sub">v3.32.0 · Dual-Tier Auto-Router (PyPARDISO 50k / SuperLU·CUDA 6k) · 0 B 3D K</span>
+      <h1>WHT-HTO Studio <span style="font-weight:500;color:var(--accent);font-size:11px">v4.6</span></h1>
+      <span id="backendStatusBadge" class="badge INFO" style="font-size:9.5px;white-space:nowrap">연결 확인 중...</span>
+      <span class="brand-sub">v3.33.0 · Standalone Static/Dynamic Analysis · A01~A05 · 0 B 3D K</span>
     </div>
     <div class="toolbar-group">
       <button class="tb-btn" id="btnViewXY" type="button" title="XY 평면 뷰 (단축키 1)">XY</button>
@@ -31,6 +32,7 @@
       <span class="toolbar-sep"></span>
       <button class="tb-btn tb-btn-accent" id="btnOpenWizard" type="button" title="쉬운 질문으로 최적 솔버 설정 찾기">🧙 솔버 위저드</button>
       <button class="tb-btn" id="btnOpenGuide" type="button" title="쉬운 Python API 설명서 · 플로우차트 · 벤치마크">📚 API · 가이드</button>
+      <button class="tb-btn" id="btnOpenReports" type="button" title="60개 벤치마크 HTML 리포트 검색·바로 열기">📑 리포트 (60)</button>
       <a class="tb-btn" id="btnPortal" href="/portal/index.html" target="_blank" style="text-decoration:none" title="전 벤치마크 오프라인 해설 포털 (60 HTML)">📊 검증 포털</a>
       <button class="tb-btn" id="btnToggleBottom" type="button" title="하단 도크 접기/펼치기 (단축키 ])">⬓</button>
       <button class="tb-btn" id="btnShortcuts" type="button" title="단축키 안내 (단축키 ?)">?</button>
@@ -100,7 +102,7 @@
           <div id="meshInfo" class="info-pill"><span>계산 중...</span></div>
           <div id="meshCost" class="hint mt4"></div>
           <div id="meshWarn" class="warn-banner"></div>
-          <button class="ghost mt6" id="btnApplyMesh" type="button">↻ 복셀 메시 적용 / 다시 그리기</button>
+          <button class="ghost mt6" id="btnApplyMesh" type="button">👁 복셀 메시 프리뷰 갱신</button>
         </div>
 
         <div class="card">
@@ -145,6 +147,16 @@
                   <option value="direct_adjoint">Beyond-ESL (Direct Adjoint · Revolve)</option>
                 </select>
               </div>
+            </div>
+            <div class="mt6">
+              <label title="단독 동해석 버튼 클릭 시 사용할 동역학 솔버">단독 동해석 알고리즘</label>
+              <select id="dynAlgo">
+                <option value="dyn_fem_modal" selected>Full FEM 모달 (Newmark-β 기준선)</option>
+                <option value="dyn_cms">Craig-Bampton CMS 축소</option>
+                <option value="dyn_td_modal">1D-TD 모달 (0 B K/M)</option>
+                <option value="dyn_spacetime_pgd">4D Space-Time PGD 과도</option>
+                <option value="dyn_esl_peak">동적 ESL 피크 스냅샷</option>
+              </select>
             </div>
           </div>
         </div>
@@ -430,8 +442,108 @@
         </div><!-- /expertSolverWrap -->
       </section>
 
-      <!-- TAB 5: 하중 방향 · 경계조건 위치 Track vs FEM 비교 -->
+      <!-- TAB 5: 단독 해석 비교(A01~A05) + 하중 방향 · 경계조건 위치 Track vs FEM 비교 -->
       <section id="tabCompare" class="tab-pane">
+        <div class="seg-switch" style="margin-bottom:6px">
+          <button id="btnCmpSubAna" class="seg-btn active" type="button">🔬 단독 해석 비교 (A01~A05)</button>
+          <button id="btnCmpSubTo" class="seg-btn" type="button">📐 하중각·BC 비교</button>
+        </div>
+
+        <!-- Sub-panel A: Standalone Static/Dynamic Analysis Comparison (FEM vs Others / A vs B) -->
+        <div id="anaCompareWrap" style="display:flex;flex-direction:column;gap:8px">
+          <div class="card">
+            <h2>1. 해석 전용 3D 모델 &amp; 조건</h2>
+            <div>
+              <label>모델 선택 (해석 전용 A01~A05 · TO M01~M14)</label>
+              <select id="acModel"></select>
+            </div>
+            <div class="row2 mt6">
+              <div>
+                <label>해석 종류</label>
+                <select id="acAnalysisType">
+                  <option value="static" selected>정해석 (Static FE)</option>
+                  <option value="dynamic">동해석 (Modal/Transient)</option>
+                </select>
+              </div>
+              <div>
+                <label>비교 방식</label>
+                <select id="acCompareMode">
+                  <option value="vs_fem" selected>FEM vs 다중 알고리즘</option>
+                  <option value="pair_ab">알고리즘 A vs B (1:1)</option>
+                </select>
+              </div>
+            </div>
+            <div class="row3 mt6">
+              <div><label>nx</label><input id="acNx" type="number" min="6" max="40" value="20" /></div>
+              <div><label>ny</label><input id="acNy" type="number" min="3" max="18" value="8" /></div>
+              <div><label>nz</label><input id="acNz" type="number" min="3" max="24" value="20" /></div>
+            </div>
+            <div class="row2 mt6">
+              <div>
+                <label>PCG 전처리기</label>
+                <select id="acPrec">
+                  <option value="auto" selected>Auto (GMG/BJ)</option>
+                  <option value="block_jacobi">Block-Jacobi</option>
+                  <option value="gmg">GMG (다중격자)</option>
+                </select>
+              </div>
+              <div id="acStaticLoadBox">
+                <label>하중 회전각 θ (°)</label>
+                <input id="acLoadAngle" type="number" min="-75" max="75" step="5" value="0" />
+              </div>
+              <div id="acDynZetaBox" style="display:none">
+                <label>감쇠비 ζ</label>
+                <input id="acZeta" type="number" min="0" max="0.5" step="0.01" value="0.03" />
+              </div>
+            </div>
+            <div id="acDynSourceBox" class="mt6" style="display:none">
+              <label>동하중 프로파일</label>
+              <select id="acDynSource">
+                <option value="half_sine" selected>20 ms 반사인 충격파</option>
+                <option value="shank_running_70kg.csv">70 kgf 종아리 주행 CSV</option>
+                <option value="leg_jump_landing_70kg.csv">70 kgf 점프 착지 CSV</option>
+                <option value="thigh_running_70kg.csv">70 kgf 허벅지 주행 CSV</option>
+              </select>
+            </div>
+            <div class="mt6" style="display:flex;gap:4px">
+              <button class="ghost" id="btnAcPreview" type="button" style="flex:1">👁 3D 복셀 프리뷰</button>
+              <button class="primary" id="btnAcRun" type="button" style="flex:1.4">▶ 해석 비교 실행</button>
+            </div>
+            <div id="acStatus" class="hint mt4">모델 선택 시 3D 복셀 프리뷰가 즉시 갱신됩니다.</div>
+          </div>
+
+          <div class="card">
+            <h2>2. 알고리즘 선택</h2>
+            <div id="acVsFemBox">
+              <div id="acStaticChks" class="chk-grid">
+                <label class="chk-row"><input type="checkbox" checked disabled /> Track FEM (기준)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-algo-chk" value="track_a_pcg" checked /> Track A (PCG)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-algo-chk" value="track_a_pcg_itd" checked /> Track A (PCG)+ITD</label>
+                <label class="chk-row"><input type="checkbox" class="ac-algo-chk" value="track_a_td_base" /> Track A (TD-Base)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-algo-chk" value="track_a_td_balanced" checked /> Track A (TD-Bal)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-algo-chk" value="track_a_td_refined" /> Track A (TD-Refined)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-algo-chk" value="track_a_td_bal_itd" /> Track A (TD-Bal)+ITD</label>
+              </div>
+              <div id="acDynChks" class="chk-grid" style="display:none">
+                <label class="chk-row"><input type="checkbox" checked disabled /> Full FEM 모달 (기준)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-dyn-chk" value="dyn_cms" checked /> Craig-Bampton CMS</label>
+                <label class="chk-row"><input type="checkbox" class="ac-dyn-chk" value="dyn_td_modal" checked /> 1D-TD 모달 (0 B K/M)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-dyn-chk" value="dyn_esl_peak" checked /> 동적 ESL 피크</label>
+                <label class="chk-row"><input type="checkbox" class="ac-dyn-chk" value="dyn_spacetime_pgd" /> 4D Space-Time PGD</label>
+              </div>
+            </div>
+            <div id="acPairBox" style="display:none">
+              <div class="row2">
+                <div><label>알고리즘 A (기준)</label><select id="acAlgoA"></select></div>
+                <div><label>알고리즘 B (대상)</label><select id="acAlgoB"></select></div>
+              </div>
+              <div id="acPairSummary" class="pair-ab-card" style="display:none"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-panel B: Existing Parametric Load-Angle & Support-BC Track Comparator -->
+        <div id="paramCompareWrap" style="display:none;flex-direction:column;gap:8px">
         <div class="card">
           <h2>1. 하중 방향 · 경계조건 위치 조정</h2>
           <div>
@@ -508,13 +620,15 @@
             실행 후 하단 <b>Track 비교표</b> 탭의 행을 클릭하면 해당 Track의 3D 결과(위상 또는 응력/에너지장)가 즉시 뷰포트에 표시됩니다.
           </div>
         </div>
+        </div><!-- /paramCompareWrap -->
       </section>
     </div>
 
     <div class="sidebar-footer">
       <div id="progressWrap" class="progress-wrap"><div id="progressFill" class="progress-fill"></div></div>
       <div id="progressText" class="hint" style="display:none"></div>
-      <div class="run-bar">
+      <div class="run-bar-dual">
+        <button id="btnAnalyze" class="secondary-accent" type="button" title="현재 모델·메시·하중으로 단독 구조해석(정해석/동해석) 실행">🔍 단독 정해석</button>
         <button id="btnRun" class="primary" type="button">▶ 위상최적화 실행</button>
         <button id="btnCancel" class="danger" type="button" style="display:none">■ 중지</button>
       </div>
@@ -547,6 +661,8 @@
             <label>스칼라 필드</label>
             <select id="fieldMode">
               <option value="strain_energy" selected>변형 에너지 (pasteljet)</option>
+              <option value="von_mises">von Mises 응력 (MPa)</option>
+              <option value="disp_mag">변위 크기 |u| (mm)</option>
               <option value="density">상대 밀도 (ρ)</option>
               <option value="regions">영역 구분 (Load/BC/설계/비설계)</option>
             </select>
@@ -587,7 +703,7 @@
 
       <div class="colorbar-box">
         <div class="cb-bar" id="cbBar"></div>
-        <div class="cb-labels"><span>0.0</span><span id="cbTitle">변형 에너지 (정규화)</span><span>1.0</span></div>
+        <div class="cb-labels"><span id="cbMin">0.0</span><span id="cbTitle">변형 에너지 (정규화)</span><span id="cbMax">1.0</span></div>
         <div id="regionLegend" style="display:none;margin-top:4px;font-size:10px;line-height:1.5">
           <span><i style="display:inline-block;width:9px;height:9px;background:#ef4444;border:1px solid #0003"></i> Load (하중 접촉 요소)</span>
           <span><i style="display:inline-block;width:9px;height:9px;background:#06b6d4;border:1px solid #0003"></i> BC (고정 접촉 요소)</span>
@@ -840,6 +956,7 @@
     {
       "imports": {
         "three": "./vendor/three/three.module.js",
+        "three/addons/controls/": "./vendor/three/",
         "three/addons/": "./vendor/three/"
       }
     }

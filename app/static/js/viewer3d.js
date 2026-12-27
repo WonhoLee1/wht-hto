@@ -538,6 +538,10 @@ export class CAEViewer3D {
           this._tmpColor.setHex(v.role === "non_design" ? 0xf59e0b : 0x60a5fa);
         } else if (fieldMode === "density") {
           pasteljetColor(v.rho ?? 1.0, this._tmpColor);
+        } else if (fieldMode === "von_mises") {
+          pasteljetColor(v.vm_norm ?? v.val ?? 0.5, this._tmpColor);
+        } else if (fieldMode === "disp_mag") {
+          pasteljetColor(v.disp_norm ?? v.val ?? 0.5, this._tmpColor);
         } else {
           pasteljetColor(v.val ?? 0.5, this._tmpColor);
         }

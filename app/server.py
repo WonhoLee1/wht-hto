@@ -19,12 +19,14 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from wht_hto.examples_catalog import (
     build_problem_from_preset,
+    list_analysis_models,
     list_models,
     list_uploaded_cads,
     preview_model_geometry,
@@ -41,6 +43,7 @@ from wht_hto.solvers.itd_sdf_blending import build_itd_blending_from_fixed_dofs
 from wht_hto.solvers.predict_and_correct import predict_and_correct_pcg
 from wht_hto.solvers.smart_router import resolve_smart_solver_plan
 from wht_hto.solvers.solver_advisor import probe_hardware_profile, recommend_solvers
+from wht_hto.studio_analysis import run_analysis_comparison, run_standalone_analysis
 from wht_hto.studio_track_compare import (
     build_track_compare_preview,
     run_studio_track_comparison,
@@ -59,6 +62,12 @@ _INERTIA_COLS = ("ax_G", "ay_G", "az_G", "wx", "wy", "wz", "alphax", "alphay", "
 _INLINE_FRAME_LIMIT = 150
 
 app = FastAPI(title="WHT-HTO Studio v4.0 — Interactive CAE Static & Dynamic TO", version="4.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.mount("/js", StaticFiles(directory=str(STATIC_DIR / "js")), name="static_js")
 if (STATIC_DIR / "vendor").exists():
@@ -175,6 +184,51 @@ class TrackCompareRequest(BaseModel):
     n_iter: int = Field(default=14, ge=2, le=60)
     tracks: list[str] | None = Field(default=None, max_length=16)
     preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
+
+
+class StandaloneAnalysisRequest(BaseModel):
+    model_id: str = "A01"
+    analysis_type: Literal["static", "dynamic"] = "static"
+    E_mpa: float = Field(default=70000.0, gt=0.0)
+    nu: float = Field(default=0.33, ge=0.0, lt=0.5)
+    density_kg_m3: float = Field(default=2700.0, gt=0.0)
+    nx: int | None = Field(default=None, ge=3, le=60)
+    ny: int | None = Field(default=None, ge=2, le=24)
+    nz: int | None = Field(default=None, ge=2, le=30)
+    load_scale: float = Field(default=1.0, gt=0.0)
+    axis_scales: list[float] = Field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], min_length=6, max_length=6)
+    static_loadcases: list[StaticLoadCase] | None = None
+    dynamic_source: str | None = None
+    custom_table: list[dict[str, float]] | None = None
+    solver_mode: str = "auto"
+    preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
+    use_itd_bc: bool | None = None
+    dynamic_algo: str = "dyn_fem_modal"
+    damping_zeta: float = Field(default=0.03, ge=0.0, lt=1.0)
+    n_modes: int = Field(default=6, ge=1, le=24)
+    load_element_indices: list[int] | None = None
+
+
+class AnalysisCompareRequest(BaseModel):
+    model_id: str = "A01"
+    analysis_type: Literal["static", "dynamic"] = "static"
+    compare_mode: Literal["vs_fem", "pair_ab"] = "vs_fem"
+    algorithms: list[str] | None = Field(default=None, max_length=10)
+    algo_a: str | None = None
+    algo_b: str | None = None
+    E_mpa: float = Field(default=70000.0, gt=0.0)
+    nu: float = Field(default=0.33, ge=0.0, lt=0.5)
+    density_kg_m3: float = Field(default=2700.0, gt=0.0)
+    nx: int | None = Field(default=None, ge=4, le=40)
+    ny: int | None = Field(default=None, ge=3, le=18)
+    nz: int | None = Field(default=None, ge=3, le=24)
+    preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
+    load_angle_deg: float = Field(default=0.0, ge=-75.0, le=75.0)
+    load_scale: float = Field(default=1.0, gt=0.0)
+    dynamic_source: str | None = None
+    custom_table: list[dict[str, float]] | None = None
+    damping_zeta: float = Field(default=0.03, ge=0.0, lt=1.0)
+    n_modes: int = Field(default=6, ge=1, le=20)
 
 
 class SolverRecommendRequest(BaseModel):
@@ -625,11 +679,28 @@ def serve_index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/api/health")
+def health_check() -> dict[str, Any]:
+    """Return lightweight backend health metadata for HTTP / file:// auto-detection."""
+    return {"status": "ok", "version": app.version, "backend": "fastapi"}
+
+
 @app.get("/api/models")
 def get_models() -> dict[str, Any]:
     profiles = sorted(p.name for p in PROFILES_DIR.glob("*.csv")) if PROFILES_DIR.exists() else []
     uploads = sorted(p.name for p in UPLOADS_DIR.glob("*.csv")) if UPLOADS_DIR.exists() else []
-    return {"models": list_models(), "uploaded_cads": list_uploaded_cads(), "profiles": profiles + uploads}
+    return {
+        "models": list_models(),
+        "analysis_models": list_analysis_models(),
+        "uploaded_cads": list_uploaded_cads(),
+        "profiles": profiles + uploads,
+    }
+
+
+@app.get("/api/analysis/models")
+def get_analysis_models() -> dict[str, Any]:
+    """Return the 5 dedicated 3D structural analysis geometry presets (A01~A05)."""
+    return {"analysis_models": list_analysis_models()}
 
 
 @app.post("/api/cad/upload")
@@ -952,6 +1023,154 @@ def get_portal_summary() -> dict[str, Any]:
         "n_stage_p_benchmarks": int(n_stage_p),
         "stage_p_accuracy_opt_counts": stage_p_counts,
     }
+
+
+@app.get("/api/portal/reports")
+def get_portal_reports() -> dict[str, Any]:
+    """Enumerate all benchmark HTML reports in ``outputs/`` grouped by stage category."""
+    cat_labels = {
+        "index": "통합 포털",
+        "quickstart": "QuickStart",
+        "stage0": "Stage 0 (H01~H17)",
+        "stage1": "Stage 1 (S01~S15)",
+        "stage2": "Stage 2 (D01~D07)",
+        "stage_p": "Stage P (P01~P12)",
+        "stage_t": "Stage T (T01~T06 · RB_TO)",
+    }
+    cat_order = {k: i for i, k in enumerate(cat_labels)}
+    reports: list[dict[str, str]] = []
+    if OUTPUTS_DIR.exists():
+        for p in sorted(OUTPUTS_DIR.rglob("*.html")):
+            rel = p.relative_to(OUTPUTS_DIR).as_posix()
+            cat = rel.split("/")[0] if "/" in rel else "index"
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"<title[^>]*>(.*?)</title>", txt, flags=re.IGNORECASE | re.DOTALL)
+            raw_title = re.sub(r"\s+", " ", m.group(1)).strip() if m else p.stem
+            # Unescape basic HTML entities from <title>
+            clean_title = (
+                raw_title.replace("&amp;", "&").replace("&#x27;", "'").replace("&quot;", '"')
+            )
+            reports.append({
+                "category": cat,
+                "category_label": cat_labels.get(cat, cat),
+                "filename": p.name,
+                "title": clean_title,
+                "rel_path": rel,
+                "url": f"/portal/{rel}",
+            })
+    reports.sort(key=lambda r: (cat_order.get(r["category"], 99), r["filename"]))
+    return {"count": len(reports), "reports": reports}
+
+
+@app.post("/api/analysis/run")
+def run_standalone_analysis_endpoint(req: StandaloneAnalysisRequest) -> dict[str, Any]:
+    """Run one standalone static or dynamic structural analysis (no topology optimization)."""
+    global _ACTIVE_JOB_ID
+    job_id = f"ana_{uuid.uuid4().hex[:8]}"
+    js = JobState(job_id=job_id, request=RunJobRequest(model_id=req.model_id), status="running")
+    with _JOBS_LOCK:
+        if _ACTIVE_JOB_ID is not None:
+            active = _JOBS.get(_ACTIVE_JOB_ID)
+            if active is not None:
+                with active.lock:
+                    is_busy = active.status in ("queued", "running")
+                if is_busy:
+                    raise HTTPException(status_code=409, detail="Another analysis/optimization job is already running.")
+        _JOBS[job_id] = js
+        _ACTIVE_JOB_ID = job_id
+    prof_dir = PROFILES_DIR
+    if req.analysis_type == "dynamic" and req.dynamic_source and req.dynamic_source not in ("half_sine", "sine"):
+        safe_name = Path(req.dynamic_source).name
+        if (UPLOADS_DIR / safe_name).exists() and not (PROFILES_DIR / safe_name).exists():
+            prof_dir = UPLOADS_DIR
+    try:
+        return run_standalone_analysis(
+            model_id=req.model_id,
+            analysis_type=req.analysis_type,
+            E_mpa=req.E_mpa,
+            nu=req.nu,
+            density_kg_m3=req.density_kg_m3,
+            nx=req.nx,
+            ny=req.ny,
+            nz=req.nz,
+            load_scale=req.load_scale,
+            axis_scales=tuple(float(v) for v in req.axis_scales),  # type: ignore[arg-type]
+            static_loadcases=[lc.model_dump() for lc in req.static_loadcases] if req.static_loadcases else None,
+            dynamic_source=req.dynamic_source,
+            custom_table=req.custom_table,
+            profiles_dir=prof_dir,
+            solver_mode=req.solver_mode,
+            preconditioner=req.preconditioner,
+            use_itd_bc=req.use_itd_bc,
+            dynamic_algo=req.dynamic_algo,
+            damping_zeta=req.damping_zeta,
+            n_modes=req.n_modes,
+            load_element_indices=req.load_element_indices,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(job_id, None)
+            if _ACTIVE_JOB_ID == job_id:
+                _ACTIVE_JOB_ID = None
+
+
+@app.post("/api/analysis/compare")
+def run_analysis_compare_endpoint(req: AnalysisCompareRequest) -> dict[str, Any]:
+    """Compare standalone static or dynamic algorithms (``vs_fem`` or ``pair_ab``)."""
+    global _ACTIVE_JOB_ID
+    job_id = f"acmp_{uuid.uuid4().hex[:8]}"
+    js = JobState(job_id=job_id, request=RunJobRequest(model_id=req.model_id), status="running")
+    with _JOBS_LOCK:
+        if _ACTIVE_JOB_ID is not None:
+            active = _JOBS.get(_ACTIVE_JOB_ID)
+            if active is not None:
+                with active.lock:
+                    is_busy = active.status in ("queued", "running")
+                if is_busy:
+                    raise HTTPException(status_code=409, detail="Another analysis/optimization job is already running.")
+        _JOBS[job_id] = js
+        _ACTIVE_JOB_ID = job_id
+    prof_dir = PROFILES_DIR
+    if req.analysis_type == "dynamic" and req.dynamic_source and req.dynamic_source not in ("half_sine", "sine"):
+        safe_name = Path(req.dynamic_source).name
+        if (UPLOADS_DIR / safe_name).exists() and not (PROFILES_DIR / safe_name).exists():
+            prof_dir = UPLOADS_DIR
+    try:
+        return run_analysis_comparison(
+            model_id=req.model_id,
+            analysis_type=req.analysis_type,
+            compare_mode=req.compare_mode,
+            algorithms=req.algorithms,
+            algo_a=req.algo_a,
+            algo_b=req.algo_b,
+            E_mpa=req.E_mpa,
+            nu=req.nu,
+            density_kg_m3=req.density_kg_m3,
+            nx=req.nx,
+            ny=req.ny,
+            nz=req.nz,
+            preconditioner=req.preconditioner,
+            load_angle_deg=req.load_angle_deg,
+            load_scale=req.load_scale,
+            dynamic_source=req.dynamic_source,
+            custom_table=req.custom_table,
+            profiles_dir=prof_dir,
+            damping_zeta=req.damping_zeta,
+            n_modes=req.n_modes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(job_id, None)
+            if _ACTIVE_JOB_ID == job_id:
+                _ACTIVE_JOB_ID = None
 
 
 @app.post("/api/parametric/sweep")

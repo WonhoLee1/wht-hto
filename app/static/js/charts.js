@@ -248,3 +248,67 @@ export function renderEmptyDynamicNotice(svgEl, message) {
   svgEl.setAttribute("viewBox", "0 0 380 135");
   svgEl.innerHTML = `<text x="14" y="70" fill="${muted}" font-size="10.5">${escapeXml(message)}</text>`;
 }
+
+/**
+ * Render multi-series dynamic energy response curves U(t) (N*mm) over time (ms).
+ * Used for standalone dynamic analysis and dynamic algorithm comparisons.
+ */
+export function renderDynamicResponseChart(svgEl, {
+  t_ms = [],
+  series = [],
+  title = "동적 변형에너지 응답 U(t) (N·mm)",
+}) {
+  if (!svgEl) return;
+  const muted = cssVar("--muted", "#94a3b8");
+  const grid = cssVar("--chart-grid", "#23304a");
+  if (!t_ms || t_ms.length < 2 || !series || series.length === 0) {
+    svgEl.setAttribute("viewBox", "0 0 600 175");
+    svgEl.innerHTML = `<text x="20" y="92" fill="${muted}" font-size="12">동해석 실행 후 시간 응답 곡선 U(t)가 표시됩니다.</text>`;
+    return;
+  }
+
+  const W = 600, H = 175;
+  const padL = 56, padR = 16, padT = 26, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const tMin = Math.min(...t_ms);
+  const tMax = Math.max(...t_ms, tMin + 1e-6);
+  let yMax = 0;
+  series.forEach((s) => {
+    (s.values || []).forEach((v) => {
+      if (Number.isFinite(v) && v > yMax) yMax = v;
+    });
+  });
+  yMax = Math.max(yMax * 1.08, 1e-9);
+
+  const xOf = (t) => padL + ((t - tMin) / (tMax - tMin)) * plotW;
+  const yOf = (y) => padT + plotH - (Math.max(0, y) / yMax) * plotH;
+
+  const gridSvg = [0, 0.25, 0.5, 0.75, 1.0].map((frac) => {
+    const y = (padT + plotH - frac * plotH).toFixed(1);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${grid}" stroke-width="0.8"/>`
+      + `<text x="${padL - 5}" y="${(+y + 3).toFixed(1)}" fill="${muted}" font-size="9" text-anchor="end">${formatTick(frac * yMax)}</text>`;
+  }).join("");
+
+  const linesSvg = series.map((s) => {
+    const vals = s.values || [];
+    if (vals.length !== t_ms.length) return "";
+    const pts = t_ms.map((t, i) => `${xOf(t).toFixed(1)},${yOf(vals[i]).toFixed(1)}`).join(" ");
+    const dash = s.dashed ? ` stroke-dasharray="5 3"` : "";
+    return `<polyline fill="none" stroke="${s.color || "#38bdf8"}" stroke-width="1.9"${dash} points="${pts}"/>`;
+  }).join("");
+
+  const legendSvg = series.slice(0, 5).map((s, idx) => {
+    const lx = padL + idx * 106;
+    const lbl = String(s.label || "").slice(0, 14);
+    return `<rect x="${lx}" y="8" width="10" height="3" fill="${s.color || "#38bdf8"}"/>`
+      + `<text x="${lx + 14}" y="13" fill="${muted}" font-size="8.6">${escapeXml(lbl)}</text>`;
+  }).join("");
+
+  svgEl.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svgEl.innerHTML = `${gridSvg}${linesSvg}${legendSvg}`
+    + `<text x="${W - padR}" y="13" fill="${muted}" font-size="8.8" text-anchor="end">${escapeXml(title)}</text>`
+    + `<text x="${padL}" y="${H - 7}" fill="${muted}" font-size="8.8">${tMin.toFixed(1)} ms</text>`
+    + `<text x="${W - padR}" y="${H - 7}" fill="${muted}" font-size="8.8" text-anchor="end">${tMax.toFixed(1)} ms</text>`
+    + `<text x="${padL + plotW * 0.5}" y="${H - 7}" fill="${muted}" font-size="8.8" text-anchor="middle">시간 (ms)</text>`;
+}

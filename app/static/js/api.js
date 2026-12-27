@@ -140,6 +140,40 @@ export async function fetchWizardRecommendation(payload) {
   return data;
 }
 
+export async function fetchHealth() {
+  const res = await fetch("/api/health");
+  if (!res.ok) throw new Error(`헬스 체크 실패 (${res.status})`);
+  return res.json();
+}
+
+export async function fetchPortalReports() {
+  const res = await fetch("/api/portal/reports");
+  if (!res.ok) throw new Error(`리포트 목록 조회 실패 (${res.status})`);
+  return res.json();
+}
+
+export async function runStandaloneAnalysis(payload) {
+  const res = await fetch("/api/analysis/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `단독 구조해석 실패 (${res.status})`);
+  return data;
+}
+
+export async function runAnalysisCompare(payload) {
+  const res = await fetch("/api/analysis/compare", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `해석 비교 실패 (${res.status})`);
+  return data;
+}
+
 export function subscribeJobEvents(jobId, handlers) {
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   es.addEventListener("progress", (ev) => {

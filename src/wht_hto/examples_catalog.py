@@ -149,6 +149,50 @@ MODEL_CATALOG: dict[str, ModelPreset] = {
 }
 
 
+ANALYSIS_MODEL_CATALOG: dict[str, ModelPreset] = {
+    "A01": ModelPreset(
+        id="A01", name="3D Ribbed L-Bracket (Gusset)", category="static",
+        description="해석 전용 보강 리브(거셋) L-브래킷 — 내각 삼각형 보강재 + 상단 좌측 고정, 우하단 경사 하중",
+        nx=20, ny=8, nz=20, Lx=200.0, Ly=80.0, Lz=200.0,
+        default_force_N=(300.0, 0.0, -1000.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_profile="leg_jump_landing_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
+        geometry_kind="analysis_ribbed_lbracket", has_void=True,
+    ),
+    "A02": ModelPreset(
+        id="A02", name="3D Perforated Clevis Plate (Hole)", category="static",
+        description="해석 전용 중앙 대형 원형 관통홀 클레비스 플레이트 — 우단 모따기 숄더 + 인장/전단 응력 집중",
+        nx=24, ny=6, nz=12, Lx=240.0, Ly=60.0, Lz=120.0,
+        default_force_N=(1500.0, 0.0, -600.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_profile="shank_walking_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
+        geometry_kind="analysis_holed_plate", has_void=True,
+    ),
+    "A03": ModelPreset(
+        id="A03", name="3D Stepped I-Beam Cantilever", category="static",
+        description="해석 전용 계단형(Stepped) 3D I-형강 외팔보 — 플랜지·웹 3D 단면 + 굽힘·비틀림 복합 하중",
+        nx=28, ny=8, nz=10, Lx=320.0, Ly=80.0, Lz=100.0,
+        default_force_N=(0.0, 200.0, -1000.0), default_moment_Nmm=(50000.0, 0.0, 0.0),
+        default_profile="thigh_running_70kg.csv", default_vol_frac=1.0, default_symmetry="none",
+        geometry_kind="analysis_stepped_ibeam", has_void=True,
+    ),
+    "A04": ModelPreset(
+        id="A04", name="3D Arched Hollow Portal Frame", category="static",
+        description="해석 전용 반타원 아치 개구부 포털 프레임 — 양단 교각 고정 + 상부 중앙 경사 하중",
+        nx=24, ny=8, nz=12, Lx=280.0, Ly=80.0, Lz=140.0,
+        default_force_N=(400.0, 0.0, -1500.0), default_moment_Nmm=(0.0, 0.0, 0.0),
+        default_profile="ankle_multigait_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
+        geometry_kind="analysis_arch_portal", has_void=True,
+    ),
+    "A05": ModelPreset(
+        id="A05", name="3D Hollow Box Robot Arm (Windows)", category="dynamic",
+        description="해석 전용 중공 박스 로봇 암(양측 경량화 윈도우 2개) — 6축 로봇 동하중/고유모드 벤치마크",
+        nx=24, ny=8, nz=8, Lx=300.0, Ly=80.0, Lz=80.0,
+        default_force_N=(-1200.0, 200.0, -800.0), default_moment_Nmm=(40000.0, 80000.0, 20000.0),
+        default_profile="shank_running_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
+        geometry_kind="analysis_hollow_arm", has_void=True,
+    ),
+}
+
+
 _UPLOADED_CADS: dict[str, dict[str, Any]] = {}
 _UPLOADED_CADS_LOCK = threading.Lock()
 _MAX_UPLOADED_CADS = 8
@@ -221,6 +265,11 @@ def list_uploaded_cads() -> list[dict[str, Any]]:
 
 def list_models() -> list[dict[str, Any]]:
     return [asdict(m) for m in MODEL_CATALOG.values()]
+
+
+def list_analysis_models() -> list[dict[str, Any]]:
+    """Return metadata dicts for dedicated 3D structural analysis models (A01~A05)."""
+    return [asdict(m) for m in ANALYSIS_MODEL_CATALOG.values()]
 
 
 def preview_model_geometry(
@@ -315,9 +364,16 @@ def build_problem_from_preset(
     """Instantiate a ready-to-configure `DesignProblem` from a preset or uploaded CAD mesh."""
     with _UPLOADED_CADS_LOCK:
         uploaded_entry = _UPLOADED_CADS.get(model_id)
-    if uploaded_entry is None and model_id not in MODEL_CATALOG:
-        raise ValueError(f"Unknown model_id {model_id!r}; choose from {list(MODEL_CATALOG)}.")
-    preset = uploaded_entry["preset"] if uploaded_entry is not None else MODEL_CATALOG[model_id]
+    if uploaded_entry is None and model_id not in MODEL_CATALOG and model_id not in ANALYSIS_MODEL_CATALOG:
+        raise ValueError(
+            f"Unknown model_id {model_id!r}; choose from {list(MODEL_CATALOG) + list(ANALYSIS_MODEL_CATALOG)}."
+        )
+    if uploaded_entry is not None:
+        preset = uploaded_entry["preset"]
+    elif model_id in MODEL_CATALOG:
+        preset = MODEL_CATALOG[model_id]
+    else:
+        preset = ANALYSIS_MODEL_CATALOG[model_id]
     nx_eff = preset.nx if nx is None else int(nx)
     ny_eff = preset.ny if ny is None else int(ny)
     nz_eff = preset.nz if nz is None else int(nz)
@@ -469,6 +525,99 @@ def build_problem_from_preset(
         if load_nodes.size == 0:
             load_nodes = np.flatnonzero(np.isclose(c[:, 2], mesh.zs[-1]))
         arrow_origin = [0.5 * mesh.Lx, 0.0, mesh.zs[-1]]
+    elif eff_preset.geometry_kind == "analysis_ribbed_lbracket":
+        # A01: L-bracket with diagonal center-Y gusset reinforcement rib at re-entrant corner
+        cut_x = max(2, min(mesh.nx - 2, int(0.45 * mesh.nx)))
+        cut_z = max(2, min(mesh.nz - 2, int(0.45 * mesh.nz)))
+        ii, jj, kk = np.indices((mesh.nx, mesh.ny, mesh.nz))
+        cy_3d = (mesh.ys[0] + (jj + 0.5) * mesh.dy)
+        in_cutout = (ii >= cut_x) & (kk >= cut_z)
+        rib_half_w = max(0.18 * mesh.Ly, 0.55 * mesh.dy)
+        rib_frac = ((ii - cut_x) / max(mesh.nx - cut_x, 1)) + ((kk - cut_z) / max(mesh.nz - cut_z, 1))
+        in_gusset = in_cutout & (np.abs(cy_3d) <= rib_half_w) & (rib_frac <= 0.72)
+        void_mask = in_cutout & (~in_gusset)
+        non_design[:cut_x, :, -1] = True
+        non_design[-1, :, :cut_z] = True
+        c = mesh.coords
+        fixed_nodes = np.flatnonzero(np.isclose(c[:, 2], mesh.zs[-1]) & (c[:, 0] <= mesh.xs[cut_x] + 1e-6))
+        load_nodes = np.flatnonzero(np.isclose(c[:, 0], mesh.Lx) & (c[:, 2] <= mesh.zs[cut_z] + 1e-6))
+        arrow_origin = [mesh.Lx, 0.0, float(np.mean(c[load_nodes, 2]))]
+    elif eff_preset.geometry_kind == "analysis_holed_plate":
+        # A02: Perforated clevis plate with central Y-through circular hole + right shoulder chamfers
+        ii, _, kk = np.indices((mesh.nx, mesh.ny, mesh.nz))
+        cx_3d = (ii + 0.5) * mesh.dx
+        cz_3d = mesh.zs[0] + (kk + 0.5) * mesh.dz
+        hole_r = 0.28 * mesh.Lz
+        in_hole = np.hypot(cx_3d - 0.5 * mesh.Lx, cz_3d) <= hole_r
+        in_chamfer = (cx_3d >= 0.80 * mesh.Lx) & (np.abs(cz_3d) >= 0.34 * mesh.Lz)
+        void_mask = (in_hole | in_chamfer) & (ii > 0)
+        # Keep a connected solid band on the right load face
+        if not np.any(~void_mask[-1, :, :]):
+            void_mask[-1, :, mesh.nz // 2] = False
+        non_design[0, :, :] = True
+        non_design[-1, :, :] = ~void_mask[-1, :, :]
+        left_elems = np.flatnonzero(~void_mask.ravel() & (np.repeat(np.arange(mesh.nx), mesh.ny * mesh.nz) == 0))
+        right_elems = np.flatnonzero(~void_mask.ravel() & (np.repeat(np.arange(mesh.nx), mesh.ny * mesh.nz) == mesh.nx - 1))
+        ln_cand = np.unique(mesh.conn[left_elems].ravel())
+        rn_cand = np.unique(mesh.conn[right_elems].ravel())
+        fixed_nodes = ln_cand[np.isclose(mesh.coords[ln_cand, 0], 0.0, atol=1e-6)]
+        load_nodes = rn_cand[np.isclose(mesh.coords[rn_cand, 0], mesh.Lx, atol=1e-6)]
+        arrow_origin = [mesh.Lx, 0.0, float(np.mean(mesh.coords[load_nodes, 2]))]
+    elif eff_preset.geometry_kind == "analysis_stepped_ibeam":
+        # A03: Stepped 3D I-beam cantilever (web recesses on ±Y + flange height step-down on right)
+        ii, jj, kk = np.indices((mesh.nx, mesh.ny, mesh.nz))
+        cx_3d = (ii + 0.5) * mesh.dx
+        cy_3d = mesh.ys[0] + (jj + 0.5) * mesh.dy
+        cz_3d = mesh.zs[0] + (kk + 0.5) * mesh.dz
+        web_half_w = max(0.16 * mesh.Ly, 0.55 * mesh.dy)
+        web_half_h = 0.32 * mesh.Lz
+        in_web_cut = (ii > 0) & (ii < mesh.nx - 1) & (np.abs(cy_3d) > web_half_w) & (np.abs(cz_3d) < web_half_h)
+        step_cut = (cx_3d > 0.58 * mesh.Lx) & (ii < mesh.nx - 1) & (np.abs(cz_3d) > max(0.34 * mesh.Lz, 0.55 * mesh.dz))
+        void_mask = in_web_cut | step_cut
+        non_design[0, :, :] = ~void_mask[0, :, :]
+        non_design[-1, :, :] = ~void_mask[-1, :, :]
+        fixed_nodes = mesh.axis_A_nodes
+        load_nodes = mesh.axis_B_nodes
+        arrow_origin = [mesh.Lx, 0.0, 0.0]
+    elif eff_preset.geometry_kind == "analysis_arch_portal":
+        # A04: Arched hollow portal frame (bottom semi-elliptic arch opening)
+        ii, _, kk = np.indices((mesh.nx, mesh.ny, mesh.nz))
+        cx_3d = (ii + 0.5) * mesh.dx
+        cz_3d = mesh.zs[0] + (kk + 0.5) * mesh.dz
+        ell = ((cx_3d - 0.5 * mesh.Lx) / (0.30 * mesh.Lx)) ** 2 + ((cz_3d - mesh.zs[0]) / (0.62 * mesh.Lz)) ** 2
+        void_mask = (ell <= 1.0) & (kk < mesh.nz - 1) & (ii > 0) & (ii < mesh.nx - 1)
+        non_design[:, :, 0] = ~void_mask[:, :, 0]
+        top_load_x = np.abs(cx_3d - 0.5 * mesh.Lx) <= max(0.125 * mesh.Lx, 0.6 * mesh.dx)
+        non_design[:, :, -1] = top_load_x[:, :, -1]
+        bot_elems_3d = (~void_mask[:, :, 0])
+        b_active_3d = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=bool)
+        b_active_3d[:, :, 0] = bot_elems_3d
+        bn_cand = np.unique(mesh.conn[np.flatnonzero(b_active_3d.ravel())].ravel())
+        fixed_nodes = bn_cand[np.isclose(mesh.coords[bn_cand, 2], mesh.zs[0], atol=1e-6)]
+        t_active_3d = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=bool)
+        t_active_3d[:, :, -1] = top_load_x[:, :, -1]
+        tn_cand = np.unique(mesh.conn[np.flatnonzero(t_active_3d.ravel())].ravel())
+        load_nodes = tn_cand[np.isclose(mesh.coords[tn_cand, 2], mesh.zs[-1], atol=1e-6)]
+        if fixed_nodes.size == 0:
+            fixed_nodes = np.flatnonzero(np.isclose(mesh.coords[:, 2], mesh.zs[0]))
+        arrow_origin = [0.5 * mesh.Lx, 0.0, mesh.zs[-1]]
+    elif eff_preset.geometry_kind == "analysis_hollow_arm":
+        # A05: Hollow box robot arm with 2 side lightening windows + solid end mounting caps
+        ii, jj, kk = np.indices((mesh.nx, mesh.ny, mesh.nz))
+        cx_3d = (ii + 0.5) * mesh.dx
+        cy_3d = mesh.ys[0] + (jj + 0.5) * mesh.dy
+        cz_3d = mesh.zs[0] + (kk + 0.5) * mesh.dz
+        cap_i = 1 if mesh.nx >= 8 else 0
+        inner_x = (ii > cap_i) & (ii < mesh.nx - 1 - cap_i)
+        inner_cavity = inner_x & (np.abs(cy_3d) < 0.28 * mesh.Ly) & (np.abs(cz_3d) < 0.28 * mesh.Lz)
+        win_x = ((cx_3d >= 0.24 * mesh.Lx) & (cx_3d <= 0.42 * mesh.Lx)) | ((cx_3d >= 0.58 * mesh.Lx) & (cx_3d <= 0.76 * mesh.Lx))
+        side_windows = inner_x & win_x & (np.abs(cz_3d) < 0.24 * mesh.Lz)
+        void_mask = inner_cavity | side_windows
+        non_design[: max(1, cap_i + 1), :, :] = True
+        non_design[-max(1, cap_i + 1) :, :, :] = True
+        fixed_nodes = mesh.axis_A_nodes
+        load_nodes = mesh.axis_B_nodes
+        arrow_origin = [mesh.Lx, 0.0, 0.0]
     else:
         non_design[0, :, :] = True
         non_design[-1, :, :] = True

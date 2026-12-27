@@ -4,6 +4,7 @@ import {
   downloadText,
   fetchJobFrame,
   fetchModels,
+  fetchPortalReports,
   fetchPortalSummary,
   fetchPreview,
   fetchProfile,
@@ -11,7 +12,9 @@ import {
   fetchTrackComparePreview,
   fetchWizardRecommendation,
   getExportUrl,
+  runAnalysisCompare,
   runParametricSweep,
+  runStandaloneAnalysis,
   runTrackCompare,
   startOptimizationJob,
   subscribeJobEvents,
@@ -21,12 +24,15 @@ import {
 } from "./api.js";
 import {
   renderConvergenceChart,
+  renderDynamicResponseChart,
   renderEmptyDynamicNotice,
   renderThreeAxisChart,
 } from "./charts.js";
 import { CAEViewer3D, decodeUint8Base64 } from "./viewer3d.js";
 
 const $ = (id) => document.getElementById(id);
+// Mark ESM booted immediately at module evaluation to avoid race with offline_studio_boot.js fallback.
+window.__WHT_ESM_BOOTED__ = true;
 
 function escapeHtml(val) {
   return String(val ?? "")
@@ -83,6 +89,8 @@ const state = {
   selectionMode: false,
   regionByElem: new Map(),
   activeFlatIdx: null,
+  lastDynamicResponse: null,
+  lastAnaCompare: null,
 };
 
 let viewer = null;
@@ -588,13 +596,29 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
   $("cbBar").style.background = isRegions
     ? "linear-gradient(90deg,#ef4444 0 25%,#06b6d4 25% 50%,#f59e0b 50% 75%,#60a5fa 75% 100%)"
     : "";
-  $("cbTitle").textContent = isRegions
-    ? "영역 구분 (Load/BC/비설계/설계)"
-    : state.isPreview
-      ? "초기 설계영역 (파랑=설계, 주황=비설계)"
-      : fieldMode === "density"
-        ? "상대 밀도 ρ (pasteljet)"
-        : "변형 에너지 (정규화 pasteljet)";
+  const cbMin = $("cbMin");
+  const cbMax = $("cbMax");
+  if (fieldMode === "von_mises") {
+    const vmMax = res.metrics?.vm_max_mpa;
+    $("cbTitle").textContent = "von Mises 응력 (MPa)";
+    if (cbMin) cbMin.textContent = "0.0";
+    if (cbMax) cbMax.textContent = vmMax != null ? `${Number(vmMax).toFixed(2)} MPa` : "1.0";
+  } else if (fieldMode === "disp_mag") {
+    const dMax = res.metrics?.max_disp_mm;
+    $("cbTitle").textContent = "변위 크기 |u| (mm)";
+    if (cbMin) cbMin.textContent = "0.0";
+    if (cbMax) cbMax.textContent = dMax != null ? `${Number(dMax).toFixed(4)} mm` : "1.0";
+  } else {
+    if (cbMin) cbMin.textContent = "0.0";
+    if (cbMax) cbMax.textContent = "1.0";
+    $("cbTitle").textContent = isRegions
+      ? "영역 구분 (Load/BC/비설계/설계)"
+      : state.isPreview
+        ? "초기 설계영역 (파랑=설계, 주황=비설계)"
+        : fieldMode === "density"
+          ? "상대 밀도 ρ (pasteljet)"
+          : "변형 에너지 (정규화 pasteljet)";
+  }
 
   const count = viewer.renderVoxels({
     voxels,
@@ -614,6 +638,16 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
       `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
       + ` · [초기 설계영역] 활성 복셀: ${count} (파랑=설계영역, 주황=비설계)`
       + (res.metrics?.mass_g ? ` · 원질량: ${escapeHtml(res.metrics.mass_g)} g` : "");
+  } else if (res.is_standalone_analysis) {
+    const si = res.solver_info;
+    const m = res.metrics || {};
+    const f1Txt = m.f1_hz != null ? ` · f1: ${escapeHtml(m.f1_hz)} Hz` : "";
+    const dafTxt = m.daf != null ? ` · DAF: ${escapeHtml(m.daf)}×` : "";
+    const vmTxt = m.vm_p99_mpa != null ? ` · σ_P99: ${escapeHtml(m.vm_p99_mpa)} MPa` : "";
+    $("hud").innerHTML =
+      `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)}</b>`
+      + ` · 활성 복셀: ${count} · |u|max: ${escapeHtml(m.max_disp_mm)} mm${vmTxt}${f1Txt}${dafTxt}`
+      + (si ? ` · ${escapeHtml(si.effective_solver)} (${escapeHtml(si.elapsed_s)}s)` : "");
   } else {
     const si = res.solver_info;
     const siTxt = si ? ` · ${escapeHtml(si.effective_solver)}/${escapeHtml(si.optimizer)} (${escapeHtml(si.elapsed_s)}s)` : "";
@@ -770,6 +804,9 @@ function syncAnalysisModeUI() {
   $("dynamicPanel").style.display = isDyn ? "block" : "none";
   $("staticIterBox").style.display = isDyn ? "none" : "block";
   $("dynamicIterBox").style.display = isDyn ? "block" : "none";
+  if ($("btnAnalyze") && !state.running) {
+    $("btnAnalyze").textContent = isDyn ? "🔍 단독 동해석" : "🔍 단독 정해석";
+  }
 
   if (!isDyn) {
     // Requirement 10: switching to static clears unrelated dynamic graphs/ESL logs.
@@ -1016,6 +1053,11 @@ function refreshProfileCharts() {
 }
 
 function refreshAllCharts() {
+  if (state.lastDynamicResponse && (!state.frames || state.frames.length === 0)) {
+    renderDynamicResponseChart($("convSvg"), state.lastDynamicResponse);
+    refreshProfileCharts();
+    return;
+  }
   const frames = state.frames || [];
   let history = [];
   let vfHistory = [];
@@ -1357,6 +1399,11 @@ function setRunningUI(running) {
   state.running = running;
   $("btnRun").disabled = running;
   $("btnRun").textContent = running ? "계산 중..." : "▶ 위상최적화 실행";
+  if ($("btnAnalyze")) {
+    const isDyn = $("analysisType").value === "dynamic";
+    $("btnAnalyze").disabled = running;
+    $("btnAnalyze").textContent = running ? "해석 중..." : (isDyn ? "🔍 단독 동해석" : "🔍 단독 정해석");
+  }
   $("btnCancel").style.display = running ? "inline-block" : "none";
   $("progressWrap").classList.toggle("show", running);
   $("progressText").style.display = running ? "block" : "none";
@@ -1486,8 +1533,105 @@ async function launchOptimizationJob(payload, label = "") {
 }
 
 $("btnRun").onclick = async () => {
+  state.lastDynamicResponse = null;
   await launchOptimizationJob(buildRunPayload());
 };
+
+function applyStandaloneAnalysisResult(data) {
+  stopPlayback();
+  state.isPreview = false;
+  state.compareMode = false;
+  state.currentJobId = null;
+  state.completedJobId = null;
+  state.activeJobId = null;
+  state.frames = [];
+  state.frameCache.clear();
+  state.activeFlatCoords = null;
+  state.activeFlatIdx = null;
+  state.activeFrameIdx = -1;
+  state.lastResult = data;
+  state.lastDynamicResponse = data.dynamic_response || null;
+  state.regionByElem = new Map((data.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || v.role || "design"]));
+  state.previewBaseArrows = data.load_arrows || [];
+  state.liveArrows = data.load_arrows || [];
+  state.activeLoadIdx = 0;
+  $("slFrame").disabled = true;
+  $("btnPlay").disabled = true;
+  $("pbInfo").textContent = "단독 해석 결과 (프레임 없음)";
+  // Auto-switch scalar field to von Mises stress for standalone FE readability
+  if ($("fieldMode") && $("fieldMode").value === "density") $("fieldMode").value = "von_mises";
+  renderCurrentScene();
+  viewer?.renderSpcCones(data.fixed_points || [], Math.min(...(data.voxel_size || [10])));
+  refreshSpiderFromSelection();
+  refreshLoadVectorDisplay(0);
+  renderAudit(data.audit_checks || []);
+  renderAdvisories([]);
+  renderEslTable(data.extracted_esl_loadcases || [], data.load_arrows || []);
+  refreshAllCharts();
+  if (data.dynamic_response) setChartTab("conv");
+  setExportButtonsEnabled(false);
+  if ($("btnExportJson")) $("btnExportJson").disabled = false;
+  updateContinueState();
+
+  const strip = $("kpiStrip");
+  if (strip && data.metrics) {
+    const m = data.metrics;
+    const si = data.solver_info || {};
+    const kTxt = (si.k_mem_mb || 0) <= 0 ? "0 B K" : `${Number(si.k_mem_mb).toFixed(1)} MB`;
+    strip.innerHTML =
+      `<span class="kpi-chip">솔버 <b class="kpi-chip-val">${escapeHtml(si.effective_solver || "-")}</b></span>`
+      + `<span class="kpi-chip">메모리 <b class="kpi-chip-val">${kTxt}</b></span>`
+      + `<span class="kpi-chip">σ_P99 <b class="kpi-chip-val">${m.vm_p99_mpa != null ? Number(m.vm_p99_mpa).toFixed(2) + " MPa" : "-"}</b></span>`
+      + `<span class="kpi-chip">|u|max <b class="kpi-chip-val">${m.max_disp_mm != null ? Number(m.max_disp_mm).toFixed(4) + " mm" : "-"}</b></span>`
+      + (m.f1_hz != null ? `<span class="kpi-chip">f1 <b class="kpi-chip-val">${Number(m.f1_hz).toFixed(1)} Hz</b></span>` : "")
+      + (m.daf != null ? `<span class="kpi-chip">DAF <b class="kpi-chip-val">${Number(m.daf).toFixed(2)}×</b></span>` : "")
+      + `<span class="kpi-chip">시간 <b class="kpi-chip-val">${si.elapsed_s ?? "-"}s</b></span>`;
+    strip.classList.add("show");
+  }
+}
+
+if ($("btnAnalyze")) {
+  $("btnAnalyze").onclick = async () => {
+    if (state.running) return;
+    const p = buildRunPayload();
+    if (p.nx * p.ny * p.nz > 20000) {
+      showToast("복셀 수가 20,000 한도를 초과했습니다.", "error");
+      return;
+    }
+    setRunningUI(true);
+    $("progressFill").style.width = "45%";
+    $("progressText").textContent = p.analysis_type === "dynamic" ? "단독 동해석 수행 중..." : "단독 정해석 수행 중...";
+    try {
+      const res = await runStandaloneAnalysis({
+        model_id: p.model_id,
+        analysis_type: p.analysis_type,
+        E_mpa: p.E_mpa,
+        nu: p.nu,
+        density_kg_m3: p.density_kg_m3,
+        nx: p.nx,
+        ny: p.ny,
+        nz: p.nz,
+        load_scale: p.load_scale,
+        axis_scales: p.axis_scales,
+        static_loadcases: p.static_loadcases,
+        dynamic_source: p.dynamic_source,
+        solver_mode: p.solver_mode,
+        preconditioner: p.preconditioner,
+        use_itd_bc: p.use_itd_bc,
+        dynamic_algo: $("dynAlgo")?.value || "dyn_fem_modal",
+        damping_zeta: 0.03,
+        n_modes: 6,
+        load_element_indices: p.load_element_indices,
+      });
+      setRunningUI(false);
+      applyStandaloneAnalysisResult(res);
+      showToast(`단독 ${p.analysis_type === "dynamic" ? "동해석" : "정해석"} 완료 (${res.solver_info?.elapsed_s ?? "-"}s)`, "success");
+    } catch (err) {
+      setRunningUI(false);
+      showToast(`단독 해석 실패: ${err.message}`, "error", 6000);
+    }
+  };
+}
 
 $("btnContinue").onclick = async () => {
   if (state.running) return;
@@ -1780,6 +1924,7 @@ function _wireWorkspaceChrome() {
       notify: showToast,
       isBackendOnline: () => _backendOnline,
       fetchWizardRecommendation,
+      fetchPortalReports,
     });
   }
 
@@ -1798,21 +1943,27 @@ async function init() {
     try {
       data = await fetchModels();
       _backendOnline = true;
+      const bs = $("backendStatusBadge");
+      if (bs) { bs.textContent = "🟢 백엔드 연결됨"; bs.className = "badge PASS"; }
     } catch (_netErr) {
       _backendOnline = false;
+      const bs = $("backendStatusBadge");
+      if (bs) { bs.textContent = "🟠 오프라인 HTML"; bs.className = "badge WARN"; }
       const D = window.WHT_STUDIO_DATA;
       if (!D) throw _netErr;
-      data = { models: D.OFFLINE_MODELS, profiles: D.OFFLINE_PROFILES, uploaded_cads: [] };
+      data = { models: D.OFFLINE_MODELS, analysis_models: D.OFFLINE_ANALYSIS_MODELS || [], profiles: D.OFFLINE_PROFILES, uploaded_cads: [] };
       $("offlineModeBar")?.classList.add("show");
       showToast("백엔드 미연결 — 오프라인 프리뷰·위저드·API 가이드 모드로 전환되었습니다.", "warn", 5500);
     }
     const sel = $("modelSelect");
     sel.innerHTML = "";
     data.models.forEach((m) => { state.modelsMap[m.id] = m; });
+    (data.analysis_models || []).forEach((m) => { state.modelsMap[m.id] = m; });
     const groups = [
       ["정하중 기본 (M01~M04)", data.models.filter((m) => m.category === "static" && (m.geometry_kind || "box") === "box")],
       ["동하중 70 kgf MBD (M05~M08)", data.models.filter((m) => m.category === "dynamic")],
       ["고해상도 S10~S15 (M09~M14)", data.models.filter((m) => (m.geometry_kind || "box") !== "box")],
+      ["해석 전용 형상 (A01~A05)", data.analysis_models || []],
     ];
     groups.forEach(([lbl, items]) => {
       if (!items.length) return;
@@ -1853,8 +2004,9 @@ async function init() {
       if (!m) return;
       $("modelDesc").textContent = m.description;
       if (resetAnalysis) $("analysisType").value = m.category;
-      $("volFrac").value = m.default_vol_frac;
-      $("rhoInit").value = (+m.default_vol_frac).toFixed(2);
+      const vfSafe = Math.min(0.9, Math.max(0.1, Number(m.default_vol_frac) || 0.35));
+      $("volFrac").value = vfSafe;
+      $("rhoInit").value = vfSafe.toFixed(2);
       state.rhoInitAuto = true;
       $("meshNx").value = m.nx;
       $("meshNy").value = m.ny;
@@ -2039,6 +2191,7 @@ async function init() {
     }
 
     initTrackCompareUI();
+    initAnalysisCompareUI(data);
   } catch (err) {
     showToast(`초기화 오류: ${err.message}`, "error", 6000);
   }
@@ -2314,6 +2467,258 @@ function initTrackCompareUI() {
       updateContinueState();
     }
   };
+}
+
+// ---------- Standalone Static/Dynamic Analysis Comparator (A01~A05, FEM vs Others / A vs B) ----------
+const _AC_STATIC_ALGOS = [
+  ["track_fem", "Track FEM (직접해)"],
+  ["track_a_pcg", "Track A (PCG · 0 B K)"],
+  ["track_a_pcg_itd", "Track A (PCG)+ITD"],
+  ["track_a_td_base", "Track A (TD-Base)"],
+  ["track_a_td_balanced", "Track A (TD-Balanced)"],
+  ["track_a_td_refined", "Track A (TD-Refined)"],
+  ["track_a_td_bal_itd", "Track A (TD-Bal)+ITD"],
+];
+const _AC_DYNAMIC_ALGOS = [
+  ["dyn_fem_modal", "Full FEM 모달 (Newmark-β)"],
+  ["dyn_cms", "Craig-Bampton CMS 축소"],
+  ["dyn_td_modal", "1D-TD 모달 (0 B K/M)"],
+  ["dyn_esl_peak", "동적 ESL 피크 스냅샷"],
+  ["dyn_spacetime_pgd", "4D Space-Time PGD"],
+];
+
+function _displayAnaComparePayload(vp, titleSuffix = "") {
+  if (!vp) return;
+  state.isPreview = false;
+  state.compareMode = true;
+  state.lastResult = vp;
+  state.regionByElem = new Map((vp.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || "design"]));
+  state.previewBaseArrows = vp.load_arrows || [];
+  state.liveArrows = vp.load_arrows || [];
+  state.activeLoadIdx = 0;
+  if ($("fieldMode") && $("fieldMode").value === "density") $("fieldMode").value = "von_mises";
+  renderCurrentScene();
+  viewer?.renderSpcCones(vp.fixed_points || [], Math.min(...(vp.voxel_size || [10])));
+  refreshSpiderFromSelection();
+  refreshLoadVectorDisplay(0);
+  if (titleSuffix && $("hud")) $("hud").innerHTML += ` · <b>${escapeHtml(titleSuffix)}</b>`;
+}
+
+function initAnalysisCompareUI(catalogData) {
+  const selM = $("acModel");
+  if (!selM) return;
+
+  // Sub-panel switcher inside tabCompare
+  const setSub = (which) => {
+    $("btnCmpSubAna")?.classList.toggle("active", which === "ana");
+    $("btnCmpSubTo")?.classList.toggle("active", which === "to");
+    if ($("anaCompareWrap")) $("anaCompareWrap").style.display = which === "ana" ? "flex" : "none";
+    if ($("paramCompareWrap")) $("paramCompareWrap").style.display = which === "to" ? "flex" : "none";
+  };
+  $("btnCmpSubAna")?.addEventListener("click", () => { setSub("ana"); loadAcPreview(true); });
+  $("btnCmpSubTo")?.addEventListener("click", () => { setSub("to"); scheduleCmpPreview(true); });
+
+  // Populate model selector (A01~A05 first, then M01~M14)
+  selM.innerHTML = "";
+  const grpA = document.createElement("optgroup");
+  grpA.label = "해석 전용 형상 (A01~A05)";
+  (catalogData.analysis_models || []).forEach((m) => {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = `[${m.id}] ${m.name}`;
+    grpA.appendChild(opt);
+  });
+  selM.appendChild(grpA);
+  const grpM = document.createElement("optgroup");
+  grpM.label = "위상최적화 프리셋 (M01~M14)";
+  (catalogData.models || []).forEach((m) => {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = `[${m.id}] ${m.name}`;
+    grpM.appendChild(opt);
+  });
+  selM.appendChild(grpM);
+  if ((catalogData.analysis_models || []).length > 0) selM.value = "A01";
+
+  const syncMeshFromModel = () => {
+    const m = state.modelsMap[selM.value];
+    if (!m) return;
+    if ($("acNx")) $("acNx").value = m.nx;
+    if ($("acNy")) $("acNy").value = m.ny;
+    if ($("acNz")) $("acNz").value = m.nz;
+  };
+  syncMeshFromModel();
+
+  const syncModeUI = () => {
+    const isDyn = $("acAnalysisType").value === "dynamic";
+    const isPair = $("acCompareMode").value === "pair_ab";
+    if ($("acStaticLoadBox")) $("acStaticLoadBox").style.display = isDyn ? "none" : "";
+    if ($("acDynZetaBox")) $("acDynZetaBox").style.display = isDyn ? "" : "none";
+    if ($("acDynSourceBox")) $("acDynSourceBox").style.display = isDyn ? "" : "none";
+    if ($("acStaticChks")) $("acStaticChks").style.display = isDyn ? "none" : "grid";
+    if ($("acDynChks")) $("acDynChks").style.display = isDyn ? "grid" : "none";
+    if ($("acVsFemBox")) $("acVsFemBox").style.display = isPair ? "none" : "";
+    if ($("acPairBox")) $("acPairBox").style.display = isPair ? "" : "none";
+    const list = isDyn ? _AC_DYNAMIC_ALGOS : _AC_STATIC_ALGOS;
+    const fillSel = (el, defIdx) => {
+      if (!el) return;
+      el.innerHTML = list.map(([k, lbl]) => `<option value="${k}">${escapeHtml(lbl)}</option>`).join("");
+      el.value = list[Math.min(defIdx, list.length - 1)][0];
+    };
+    fillSel($("acAlgoA"), 0);
+    fillSel($("acAlgoB"), 1);
+  };
+  syncModeUI();
+  $("acAnalysisType")?.addEventListener("change", syncModeUI);
+  $("acCompareMode")?.addEventListener("change", syncModeUI);
+
+  const loadAcPreview = async (forceFit = true) => {
+    const mid = selM.value || "A01";
+    const nx = Math.max(4, Math.min(40, parseInt($("acNx")?.value || "20", 10)));
+    const ny = Math.max(3, Math.min(18, parseInt($("acNy")?.value || "8", 10)));
+    const nz = Math.max(3, Math.min(24, parseInt($("acNz")?.value || "20", 10)));
+    try {
+      const data = await fetchPreview(mid, nx, ny, nz);
+      enterCompareViewportState(true);
+      state.lastResult = data;
+      state.regionByElem = new Map((data.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || "design"]));
+      state.previewBaseArrows = data.load_arrows || [];
+      state.activeLoadIdx = 0;
+      renderCurrentScene();
+      viewer?.renderSpcCones(data.fixed_points || [], Math.min(...(data.voxel_size || [10])));
+      refreshSpiderFromSelection();
+      refreshLoadVectorDisplay(0);
+      if (forceFit) viewer?.fitToView(data.bbox);
+      if ($("acStatus")) $("acStatus").textContent = `[${mid}] ${data.model.name} · 활성 복셀 ${data.voxels.length.toLocaleString()}개 프리뷰 표시`;
+    } catch (err) {
+      if ($("acStatus")) $("acStatus").textContent = `프리뷰 오류: ${err.message}`;
+    }
+  };
+  selM.addEventListener("change", () => { syncMeshFromModel(); loadAcPreview(true); });
+  $("btnAcPreview")?.addEventListener("click", () => loadAcPreview(true));
+  document.querySelector('.itab[data-tab="tabCompare"]')?.addEventListener("click", () => {
+    if ($("btnCmpSubAna")?.classList.contains("active")) loadAcPreview(true);
+  });
+
+  $("btnAcRun")?.addEventListener("click", async () => {
+    if (state.running) {
+      showToast("다른 작업이 실행 중입니다.", "warn");
+      return;
+    }
+    const isDyn = $("acAnalysisType").value === "dynamic";
+    const mode = $("acCompareMode").value;
+    const algos = [];
+    if (mode === "vs_fem") {
+      document.querySelectorAll(isDyn ? ".ac-dyn-chk" : ".ac-algo-chk").forEach((c) => {
+        if (c.checked) algos.push(c.value);
+      });
+    }
+    const payload = {
+      model_id: selM.value || "A01",
+      analysis_type: isDyn ? "dynamic" : "static",
+      compare_mode: mode,
+      algorithms: mode === "vs_fem" ? algos : null,
+      algo_a: mode === "pair_ab" ? $("acAlgoA").value : null,
+      algo_b: mode === "pair_ab" ? $("acAlgoB").value : null,
+      E_mpa: +(parseFloat($("eMpa")?.value) || 70000),
+      nu: +(parseFloat($("nuVal")?.value) || 0.33),
+      density_kg_m3: +(parseFloat($("rhoKg")?.value) || 2700),
+      nx: Math.max(4, Math.min(40, parseInt($("acNx")?.value || "20", 10))),
+      ny: Math.max(3, Math.min(18, parseInt($("acNy")?.value || "8", 10))),
+      nz: Math.max(3, Math.min(24, parseInt($("acNz")?.value || "20", 10))),
+      preconditioner: $("acPrec")?.value || "auto",
+      load_angle_deg: parseFloat($("acLoadAngle")?.value || "0"),
+      load_scale: 1.0,
+      dynamic_source: isDyn ? ($("acDynSource")?.value || "half_sine") : null,
+      damping_zeta: parseFloat($("acZeta")?.value || "0.03"),
+      n_modes: 6,
+    };
+    state.running = true;
+    $("btnAcRun").disabled = true;
+    $("btnRun").disabled = true;
+    if ($("btnAnalyze")) $("btnAnalyze").disabled = true;
+    if ($("acStatus")) $("acStatus").textContent = `${payload.model_id} ${isDyn ? "동해석" : "정해석"} 비교 실행 중...`;
+    try {
+      const data = await runAnalysisCompare(payload);
+      state.lastAnaCompare = data;
+      // Reuse bottom Track comparison table & SVG bar chart
+      setChartTab("compare");
+      const tbody = $("cmpTableBody");
+      if ($("cmpAccHdr")) $("cmpAccHdr").textContent = isDyn ? "f1 / u_L2%" : "u_L2%";
+      if (tbody) {
+        tbody.innerHTML = "";
+        (data.results || []).forEach((rec, idx) => {
+          const tr = document.createElement("tr");
+          const accCell = isDyn
+            ? `${rec.f1_hz != null ? rec.f1_hz.toFixed(1) + "Hz" : "-"} / ${rec.u_rel_l2_pct.toFixed(2)}%`
+            : `${rec.u_rel_l2_pct.toFixed(3)}%`;
+          const kCell = rec.k_mem_mb <= 0 ? "0 B" : `${rec.k_mem_mb.toFixed(1)}M`;
+          const leakCell = rec.bc_leakage === 0 ? "0.0" : rec.bc_leakage.toExponential(1);
+          tr.innerHTML =
+            `<td style="text-align:left;font-weight:600">${escapeHtml(rec.track_name)}</td>`
+            + `<td>${rec.elapsed_ms.toFixed(1)}ms (${rec.speedup_vs_ref.toFixed(2)}×)</td>`
+            + `<td>${rec.dc_signed_pct >= 0 ? "+" : ""}${rec.dc_signed_pct.toFixed(2)}%</td>`
+            + `<td>${escapeHtml(accCell)}</td>`
+            + `<td>${rec.vm_p99_mpa.toFixed(3)}</td>`
+            + `<td>${escapeHtml(leakCell)}</td>`
+            + `<td>${kCell}</td>`;
+          tr.onclick = () => {
+            tbody.querySelectorAll("tr").forEach((r) => r.classList.remove("active"));
+            tr.classList.add("active");
+            _displayAnaComparePayload(rec.viewer_payload, `[${rec.track_name}]`);
+          };
+          if (idx === 0) tr.classList.add("active");
+          tbody.appendChild(tr);
+        });
+      }
+      renderCmpBarChart($("cmpBarSvg"), data.results || [], "fe_analysis");
+
+      // Render dynamic response curves in convSvg if dynamic
+      if (data.dynamic_response) {
+        state.lastDynamicResponse = data.dynamic_response;
+        renderDynamicResponseChart($("convSvg"), data.dynamic_response);
+      }
+
+      // Show A/B pairwise summary card & |B-A| diff field button
+      const pCard = $("acPairSummary");
+      if (pCard) {
+        if (data.pairwise_summary && data.diff_viewer_payload) {
+          const ps = data.pairwise_summary;
+          pCard.style.display = "block";
+          pCard.innerHTML =
+            `<b>1:1 비교:</b> ${escapeHtml(ps.algo_a_name)} vs ${escapeHtml(ps.algo_b_name)}<br>`
+            + `속도비 B/A: <b>${ps.speedup_b_vs_a.toFixed(2)}×</b> · u_L2: <b>${ps.u_diff_l2_pct.toFixed(3)}%</b> · ΔC: <b>${ps.dc_diff_pct.toFixed(3)}%</b> · Δσ_P99: <b>${ps.vm_p99_diff_pct.toFixed(3)}%</b>`
+            + (ps.f1_diff_pct != null ? ` · Δf1: <b>${ps.f1_diff_pct.toFixed(2)}%</b>` : "")
+            + `<div class="pair-ab-btns">`
+            + `<button type="button" class="ghost" id="btnViewPairA">A 보기</button>`
+            + `<button type="button" class="ghost" id="btnViewPairB">B 보기</button>`
+            + `<button type="button" class="primary" id="btnViewPairDiff" style="padding:3px 6px;font-size:10px">|B-A| 차이장</button>`
+            + `</div>`;
+          $("btnViewPairA").onclick = () => _displayAnaComparePayload(data.results[0].viewer_payload, `[A] ${ps.algo_a_name}`);
+          $("btnViewPairB").onclick = () => _displayAnaComparePayload(data.results[1].viewer_payload, `[B] ${ps.algo_b_name}`);
+          $("btnViewPairDiff").onclick = () => _displayAnaComparePayload(data.diff_viewer_payload, "[|B-A| 차이장]");
+          _displayAnaComparePayload(data.results[1].viewer_payload, `[B] ${ps.algo_b_name}`);
+        } else {
+          pCard.style.display = "none";
+          const pick = data.results.length > 1 ? data.results[1] : data.results[0];
+          _displayAnaComparePayload(pick.viewer_payload, `[${pick.track_name}]`);
+        }
+      }
+      if ($("acStatus")) {
+        $("acStatus").textContent = `완료 (${data.total_elapsed_s}s) · ${data.meta.n_elems_active.toLocaleString()} 활성 복셀 · ${data.results.length}개 알고리즘 비교됨`;
+      }
+      showToast(`해석 비교 완료 (${data.results.length}종, ${data.total_elapsed_s}s)`, "success");
+    } catch (err) {
+      if ($("acStatus")) $("acStatus").textContent = `오류: ${err.message}`;
+      showToast(`해석 비교 실패: ${err.message}`, "error", 6000);
+    } finally {
+      state.running = false;
+      $("btnAcRun").disabled = false;
+      $("btnRun").disabled = false;
+      if ($("btnAnalyze")) $("btnAnalyze").disabled = false;
+      updateContinueState();
+    }
+  });
 }
 
 init();
