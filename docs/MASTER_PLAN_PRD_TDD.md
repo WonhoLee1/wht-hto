@@ -2,7 +2,7 @@
 
 > **문서 성격**: 본 문서는 다물체 동역학(MBD) 기반 로봇 프레임의 초고속 동적 위상최적화(Dynamic Topology Optimization) 프레임워크 `WHT-HTO`의 마스터플랜(Master Plan), 제품 요구사항 정의서(PRD), 기술 설계서(TDD), 문헌 자기검증표, 그리고 기능 구현·변경·개선 이력 관리 대장(Living Document)을 통합한 단일 기준 문서(Single Source of Truth)입니다.
 >
-> **문서 버전**: ~~`v3.28.0 (Phase W1 Hybrid-GMG: Warp Node-Centric Gather · Level 1+ Galerkin P^T K P · V/W-Cycle · PyPARDISO 최하위 · Device-Resident; 설계 기준선 v1.5.0)`~~ → **`v3.28.1 (Docs-Only: 사용자용 솔버 auto/수동 3축 빠른 치트시트 추가; 설계 기준선 v1.5.0)`** | **기준일**: ~~`2026-12-26`~~ → **`2026-12-27`** | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
+> **문서 버전**: ~~`v3.28.1 (Docs-Only: 사용자용 솔버 auto/수동 3축 빠른 치트시트 추가; 설계 기준선 v1.5.0)`~~ → **`v3.28.2 (Docs-Only: 전체 솔버 옵션 5계층 구조도 · 직교 결합 플로우차트 · Track 명칭 및 용어 주석 반영; 설계 기준선 v1.5.0)`** | **기준일**: ~~`2026-12-26`~~ → **`2026-12-27`** | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
 
 ## 1. 배경, 개발 필요성 및 개발 원칙
 
@@ -619,6 +619,146 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 
 > **Studio UI 단순화 원칙**: UI에는 `솔버 모드` · `전처리기` · `+ITD` · `+PC/+RB` 4개만 노출하며, `gmg` 선택 시 기본 `galerkin + v + PyPARDISO`로 자동 동작합니다. (`cycle="w"` / `arithmetic` 세부 전환은 Python `GMGConfig` 전용.)
 
+**⑧ 전체 솔버 옵션 5계층 구조도 · 직교 결합 플로우차트 · 주요 용어 주석 (`v3.28.2`)**
+
+연구 축(`C-HiDeNN-TD` 기반 DOE/파라메트릭 추론 vs 단일 대규모 FE/TO 가속)을 놓치지 않으면서 각 옵션의 위치와 결합 관계를 한눈에 파악하기 위한 기준 지도입니다. *(모든 `Track` 노드의 2~3번째 줄에 의미와 풀네임을 병기했습니다.)*
+
+```mermaid
+flowchart TD
+    L0["Level 0: 진단 · 자동 라우팅\nrecommend_solvers (Advisor 8종 순위표)\nresolve_smart_solver_plan (auto 라우터)"]
+
+    subgraph L1["Level 1: 연구 · 해석 워크플로우 (무엇을 푸는가?)"]
+        W1["W1. 단일 정적 FE / TO\nDesignProblem.solve()"]
+        W2["W2. 파라메트릭 FE DOE · 설계최적화\nStage 0 (H01~H17) · Stage P (P01~P12)"]
+        W3["W3. 파라메트릭 TO 전이\nStage T (T01~T06): 하중각·BC 변화"]
+        W4["W4. 동적 MBD / 과도 TO\nStage 2 (D01~D07)"]
+        W5["W5. 최종 공학 인증 게이트\nKratos Multiphysics 10.4.4"]
+    end
+
+    subgraph L2["Level 2: 메인 솔버 트랙 (Core Solver Engines)"]
+        TF["Track FEM (fem_3d / HiDeNNFEMSolver3D)\n의미: 전통 3D 유한요소 희소 직접해 기준선\n(정형 H8 · 비정형 Tet4/Hex8)"]
+        TATD["Track A (TD: hidenn_td)\n의미: Data-Free 순수 1D 텐서 분리 솔버\n(C-HiDeNN-TD + PGD-ALS, 0 B 3D K/벡터)"]
+        TAPCG["Track A (PCG: hidenn_pcg)\n의미: Data-Free 3D 행렬-프리 반복 솔버\n(0 B 3D K, FEM 대비 IoU 100% 정확해)"]
+        TB["Track B (INN-TD / Greedy RB)\n의미: 소수 스냅샷 기반 보간 추론 서로게이트\n(POD + 1D C-HiDeNN / Greedy RB / ParamTO)"]
+        TC["Track C (4D/5D A Priori C-HiDeNN-TD)\n의미: 스냅샷 0회 Data-Free 파라메트릭 추론\n(공간 x,y,z + 설계변수를 1D 텐서로 사전 분해)"]
+        DYN["Dynamic Engines (dynamic_method)\n의미: 동적·과도 응답 및 민감도 엔진\n(esl / modal_adjoint / direct_adjoint / SpaceTimePGD)"]
+    end
+
+    subgraph L3["Level 3: 직교 옵션 레이어 (엔진에 결합하는 스위치)"]
+        OPT_ITD["+ITD (use_itd_bc)\n의미: 침지 경계 SDF 블렌딩 강제 BC\n(누설 0.0 · CAD/STL 서브셀)"]
+        OPT_PCRB["+PC / +RB (use_pc_rb)\n의미: 잔차 게이트 자동 보정 + 기저 재활용\n(Predict-Correct + Deflated RB)"]
+        OPT_PREC["전처리기 (preconditioner + GMGConfig)\n의미: PCG 수렴 가속기\n(block_jacobi | gmg: galerkin/arithmetic, v/w)"]
+        OPT_PGD["1D PGD / C-HiDeNN 설정\n의미: 텐서 분리 정밀도 프리셋\n(pgd_preset: base/balanced/refined · use_chidenn)"]
+        OPT_OPT["최적화기 (optimizer)\n의미: 설계변수(밀도) 갱신 알고리즘\n(oc | nlopt_ccsaq / nlopt_mma | ipopt)"]
+    end
+
+    subgraph L4["Level 4: 하위 수치 백엔드 · 하드웨어"]
+        B_DIR["직접해: factorize_sparse\nPyPARDISO (mtype=2/-2/11) -> SciPy SuperLU"]
+        B_KRN["커널 / AD: NVIDIA Warp (CPU/CUDA Gather · Device-Resident)\nJAX (FP64 자동미분) · NumPy/SciPy"]
+    end
+
+    L0 --> L1
+    W1 --> TF
+    W1 --> TATD
+    W1 --> TAPCG
+    W2 --> TB
+    W2 --> TC
+    W2 --> TATD
+    W3 --> TB
+    W3 --> TAPCG
+    W4 --> DYN
+    W4 --> TF
+
+    TATD --> OPT_ITD
+    TATD --> OPT_PGD
+    TAPCG --> OPT_ITD
+    TAPCG --> OPT_PCRB
+    TAPCG --> OPT_PREC
+    TB --> OPT_ITD
+    TB --> OPT_PCRB
+    TC --> OPT_ITD
+    TC --> OPT_PCRB
+
+    W1 --> OPT_OPT
+    W3 --> OPT_OPT
+    W4 --> OPT_OPT
+
+    TF --> B_DIR
+    DYN --> B_DIR
+    DYN --> B_KRN
+    OPT_PREC --> B_KRN
+    OPT_PREC --> B_DIR
+    TATD --> B_KRN
+    TC --> B_KRN
+
+    W1 -.-> W5
+    W2 -.-> W5
+    W3 -.-> W5
+    W4 -.-> W5
+```
+
+```mermaid
+flowchart LR
+    subgraph ENGINES["메인 솔버 트랙 (트랙별 의미 병기)"]
+        E_FEM["Track FEM (fem_3d)\n전통 3D 유한요소 직접해 기준선"]
+        E_TD["Track A (TD: hidenn_td)\nData-Free 순수 1D 텐서 분리 솔버"]
+        E_PCG["Track A (PCG: hidenn_pcg)\nData-Free 3D 행렬-프리 반복 솔버"]
+        E_B["Track B (INN-TD / Greedy RB)\n소수 스냅샷 기반 파라메트릭 추론"]
+        E_C["Track C (4D/5D A Priori TD)\n스냅샷 0회 Data-Free 파라메트릭 추론"]
+    end
+
+    subgraph LAYERS["적용 가능한 직교 옵션"]
+        L_DIR["matrix_type\nspd(2) / sym_indef(-2) / nonsym(11)"]
+        L_PGD["pgd_preset (base/balanced/refined)\nuse_chidenn (p=2 합성곱 패치)"]
+        L_ITD["+ITD (use_itd_bc)\nSDF 강제 BC (누설 0.0) · CAD 서브셀"]
+        L_PC["+PC (predict_and_correct_pcg)\n잔차 게이트 -> 실패 시 PCG 보정"]
+        L_RB["+RB (OnTheFlyRBSpace / fit_greedy_rb)\nDeflated PCG 기저 재활용 / Greedy 샘플링"]
+        L_GMG["preconditioner (block_jacobi | gmg)\nGMGConfig: galerkin/arithmetic · v/w · Warp Gather"]
+    end
+
+    E_FEM --> L_DIR
+    E_TD --> L_PGD
+    E_TD --> L_ITD
+    E_PCG --> L_ITD
+    E_PCG --> L_RB
+    E_PCG --> L_GMG
+    E_B --> L_ITD
+    E_B --> L_PC
+    E_B --> L_RB
+    E_C --> L_ITD
+    E_C --> L_PC
+    L_PC -.->|"보정 호출"| E_PCG
+```
+
+| 메인 트랙 | `matrix_type` (`PyPARDISO`) | `pgd_preset` / `use_chidenn` | `+ITD` (`use_itd_bc`) | `+PC` (잔차 보정) | `+RB` (기저 재활용/Greedy) | `preconditioner` (`BJ`/`GMG`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Track FEM` (`fem_3d`)** | **O** (`2/-2/11`) | - | - *(직접 소거)* | - | - | - |
+| **`Track A (TD)` (`hidenn_td`)** | - | **O** | **O** *(그래프 컬러링)* | - | - | - |
+| **`Track A (PCG)` (`hidenn_pcg`)** | 최하위 GMG만 | `use_chidenn` 선택 | **O** | **O** *(`+PC+RB`)* | **O** *(`+PC+RB`)* | **O** (`BJ` / `GMG V·W`) |
+| **`Track B` (스냅샷 DOE / ParamTO)** | - | 1D C-HiDeNN 보간 | **O** | **O** *(추론 보정)* | **O** *(`fit_greedy_rb`)* | 보정 시 PCG 경유 |
+| **`Track C` (스냅샷 0회 4D/5D DOE)** | - | `p=2` 1D 기저 | **O** *(`4D ITD`)* | **O** *(추론 보정)* | - | 보정 시 PCG 경유 |
+
+#### 주요 용어 주석 (Glossary)
+
+* **Data-Free (무데이터)**: 사전 학습용 FE 스냅샷(해석 결과 DB) 없이 지배방정식($K\mathbf{u}=\mathbf{f}$)에서 직접 해를 구하는 방식 (`Track A`, `Track C`).
+* **`C-HiDeNN-TD`**: Convolution Hierarchical Deep-learning Neural Network – Tensor Decomposition. 국부 1D 합성곱 패치 기저(`p=2`)와 비음수 CP 텐서 분해를 결합해 3D 전역 행렬 없이 해석하는 방식.
+* **`PGD-ALS` (`M` 모드)**: Proper Generalized Decomposition – Alternating Least Squares. 3D 변위를 X/Y/Z 1D 벡터들의 합($\sum_{m=1}^{M} X_m \otimes Y_m \otimes Z_m$)으로 교대 근사하는 기법. 여기서 `M`은 **텐서 분해 모드 수**로, 고유진동수 모드($f_k$)와는 다른 개념.
+* **`Matrix-Free` (`0 B 3D K`)**: 3D 전역 강성행렬 $K$를 메모리에 저장하지 않고, 필요할 때마다 요소 단위로 $K\mathbf{v}$ 곱만 즉시 계산해 메모리를 극도로 줄이는 방식.
+* **`PCG`**: Preconditioned Conjugate Gradient. 대칭 양정치(SPD) 연립방정식 $K\mathbf{u}=\mathbf{f}$를 반복해서 푸는 표준 반복 솔버.
+* **`INN-TD` (`Track B`)**: 소수의 사전 FE 스냅샷에서 추출한 POD 기저 위를 1D C-HiDeNN 보간으로 연결해 새 설계변수의 결과를 밀리초(ms) 단위로 추론하는 서로게이트 방식 (`ID` 내부 신뢰 / `OOD` 외삽 주의).
+* **`A Priori 4D/5D` (`Track C`)**: 스냅샷을 **0번** 생성하고, 공간 좌표 $(x,y,z)$에 설계변수($\nu, s_x$ 등)까지 1D 축으로 붙여 4D/5D 텐서로 한 번에 사전 분해하는 Data-Free 파라메트릭 해법.
+* **`+ITD` (`use_itd_bc`)**: Implicit Topology / SDF Blending 경계 처리 기법. 비평면·롤러·SPCD·외부 CAD/STL 서브셀에서도 구속 경계 변위 **누설(leakage) `0.0`**을 엄밀히 강제.
+* **`+PC` (Predict-and-Correct)**: `Track B`/`C` 추론 결과를 그대로 믿지 않고 평형 잔차·BC 누설을 자동 검사해, 기준 미달이면 `PCG`로 정확해까지 자동 보정하는 안전 게이트.
+* **`+RB` (Reduced Basis / Deflated PCG)**: 이전 반복/샘플의 해 기저를 재활용해 PCG 반복수를 줄이는 가속 기법(`OnTheFlyRBSpace`: TO 내부 실시간 재활용, `fit_greedy_rb`: DOE 잔차 기반 최적 스냅샷 추가).
+* **`Block-Jacobi` (`BJ`)**: 각 절점의 `3×3` 대각 블록만 역행렬로 쓰는 초경량 전처리기 (셋업 0초, 메모리 최소, 단 대격자에서 반복수 증가).
+* **`GMG` (`V/W-Cycle`)**: Geometric Multigrid. 큰 격자(Level 0)의 오차를 작은 격자(Level 1+)로 내려 빠르게 제거하는 $O(N)$ 전처리기. `V-Cycle`은 조대 격자를 1회, `W-Cycle`은 2회 방문해 고대비 반복수를 더 줄임.
+* **`Galerkin` ($P^T K P$) vs `Arithmetic`**: Level 1+ 조대 격자 행렬을 만드는 두 방식. `Galerkin`은 대수적으로 정확해 `0/1` 급경계 위상에 유리(약간의 CSR 메모리 추가), `Arithmetic`은 요소 강성을 단순 산술평균(최소 메모리).
+* **`Warp Gather` · `Device-Resident`**: NVIDIA Warp 커널에서 `edofs` 배열과 `atomic_add` 충돌 없이 절점이 인접 8요소 값을 직접 모으는(Gather) 방식 + V/W-Cycle 중 호스트-디바이스 복사를 없앤 상주 버퍼 구조.
+* **`PyPARDISO` (`mtype=2/-2/11`)**: Intel MKL 병렬 희소 직접해 솔버. `2`=대칭 양정치(SPD 정적), `-2`=대칭 부정치(FRF/안장점), `11`=비대칭(접촉/연성). 미설치 시 `SciPy SuperLU`로 자동 폴백.
+* **`ESL` / `Modal Adjoint` / `Direct Adjoint`**: 동적 하중 위상최적화 엔진 3종. `ESL`=시변 동적 응답을 핵심 시점 등가정하중으로 치환(고속), `Modal Adjoint`=고유모드 과도 응답의 정확 AD 미분(공진·감쇠 반영), `Direct Adjoint`=3D 전체 과도 응답의 체크포인팅 정확 미분.
+* **`OC` / `NLopt` / `IPOPT`**: 설계변수(요소 밀도) 갱신 최적화기. `OC`=단순 체적 제약용 고속 기법, `NLopt(CCSAQ/MMA)`=응력·고유진동수 등 다중 제약 표준, `IPOPT`=대규모 비선형 제약 선택 백엔드.
+* **`Kratos 10.4.4`**: 모든 최종 형상·응력·고유진동수·과도 응답을 독립 교차 검증하는 공식 오픈소스 FEM 인증 기준선.
+
 ### 4.6 설계 타당성 정밀 감사 및 보완·안전 대책 (Design Audit & Mitigation Plan)
 
 본 프레임워크 설계가 이론적·물리적으로 구현할 가치가 있는지(타당성)를 냉정하게 감사한 결과, **핵심 파이프라인(Data-Free C-HiDeNN-TD + Outer ESL + Kratos 10.4.4 검증 게이트)은 학술적·공학적으로 충분히 타당하고 실무 가치가 높으나, 다음 5가지 구조적 취약점에 대한 사전 보완 대책이 반드시 수반되어야 합니다.**
@@ -1031,3 +1171,4 @@ wht-hto/
 | `v3.27.0` | 2026-12-27 | **Adaptive Solver Advisor (`F-24`) 신설 · Warp+`pyFANTOM` 초저메모리 전략서 수립** | ① `src/wht_hto/solvers/solver_advisor.py` 신설(`HardwareProfile`, `probe_hardware_profile`, `estimate_solver_memory_mb`, `SolverCandidate`, `SolverRecommendationReport`, `recommend_solvers`: 8종 후보를 **속도 40% · 메모리 25% · 정확도 25% · 즉시 실행 10%** + OOM 가드 + 실측 벤치마크 근거 표로 순위화, `ROADMAP`/`INSTALLABLE` 정직 표기). ② `api.py`: `DesignProblem._inspect_problem_routing_features()` DRY 추출, `DesignProblem.recommend_solvers()`, `result.metadata["solver_rankings"]` 저장. ③ `examples_catalog.py`·`app/server.py`·`app/static/{index.html,js/api.js,js/main.js}`: `POST /api/solver/recommend`, `[추천 솔버 순위 보기]` 버튼, `[추천 솔버 순위]` 탭 + 원클릭 `[적용]`(XSS `escapeHtml`). ④ `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` 신설(`Phase W1~W4`). ⑤ `tests/test_solver_advisor.py` 신설(+3건). | `240 passed, 4 CUDA deselected` (`38`개 모듈), `SmartSolverPlan` #1 `READY` 100% 정합, OOM 강등·비정형 `Tet4`·Multi-RHS·반복 탐색(`≥10회`) 검증 통과(`ruff 0`, `node --check 0`, `BOM_FILES: 0`). |
 | `v3.28.0` | 2026-12-27 | **Phase W1 Hybrid-GMG (`pyFANTOM` 흡수): Warp Node-Centric Gather · Level 1+ Galerkin $P^T K P$ · V/W-Cycle · `PyPARDISO` 최하위 · Device-Resident** | ① `src/wht_hto/backends/warp_gmg_kernels.py` & `backends/__init__.py`: 무-`edofs`·무-`atomic_add` `_gmg_h8_matvec_gather_kernel`/`h8_matvec_gather_warp` + device-resident 5종 커널(`_gmg_csr_matvec_kernel`, `_gmg_scale_mask_kernel`, `_gmg_residual_mask_kernel`, `_gmg_axpy_mask_kernel`, `_gmg_prolong_add_3d_kernel`). ② `src/wht_hto/solvers/gmg_preconditioner.py`: `GMGConfig(coarse_operator="galerkin"\|"arithmetic", cycle="v"\|"w", prefer_pardiso_coarse=True)`, Level-0-matrix-free 매크로 요소 Galerkin 조립(`_build_galerkin_level1_csr`), `l>=1` 희소 $P^T A P$, CSR 블록-야코비 역행렬, 최하위 `factorize_sparse` (`PyPARDISO mtype=2` → `splu`, RBM 가드), `close()`/`__del__()`, Device-Resident `_cycle_warp()`. ③ `tests/test_gmg_preconditioner.py`: +3건(Gather 전형상, Galerkin 대수 항등식 `< 1e-13` & V/W SPD & Warp 정합, 급경계 `0/1` 개선 + `PyPARDISO`). ④ `solver_advisor.py` 실측 근거 갱신 및 `WARP_PYFANTOM_MEMORY_STRATEGY.md`·`GPU_GMG_PORTING_GUIDE.md` 동기화. | **`Warp Gather` `err=1.88e-16~1.93e-16`**; **`32×12×12 sharp01` (`16,731 DoF`, `1e-6`)**: `BJ 1,928it(6.314s)` → `GMG-Arith-V 263it(6.101s)` → **`GMG-Gal-V 252it(4.918s, 1.28×, 15.18 MB)`** / `GMG-Gal-W 239it(8.473s)`; `16×8×8 uniform` `102→10it(W)`; `coarse_backend=pypardiso`; `243 passed, 4 CUDA deselected` (`38`개 모듈), `ruff 0`, `BOM_FILES: 0`. |
 | `v3.28.1` | 2026-12-27 | **사용자용 솔버 선택 빠른 치트시트 (`auto` 기본 + 수동 3축) 반영 (Docs-Only)** | `README.md` (`§2.1`) 및 `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ⑦`)에 무설정 `auto` 1줄 사용법, 수동 선택 3축, 상황별 복붙 예시 8종, Studio UI 단순화 원칙 추가 및 `README.md` `§5` 문서 버전 동기화. | 코드 변경 없는 문서 가독성 보강 (`BOM_FILES: 0`, 기존 `243 passed, 4 CUDA deselected` 기준선 유지). |
+| `v3.28.2` | 2026-12-27 | **전체 솔버 옵션 5계층 구조도 · 직교 결합 플로우차트 · Track 명칭/용어 주석 추가 (Docs-Only)** | `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ⑧`)에 5계층 Mermaid `flowchart TD`, 직교 옵션 결합 `flowchart LR`(모든 `Track FEM/A(TD)/A(PCG)/B/C` 노드 하단에 의미·풀네임 병기), 호환 매트릭스, 하단 18항목 주요 용어 주석(Glossary) 반영. | 코드 변경 없는 아키텍처 가시화 (`BOM_FILES: 0`, HTML 태그 없는 Mermaid 문법 준수, 기존 `243 passed, 4 CUDA deselected` 기준선 유지). |
