@@ -676,6 +676,7 @@ def run_interactive_to_job(
         "direct_backend": result.metadata.get("direct_backend", "scipy_splu"),
         "router_decision": result.metadata.get("router_decision"),
         "smart_suggestions": list(result.metadata.get("smart_suggestions", [])),
+        "solver_rankings": list(result.metadata.get("solver_rankings", [])),
         "pgd_preset": result.metadata.get("pgd_preset"),
         "pgd_refined": bool(result.metadata.get("pgd_refined", False)),
         "optimizer": result.metadata.get("constraints", {}).get("optimizer", optimizer),

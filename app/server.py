@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from wht_hto.examples_catalog import (
+    build_problem_from_preset,
     list_models,
     list_uploaded_cads,
     preview_model_geometry,
@@ -38,6 +39,7 @@ from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
 from wht_hto.solvers.greedy_rb_surrogate import fit_greedy_rb
 from wht_hto.solvers.itd_sdf_blending import build_itd_blending_from_fixed_dofs
 from wht_hto.solvers.predict_and_correct import predict_and_correct_pcg
+from wht_hto.solvers.solver_advisor import recommend_solvers
 from wht_hto.studio_track_compare import (
     build_track_compare_preview,
     run_studio_track_comparison,
@@ -162,6 +164,22 @@ class TrackCompareRequest(BaseModel):
     vol_frac: float = Field(default=0.35, ge=0.15, le=0.80)
     n_iter: int = Field(default=14, ge=2, le=60)
     tracks: list[str] | None = Field(default=None, max_length=16)
+
+
+class SolverRecommendRequest(BaseModel):
+    model_id: str = "M01"
+    nx: int | None = Field(default=None, ge=3, le=60)
+    ny: int | None = Field(default=None, ge=2, le=24)
+    nz: int | None = Field(default=None, ge=2, le=30)
+    analysis_type: Literal["static", "dynamic"] = "static"
+    optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
+    dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl"
+    min_freq_hz: float | None = Field(default=None, gt=0.0)
+    max_stress_mpa: float | None = Field(default=None, gt=0.0)
+    n_loadcases: int = Field(default=1, ge=1, le=200)
+    has_spcd: bool = False
+    n_parametric_queries: int = Field(default=1, ge=1, le=1000)
+    memory_budget_mb: float | None = Field(default=None, gt=0.0)
 
 
 class ParametricSweepRequest(BaseModel):
@@ -1089,6 +1107,46 @@ def run_track_compare(req: TrackCompareRequest) -> dict[str, Any]:
             _JOBS.pop(cmp_id, None)
             if _ACTIVE_JOB_ID == cmp_id:
                 _ACTIVE_JOB_ID = None
+
+
+@app.post("/api/solver/recommend")
+def recommend_solvers_endpoint(req: SolverRecommendRequest) -> dict[str, Any]:
+    """Return ranked candidate solvers with Memory / Speed / Accuracy benchmark evidence."""
+    try:
+        _, prob = build_problem_from_preset(req.model_id, nx=req.nx, ny=req.ny, nz=req.nz)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    feat = prob._inspect_problem_routing_features()
+    use_beyond_esl = req.analysis_type == "dynamic" and req.dynamic_method in ("modal_adjoint", "direct_adjoint")
+    use_nlopt = req.optimizer in ("nlopt_ccsaq", "nlopt_mma") or (
+        req.min_freq_hz is not None or req.max_stress_mpa is not None or use_beyond_esl
+    )
+    report = recommend_solvers(
+        mesh_type="structured_h8",
+        matrix_type="spd",
+        nx=prob.mesh.nx,
+        ny=prob.mesh.ny,
+        nz=prob.mesh.nz,
+        dx=prob.mesh.dx,
+        dy=prob.mesh.dy,
+        dz=prob.mesh.dz,
+        n_dof=prob.mesh.n_dof,
+        n_elems=prob.mesh.n_elems,
+        n_loadcases=req.n_loadcases,
+        fill_ratio=float(feat["fill_ratio"]),
+        has_subcell_vol_frac=bool(feat["has_subcell_vol_frac"]),
+        has_nonplanar_bc=bool(feat["has_nonplanar_bc"]),
+        has_spcd_lc=bool(req.has_spcd or feat["has_spcd_lc"]),
+        is_free_free=bool(feat["is_free_free"]),
+        use_beyond_esl=use_beyond_esl,
+        use_nlopt=use_nlopt,
+        min_freq_hz=req.min_freq_hz,
+        max_stress_mpa=req.max_stress_mpa,
+        n_parametric_queries=req.n_parametric_queries,
+        memory_budget_mb=req.memory_budget_mb,
+        is_cuda=bool(feat["is_cuda"]),
+    )
+    return report.to_dict()
 
 
 @app.post("/api/run")

@@ -96,6 +96,7 @@ from wht_hto.solvers.itd_sdf_blending import (
     solve_itd_pure_pgd_als,
 )
 from wht_hto.solvers.smart_router import AUTO_HIDENN_PCG_MIN_DOF, resolve_smart_solver_plan
+from wht_hto.solvers.solver_advisor import SolverRecommendationReport, recommend_solvers
 from wht_hto.verification.connectivity_gate import ConnectivityReport, check_and_clean_connectivity
 from wht_hto.verification.surrogate_gap_check import SurrogateGapReport, evaluate_surrogate_gap
 from wht_hto.visualization.solid_voxel_plot import DEFAULT_CMAP_NAME, render_voxel_blocks_3d
@@ -696,6 +697,86 @@ class DesignProblem:
         if self.fixed_dofs is not None:
             return self.fixed_dofs
         return np.concatenate([3 * self.fixed_nodes + d for d in range(3)])
+
+    def _inspect_problem_routing_features(self, fixed_dofs: np.ndarray | None = None) -> dict[str, Any]:
+        """Extract shared geometric/BC/load features used by Smart Router and Solver Advisor."""
+        mesh = self.mesh
+        fd = self._resolve_fixed_dofs() if fixed_dofs is None else fixed_dofs
+        has_spcd_lc = any(isinstance(lc, EnforcedMotionLoadCase) for lc in self.loadcases)
+        has_nonplanar_bc = False
+        if self.fixed_dofs is not None and fd.size > 0:
+            fd_nodes = fd // 3
+            uniq_n, counts_n = np.unique(fd_nodes, return_counts=True)
+            if np.any(counts_n != 3):
+                has_nonplanar_bc = True
+            else:
+                n_coords = mesh.coords[uniq_n]
+                if not any(np.allclose(n_coords[:, ax], n_coords[0, ax], atol=1e-6) for ax in range(3)):
+                    has_nonplanar_bc = True
+        elif self.fixed_nodes is not None and self.fixed_nodes.size > 0:
+            n_coords = mesh.coords[self.fixed_nodes]
+            if not any(np.allclose(n_coords[:, ax], n_coords[0, ax], atol=1e-6) for ax in range(3)):
+                has_nonplanar_bc = True
+        return {
+            "has_spcd_lc": has_spcd_lc,
+            "has_nonplanar_bc": has_nonplanar_bc,
+            "has_subcell_vol_frac": bool(self.elem_vol_frac is not None),
+            "is_free_free": bool(fd.size == 0),
+            "fill_ratio": float(np.mean(~self.void_mask)),
+            "is_cuda": bool(self.compute_context.active_device.startswith("cuda")),
+        }
+
+    def recommend_solvers(
+        self,
+        *,
+        optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
+        min_freq_hz: float | None = None,
+        max_stress_mpa: float | None = None,
+        dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
+        n_parametric_queries: int = 1,
+        memory_budget_mb: float | None = None,
+        matrix_type: Literal["spd", "symmetric_indefinite", "nonsymmetric"] = "spd",
+    ) -> SolverRecommendationReport:
+        """Rank all candidate solvers for this problem with Speed/Accuracy/Memory benchmarks.
+
+        Examples:
+            >>> advice = prob.recommend_solvers(n_parametric_queries=1)
+            >>> print(advice.format_table())
+            >>> res = prob.solve(vol_frac=0.35, n_iter=20, **advice.top_ready.solve_kwargs)
+        """
+        mesh = self.mesh
+        feat = self._inspect_problem_routing_features()
+        has_dynamic = any(isinstance(lc, DynamicMBDLoadCase) for lc in self.loadcases)
+        use_beyond_esl = has_dynamic and dynamic_method in ("modal_adjoint", "direct_adjoint")
+        use_nlopt = optimizer in ("nlopt_ccsaq", "nlopt_mma") or (
+            min_freq_hz is not None or max_stress_mpa is not None or use_beyond_esl
+        )
+        return recommend_solvers(
+            mesh_type="structured_h8",
+            matrix_type=matrix_type,
+            nx=mesh.nx,
+            ny=mesh.ny,
+            nz=mesh.nz,
+            dx=mesh.dx,
+            dy=mesh.dy,
+            dz=mesh.dz,
+            n_dof=mesh.n_dof,
+            n_elems=mesh.n_elems,
+            n_loadcases=max(len(self.loadcases), 1),
+            fill_ratio=feat["fill_ratio"],
+            has_subcell_vol_frac=feat["has_subcell_vol_frac"],
+            has_nonplanar_bc=feat["has_nonplanar_bc"],
+            has_spcd_lc=feat["has_spcd_lc"],
+            is_free_free=feat["is_free_free"],
+            use_beyond_esl=use_beyond_esl,
+            use_nlopt=use_nlopt,
+            min_freq_hz=min_freq_hz,
+            max_stress_mpa=max_stress_mpa,
+            n_parametric_queries=n_parametric_queries,
+            memory_budget_mb=memory_budget_mb,
+            is_cuda=feat["is_cuda"],
+            pardiso_available=is_pardiso_available(),
+        )
 
     @classmethod
     def from_box(
@@ -1570,25 +1651,10 @@ class DesignProblem:
             self.fixed_dofs is None
             and np.array_equal(np.sort(self.fixed_nodes), np.sort(mesh.axis_A_nodes))
         )
-        has_spcd_lc = any(isinstance(lc, EnforcedMotionLoadCase) for lc in self.loadcases)
-        # Detect mixed-DOF / roller / non-planar BCs across all 3 axes (works for both fixed_dofs and fixed_nodes).
-        has_nonplanar_bc = False
-        if self.fixed_dofs is not None and fixed_dofs.size > 0:
-            fd_nodes = fixed_dofs // 3
-            uniq_n, counts_n = np.unique(fd_nodes, return_counts=True)
-            if np.any(counts_n != 3):
-                has_nonplanar_bc = True
-            else:
-                n_coords = mesh.coords[uniq_n]
-                is_planar = any(np.allclose(n_coords[:, ax], n_coords[0, ax], atol=1e-6) for ax in range(3))
-                if not is_planar:
-                    has_nonplanar_bc = True
-        elif self.fixed_nodes is not None and self.fixed_nodes.size > 0:
-            n_coords = mesh.coords[self.fixed_nodes]
-            is_planar = any(np.allclose(n_coords[:, ax], n_coords[0, ax], atol=1e-6) for ax in range(3))
-            if not is_planar:
-                has_nonplanar_bc = True
-        is_cuda_active = bool(self.compute_context.active_device.startswith("cuda"))
+        feat = self._inspect_problem_routing_features(fixed_dofs)
+        has_spcd_lc = bool(feat["has_spcd_lc"])
+        has_nonplanar_bc = bool(feat["has_nonplanar_bc"])
+        is_cuda_active = bool(feat["is_cuda"])
 
         solver_plan = resolve_smart_solver_plan(
             solver_mode=solver_mode,
@@ -1599,11 +1665,11 @@ class DesignProblem:
             use_beyond_esl=use_beyond_esl,
             use_nlopt=use_nlopt,
             has_spcd_lc=has_spcd_lc,
-            has_subcell_vol_frac=bool(self.elem_vol_frac is not None),
+            has_subcell_vol_frac=bool(feat["has_subcell_vol_frac"]),
             has_nonplanar_bc=has_nonplanar_bc,
             min_freq_hz=min_freq_hz,
             max_stress_mpa=max_stress_mpa,
-            is_free_free=bool(fixed_dofs.size == 0),
+            is_free_free=bool(feat["is_free_free"]),
             nx=mesh.nx,
             ny=mesh.ny,
             nz=mesh.nz,
@@ -1612,10 +1678,37 @@ class DesignProblem:
             dz=mesh.dz,
             n_dof=mesh.n_dof,
             n_loadcases=len(self.loadcases),
-            fill_ratio=float(np.mean(~self.void_mask)),
+            fill_ratio=float(feat["fill_ratio"]),
             is_cuda=is_cuda_active,
             pardiso_available=is_pardiso_available(),
         )
+        solver_rankings = [
+            c.to_dict()
+            for c in recommend_solvers(
+                mesh_type="structured_h8",
+                matrix_type="spd",
+                nx=mesh.nx,
+                ny=mesh.ny,
+                nz=mesh.nz,
+                dx=mesh.dx,
+                dy=mesh.dy,
+                dz=mesh.dz,
+                n_dof=mesh.n_dof,
+                n_elems=mesh.n_elems,
+                n_loadcases=max(len(self.loadcases), 1),
+                fill_ratio=float(feat["fill_ratio"]),
+                has_subcell_vol_frac=bool(feat["has_subcell_vol_frac"]),
+                has_nonplanar_bc=has_nonplanar_bc,
+                has_spcd_lc=has_spcd_lc,
+                is_free_free=bool(feat["is_free_free"]),
+                use_beyond_esl=use_beyond_esl,
+                use_nlopt=use_nlopt,
+                min_freq_hz=min_freq_hz,
+                max_stress_mpa=max_stress_mpa,
+                is_cuda=is_cuda_active,
+                pardiso_available=is_pardiso_available(),
+            ).candidates
+        ]
         effective_solver: Literal["fem_3d", "hidenn_td", "hidenn_pcg"] = solver_plan.effective_solver
         use_rb_recycle_eff = bool(solver_plan.use_pc_rb)
         use_itd_bc_eff = bool(solver_plan.use_itd_bc)
@@ -2911,6 +3004,7 @@ class DesignProblem:
                 "direct_backend": solver_plan.direct_backend,
                 "router_decision": solver_plan.to_dict(),
                 "smart_suggestions": solver_plan.smart_suggestions,
+                "solver_rankings": solver_rankings,
                 "pgd_preset": pgd_preset_name,
                 "pgd_refined": pgd_refined_eff,
                 "inn_enhanced": pgd_refined_eff,

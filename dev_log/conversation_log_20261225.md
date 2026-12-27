@@ -458,3 +458,16 @@
   5. `tests/test_config_and_backends.py` (`P1-2`, `P2-1`, `P2-3`): 음수 클램프·`cuda:99` 폴백 + `@pytest.mark.cuda` `test_eval_simp_modulus_warp_cuda_parity()` 신설(`3 → 4` CUDA 테스트).
   6. `tests/test_smart_router_and_direct_solver.py` (`P0-1`): 모의 CUDA `ComputeContext`에서 `GMGConfig(device="cuda:0", use_warp_kernels=True)` 자동 주입 회귀 검증 추가.
 - **문서 동기화**: `docs/MASTER_PLAN_PRD_TDD.md`, `docs/GPU_GMG_PORTING_GUIDE.md`, `AGENTS.md`, `README.md` (`v3.26.1`, `237 passed, 4 CUDA deselected`).
+
+
+---
+
+### Turn 71 — `2026-12-27` (`v3.27.0`: Adaptive Solver Advisor 신설 & Warp + `pyFANTOM` 초저메모리 전략서 수립)
+- **사용자 요청**: ① `warp` 적극 활용 전략 수립, ② `pyFANTOM`의 초저메모리 장점 흡수 및 사용/지원 전략 도입, ③ 사용자 문제를 분석해 속도·정확도·메모리 벤치마크 근거를 포함한 추천 솔버 순위표 내장.
+- **구현 내용**:
+  1. `src/wht_hto/solvers/solver_advisor.py`: `HardwareProfile`, `probe_hardware_profile`, `estimate_solver_memory_mb`, `SolverCandidate`, `SolverRecommendationReport`, `recommend_solvers` (8종 후보 점수화·OOM 75% 가드·실측 벤치마크 근거 표·`ROADMAP`/`INSTALLABLE` 정직 표기·`format_table()`).
+  2. `src/wht_hto/api.py`: `DesignProblem._inspect_problem_routing_features()`, `DesignProblem.recommend_solvers()`, `result.metadata["solver_rankings"]` 저장.
+  3. `src/wht_hto/examples_catalog.py`, `app/server.py` (`POST /api/solver/recommend`), `app/static/{index.html,js/api.js,js/main.js}` (`[추천 솔버 순위 보기]`, `[추천 솔버 순위]` 탭, 원클릭 `[적용]`, `escapeHtml`).
+  4. `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` 신설 (`Phase W1~W4`).
+  5. `tests/test_solver_advisor.py` 신설.
+- **문서 동기화**: `docs/MASTER_PLAN_PRD_TDD.md` (`F-24 Done`, `Phase W0~W4`), `AGENTS.md`, `README.md`.

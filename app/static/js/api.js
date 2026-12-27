@@ -118,6 +118,17 @@ export async function runTrackCompare(payload) {
   return data;
 }
 
+export async function fetchSolverRecommendations(payload) {
+  const res = await fetch("/api/solver/recommend", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `추천 솔버 분석 실패 (${res.status})`);
+  return data;
+}
+
 export function subscribeJobEvents(jobId, handlers) {
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   es.addEventListener("progress", (ev) => {

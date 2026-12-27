@@ -1,0 +1,50 @@
+# Warp + `pyFANTOM` 초저메모리 통합 전략 및 Adaptive Solver Advisor (`v3.27.0`)
+
+본 문서는 `WHT-HTO`에서 **NVIDIA Warp (`warp-lang 1.20.1`)**의 고속 GPU/CPU 커널·비정형 `warp.fem` 역량과 **`pyFANTOM` (`ahnobari/pyFANTOM`, Nobari et al.)**의 초저메모리(Matrix-Free Level 0 + Level 1+ Galerkin $P^T K P$ + W-Cycle) 철학을 충돌 없이 흡수하기 위한 **아키텍처·사용·지원 전략 및 `Phase W1~W4` 로드맵**을 정의합니다.
+
+---
+
+## 1. 메모리 해부: 왜 `warp.fem`은 크고 `pyFANTOM`은 작은가?
+
+| 비교 축 | `warp.fem` (기본 조립 경로) | `pyFANTOM` (초저메모리 경로) | **`WHT-HTO` 통합 흡수 전략** |
+| :--- | :--- | :--- | :--- |
+| **Level 0 전역 행렬 `K`** | 명시적 `BsrMatrix` (`3×3` × 27 이웃 = `~2.5~4 KB/node`) | **완전 Matrix-Free** (단일 `Ke_unit` + `(i,j,k)` 암묵적 스텐실 = `~150~200 B/el`) | **정형 H8 Level 0은 `(i,j,k)` Gather Warp 커널** (`K` `0 B`, `edofs` `0 B`, `atomic_add` `0회`) |
+| **Level 1+ 조대 격자** | 내장 GMG 없음 (`FSAI`/`block_jacobi`만 제공) | **Level 1+(`1/8` 크기) Galerkin $P^T K P$ (CSR) + W-Cycle**, 최하위 `CHOLMOD` | **Level 0 Matrix-Free + Level 1+ Galerkin $P^T K P$ + V/W-Cycle + 최하위 `PyPARDISO (mtype=2)`** |
+| **민감도 / AD 메모리** | `wp.Tape()` 정방향 중간 텐서 전량 보관 | Self-Adjoint 해석적 민감도 (`Tape` `0 B`) | 정적/고유치/ESL은 **Tape-Free 해석적 `@wp.kernel`**, AD 필수 경로(과도 수반)만 `wp.Tape()` 한정 |
+| **옵티마이저 메모리** | 다중 이력 벡터 | 단순 체적 제약 시 `OC` / `PGD-TO` | 초대형 단일 체적 제약은 `OC`, 다중 제약(응력·`f1`·`MAXDIM`)은 `NLopt` |
+| **비정형 CAD (`Tet4/Tet10`)** | **`Tetmesh`/`Hexmesh`/`AdaptiveNanogrid` 네이티브 강점** | 직교 격자 중심 | **비정형 `Tet4/Tet10` · 저채움 CAD(`fill<45%`)에서만 `warp.fem` 투입** |
+
+> **시너지 요약**: `v3.25.1`에서 실측한 *"날카로운 `0/1` 위상에서 산술평균 GMG 반복수 상승(`14→41회`)"* 한계는 Level 1+(`1/8` 크기)에만 Galerkin $P^T K P$ + W-Cycle을 적용하면 메모리 증가를 최소화하면서(`~10~15%`) 반복수와 수렴 안정성을 동시에 확보할 수 있습니다.
+
+---
+
+## 2. 사용 전략: Adaptive Solver Advisor (`recommend_solvers()`)
+
+단일 자동 선택(`Smart Auto-Router`)에 더해, **`src/wht_hto/solvers/solver_advisor.py`**가 **문제 특성 + 하드웨어/설치 상태(RAM·VRAM·CUDA·`PyPARDISO`·`Warp`·`Kratos`·`pyFANTOM`)**를 분석해 **8종 후보 솔버를 점수·예상 메모리·벤치마크 속도·벤치마크 정확도 근거와 함께 추천 순위표로 제시**합니다.
+
+- **가중 점수 (`0~100`)**: `0.40 × 속도 + 0.25 × 메모리 + 0.25 × 정확도 + 0.10 × 즉시 실행 가능성`
+- **Hard Eligibility Gate**: 비정형 `Tet4/Hex8` 메쉬에 직교 전용 솔버(`GMG`, `TD`, `pyFANTOM`) 제외; `Free-Free`/비-SPD/`Beyond-ESL`에 `GMG`/`TD` 제외; GMG 부적합(홀수 축·종횡비 `>8`·하중 `≥10`) 자동 강등.
+- **OOM 메모리 예산 가드**: `estimate_solver_memory_mb()`로 추정 피크 RAM/VRAM을 산출해 가용 예산(`memory_budget_mb` 또는 가용 RAM/VRAM)의 **75% 초과** 시 `oom_risk=True` 및 `-45점` 자동 강등.
+- **정직한 벤치마크 근거**: 로컬 `WHT-HTO` 실측값(`PyPARDISO`, `Block-Jacobi +PC+RB`, `3D GMG`, `Track B`, `Track A TD`, `Kratos`)만 근거로 표기하고, 미구현/미설치 후보(`warp_fem_bsr`, `pyfantom_external`)는 **`ROADMAP` / `INSTALLABLE` 및 "로컬 미실측"**으로 명확히 표시합니다.
+- **API & Studio 연동**:
+  - Python: `advice = prob.recommend_solvers(n_parametric_queries=1)` → `print(advice.format_table())` → `prob.solve(vol_frac=0.35, **advice.top_ready.solve_kwargs)`
+  - Studio: `POST /api/solver/recommend` · `[추천 솔버 순위 보기]` 버튼 · 하단 `[추천 솔버 순위]` 탭 + 행별 **`[적용]`** 원클릭 버튼.
+
+---
+
+## 3. 지원 전략 (Windows `uv` 배포·호환성 원칙)
+
+1. **코어 GPU 런타임 단일화 (`warp-lang`)**: Windows에서 CUDA/MSVC 빌드 충돌이 잦은 `CuPy`나 `scikit-sparse/CHOLMOD`는 **필수 의존성에 절대 넣지 않습니다.** (`PyPARDISO`가 `CHOLMOD` 역할을, `NVIDIA Warp`가 `CuPy` 역할을 Windows 네이티브로 대체합니다.)
+2. **선택적 외부 비교 어댑터 분리**: `pyFANTOM` 등 외부 패키지가 설치된 환경에서는 `probe_hardware_profile()`이 자동 감지해 `INSTALLABLE → READY`로 승격하며, 미설치 환경에서도 `WHT-HTO` 코어는 100% 독립 동작합니다.
+3. **CPU-Only 개발 지속 & Kratos 인증 불변**: 모든 Warp 커널은 CPU PC에서 LLVM 백엔드로 `< 1e-12` 정합성과 피크 메모리(`tracemalloc`/RSS)를 즉시 검증하고, `@pytest.mark.cuda`를 병행 유지하며, 최종 형상은 항상 **Kratos `10.4.4`** 게이트로 인증합니다.
+
+---
+
+## 4. `Phase W1 ~ W4` 통합 개발 로드맵
+
+| 단계 | 핵심 구현 목표 | CPU PC 즉시 검증 | 완료 기준 (Exit Gate) |
+| :--- | :--- | :---: | :--- |
+| **`Phase W1`** *(우선)* | **Hybrid-GMG (`pyFANTOM` 흡수) + Device-Resident Gather**: `(i,j,k)` 암묵적 인덱스 Node-Centric Gather `@wp.kernel` (`edofs 0 B`, `atomic_add 0회`), `GMGConfig(coarse_operator="arithmetic"\|"galerkin", cycle="v"\|"w")`, 최하위 `PyPARDISO`, 호스트 복사 `1회/풀이` | **O (가능)** | NumPy `< 1e-12`, V/W-Cycle 대칭성 `< 1e-12`, `+ITD` 누설 `0.0`, 수렴 `0/1 TO` 반복수 개선 실측 |
+| **`Phase W2`** | **`warp.fem` FP64 비정형 솔버 (`warp_fem_solver.py`)**: `Tetmesh` / `Hexmesh` / `Grid3D` + `BsrMatrix` + `CG/FSAI/MultiRHSOperator` + `TemporaryStore` 명시 해제 → Advisor `warp_fem_bsr` 자동 `READY` 승격 | **O (가능)** | `HiDeNNFEMSolver3D` & `Kratos 10.4.4` `< 1e-11`, FD 민감도 `< 1e-6`, 피크 메모리 측정 |
+| **`Phase W3`** | **저메모리 최적화/필터 & `AdaptiveNanogrid`**: `Tape-Free` 해석적 민감도 + `Langelaar AM`/`Helmholtz` Warp 커널 + 저채움 CAD(`fill<45%`)용 `AdaptiveNanogrid` | **O (가능)** | 필터 FD `< 1e-6`, CPU 필터 `< 1e-12`, 저채움 CAD 메모리 절감 실측 |
+| **`Phase W4`** | **GPU PC 이식 실측 & 극한 튜닝**: `FP32` 전처리기 + `FP64` 외곽 PCG, CUDA Graph 캡처, `1M~8M+` 요소 VRAM/속도 실측 (선택적 `pyFANTOM` 1:1 대조) | **GPU PC 필요** | `@pytest.mark.cuda` 전수 통과, `u` 오차 `< 1e-6`, `O(N)` 스케일링 실측 |

@@ -66,6 +66,14 @@ from wht_hto.solvers.smart_router import (
     SmartSolverPlan,
     resolve_smart_solver_plan,
 )
+from wht_hto.solvers.solver_advisor import (
+    HardwareProfile,
+    SolverCandidate,
+    SolverRecommendationReport,
+    estimate_solver_memory_mb,
+    probe_hardware_profile,
+    recommend_solvers,
+)
 
 __all__ = [
     "AUTO_HIDENN_PCG_MIN_DOF",
@@ -80,6 +88,7 @@ __all__ = [
     "GeometricMultigridPreconditioner3D",
     "GreedyRBHistoryEntry",
     "GreedyRBSurrogate",
+    "HardwareProfile",
     "HiDeNNFEMSolver3D",
     "INNTDParametricSurrogate",
     "ITDBlendingField",
@@ -97,6 +106,8 @@ __all__ = [
     "RAdaptivityResult",
     "SeparatedOperator3D",
     "SmartSolverPlan",
+    "SolverCandidate",
+    "SolverRecommendationReport",
     "adaptive_nonneg_cp_hals_3d",
     "build_1d_element_basis",
     "build_itd_blending_from_fixed_dofs",
@@ -106,6 +117,7 @@ __all__ = [
     "compute_relative_residual",
     "compute_subcell_volume_fractions",
     "decompose_load_vector_3d",
+    "estimate_solver_memory_mb",
     "eval_chidenn_1d_weights",
     "evaluate_separated_strain_energy",
     "factorize_sparse",
@@ -114,7 +126,9 @@ __all__ = [
     "morphed_operator_to_separated",
     "nonneg_cp_hals_3d",
     "predict_and_correct_pcg",
+    "probe_hardware_profile",
     "prolong_3d_numpy",
+    "recommend_solvers",
     "resolve_pgd_preset",
     "resolve_smart_solver_plan",
     "restrict_3d_numpy",

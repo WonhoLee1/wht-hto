@@ -1,4 +1,4 @@
-# WHT-HTO (`v3.0.0` · 문서 기준 `v3.26.1`)
+# WHT-HTO (`v3.0.0` · 문서 기준 `v3.27.0`)
 
 다물체 동역학(MBD: MuJoCo 등) 기반 로봇 프레임의 **초고속 3D 정적·동적 위상최적화(Static & Dynamic Topology Optimization)** 프레임워크 및 경량 3D CAE 웹 워크벤치입니다.
 무설정 **Smart Auto-Router (`solver_mode="auto"`, `preconditioner="auto"`, `use_itd_bc=None`)**, **Intel MKL `PyPARDISO (mtype=2/-2/11)` 통합 직접해 래퍼(`factorize_sparse` → `SciPy splu` 자동 폴백)**, **Matrix-Free 3D GMG V-cycle + NVIDIA Warp CPU/CUDA 커널(`GMGConfig`)**, **옵션 레이어 `+PC` / `+RB` (`use_pc_rb=True`, 구 `use_rb_recycle` 하위 호환) / `+ITD` (`0.0` BC 누설)**, **정확 그래프 컬러링 `+ITD` 순수 PGD-ALS (`solve_itd_pure_pgd_als`)**, **외부 CAD/STL/OBJ 업로드 → 서브-셀 자동 복셀화 (`DesignProblem.from_surface_mesh`, Studio `POST /api/cad/upload`)**, **Stage 0 6대 안전 라우터 (`R01~R06`)**, **3축 C-HiDeNN 합성곱 패치 민감도(`use_chidenn=True`, `< 1e-12`)**, **실시간 Kratos Multiphysics `10.4.4` 단독 최적화·과도 감사**, **Free-Free Inertia Relief**, **확장 제조 공정 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/`MINDIM`/`MAXDIM`)**, **비정형 Tet4/Hex8 메시 로더**, **이중 원통 허브 로봇 링크 빌더(`DesignProblem.from_robot_hub_link`)**, **전역 `pasteljet` 컬러맵**, 그리고 **59종 예제(`QS` + `H01~H17` + `P01~P12` + `S01~S15` + `D01~D07` + `T01~T06` + `RB_TO`) 오프라인 HTML 해설 포털(총 60개 HTML)**을 통합합니다.
@@ -156,7 +156,8 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 ---
 
 ## 5. 핵심 문서
-- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · Smart Auto-Router 매트릭스 · 문헌 자기검증 · 변경이력 대장 (`v3.26.1`)
+- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · Smart Auto-Router 매트릭스 · 문헌 자기검증 · 변경이력 대장 (`v3.27.0`)
+- `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` — Warp + `pyFANTOM` 초저메모리 통합 전략 & Adaptive Solver Advisor (`v3.27.0`, `Phase W1~W4`)
 - `docs/GPU_GMG_PORTING_GUIDE.md` — Matrix-Free 3D GMG + NVIDIA Warp CUDA 포팅 가이드 & `PyPARDISO` 실측 (`v3.26.1`)
 - `docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` — Beyond-ESL 차세대 동적 수반 최적화 이론적 배경 및 Phase 5A~5C 코드 개발 상세 계획
 - `dev_log/plan_kratos_dynamic_option_20261223.md` — Kratos-native 동적 옵션(`solver_mode="kratos_only"`, `dynamic_method="kratos_implicit"`) Phase K 상세 계획

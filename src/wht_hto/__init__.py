@@ -212,6 +212,14 @@ from wht_hto.solvers.rom_inn_surrogate import (
     compute_relative_residual,
 )
 from wht_hto.solvers.smart_router import SmartSolverPlan, resolve_smart_solver_plan
+from wht_hto.solvers.solver_advisor import (
+    HardwareProfile,
+    SolverCandidate,
+    SolverRecommendationReport,
+    estimate_solver_memory_mb,
+    probe_hardware_profile,
+    recommend_solvers,
+)
 from wht_hto.studio_track_compare import (
     build_parametric_studio_problem,
     build_track_compare_preview,
@@ -274,6 +282,7 @@ __all__ = [
     "GeometricMultigridPreconditioner3D",
     "GreedyRBHistoryEntry",
     "GreedyRBSurrogate",
+    "HardwareProfile",
     "HelmholtzFilter3D",
     "HiDeNNFEMSolver3D",
     "INNTDParametricSurrogate",
@@ -315,7 +324,9 @@ __all__ = [
     "SeparatedModalResult",
     "SeparatedOperator3D",
     "SmartSolverPlan",
+    "SolverCandidate",
     "SolverConfig",
+    "SolverRecommendationReport",
     "SpaceTimePGDConfig",
     "SpaceTimePGDSolution",
     "SpaceTimeSlabResult",
@@ -354,6 +365,7 @@ __all__ = [
     "decompose_load_vector_3d",
     "decompose_spacetime_load",
     "elastic_bilinear_3x3",
+    "estimate_solver_memory_mb",
     "eval_chidenn_1d_weights",
     "evaluate_direct_transient_objective_and_grad",
     "evaluate_eigenfreq_constraint",
@@ -377,6 +389,8 @@ __all__ = [
     "newmark_modal_adjoint_backward",
     "parse_surface_mesh_bytes",
     "predict_and_correct_pcg",
+    "probe_hardware_profile",
+    "recommend_solvers",
     "register_pasteljet_colormap",
     "resolve_pgd_preset",
     "resolve_smart_solver_plan",
