@@ -1,4 +1,4 @@
-# Warp + `pyFANTOM` 초저메모리 통합 전략 및 Adaptive Solver Advisor (`v3.27.0`)
+# Warp + `pyFANTOM` 초저메모리 통합 전략 및 Adaptive Solver Advisor (`v3.28.0`)
 
 본 문서는 `WHT-HTO`에서 **NVIDIA Warp (`warp-lang 1.20.1`)**의 고속 GPU/CPU 커널·비정형 `warp.fem` 역량과 **`pyFANTOM` (`ahnobari/pyFANTOM`, Nobari et al.)**의 초저메모리(Matrix-Free Level 0 + Level 1+ Galerkin $P^T K P$ + W-Cycle) 철학을 충돌 없이 흡수하기 위한 **아키텍처·사용·지원 전략 및 `Phase W1~W4` 로드맵**을 정의합니다.
 
@@ -44,7 +44,36 @@
 
 | 단계 | 핵심 구현 목표 | CPU PC 즉시 검증 | 완료 기준 (Exit Gate) |
 | :--- | :--- | :---: | :--- |
-| **`Phase W1`** *(우선)* | **Hybrid-GMG (`pyFANTOM` 흡수) + Device-Resident Gather**: `(i,j,k)` 암묵적 인덱스 Node-Centric Gather `@wp.kernel` (`edofs 0 B`, `atomic_add 0회`), `GMGConfig(coarse_operator="arithmetic"\|"galerkin", cycle="v"\|"w")`, 최하위 `PyPARDISO`, 호스트 복사 `1회/풀이` | **O (가능)** | NumPy `< 1e-12`, V/W-Cycle 대칭성 `< 1e-12`, `+ITD` 누설 `0.0`, 수렴 `0/1 TO` 반복수 개선 실측 |
-| **`Phase W2`** | **`warp.fem` FP64 비정형 솔버 (`warp_fem_solver.py`)**: `Tetmesh` / `Hexmesh` / `Grid3D` + `BsrMatrix` + `CG/FSAI/MultiRHSOperator` + `TemporaryStore` 명시 해제 → Advisor `warp_fem_bsr` 자동 `READY` 승격 | **O (가능)** | `HiDeNNFEMSolver3D` & `Kratos 10.4.4` `< 1e-11`, FD 민감도 `< 1e-6`, 피크 메모리 측정 |
+| **`Phase W1`** *(완료, `v3.28.0`)* | **Hybrid-GMG (`pyFANTOM` 흡수) + Device-Resident Gather**: `(i,j,k)` 암묵적 인덱스 Node-Centric Gather `@wp.kernel` (`edofs 0 B`, `atomic_add 0회`), `GMGConfig(coarse_operator="galerkin"\|"arithmetic", cycle="v"\|"w", prefer_pardiso_coarse=True)`, 최하위 `PyPARDISO (mtype=2)`, Device-Resident 버퍼(호스트 복사 `1회/풀이`) | **O (완료)** | Gather `1.88~1.93e-16`, Galerkin `< 1e-13`, V/W 대칭 `< 1e-12`, `+ITD` 누설 `0.0`, `32×12×12 sharp01` `1,928→252it(4.92s)` / `Gal-W 239it` |
+| **`Phase W2`** *(다음)* | **`warp.fem` FP64 비정형 솔버 (`warp_fem_solver.py`)**: `Tetmesh` / `Hexmesh` / `Grid3D` + `BsrMatrix` + `CG/FSAI/MultiRHSOperator` + `TemporaryStore` 명시 해제 → Advisor `warp_fem_bsr` 자동 `READY` 승격 | **O (가능)** | `HiDeNNFEMSolver3D` & `Kratos 10.4.4` `< 1e-11`, FD 민감도 `< 1e-6`, 피크 메모리 측정 |
 | **`Phase W3`** | **저메모리 최적화/필터 & `AdaptiveNanogrid`**: `Tape-Free` 해석적 민감도 + `Langelaar AM`/`Helmholtz` Warp 커널 + 저채움 CAD(`fill<45%`)용 `AdaptiveNanogrid` | **O (가능)** | 필터 FD `< 1e-6`, CPU 필터 `< 1e-12`, 저채움 CAD 메모리 절감 실측 |
 | **`Phase W4`** | **GPU PC 이식 실측 & 극한 튜닝**: `FP32` 전처리기 + `FP64` 외곽 PCG, CUDA Graph 캡처, `1M~8M+` 요소 VRAM/속도 실측 (선택적 `pyFANTOM` 1:1 대조) | **GPU PC 필요** | `@pytest.mark.cuda` 전수 통과, `u` 오차 `< 1e-6`, `O(N)` 스케일링 실측 |
+
+---
+
+## 5. `Phase W1` 실측 벤치마크 결과 (`v3.28.0`, CPU-Only, `pcg_tol=1e-7`, `tracemalloc`)
+
+| 격자 / 조건 | 솔버 | `pcg_iters` | 시간 (`s`) | `rel_res` | `err vs BJ` | `peak (MB)` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `16×8×8 (4,131)` uniform | `BJ` | `102` | `0.065` | `8.27e-08` | `0.00e+00` | `0.99` |
+| `16×8×8 (4,131)` uniform | `GMG-Arith-V` | `12` | `0.948`* | `6.73e-08` | `3.46e-10` | `1.33` |
+| `16×8×8 (4,131)` uniform | `GMG-Gal-V` | `12` | `0.175` | `6.73e-08` | `3.46e-10` | `3.86` |
+| `16×8×8 (4,131)` uniform | `GMG-Gal-W` | **`10`** | `0.161` | `9.54e-08` | `3.88e-10` | `3.86` |
+| `16×8×8 (4,131)` sharp `0/1` (`1e-6`) | `BJ` | `387` | `0.214` | `9.58e-08` | `0.00e+00` | `0.98` |
+| `16×8×8 (4,131)` sharp `0/1` (`1e-6`) | `GMG-Arith-V` | `80` | `0.503` | `6.34e-08` | `5.03e-10` | `1.32` |
+| `16×8×8 (4,131)` sharp `0/1` (`1e-6`) | `GMG-Gal-V` | **`74`** | `0.435` | `9.15e-08` | `5.78e-10` | `3.95` |
+| `16×8×8 (4,131)` sharp `0/1` (`1e-6`) | `GMG-Gal-W` | **`68`** | `0.651` | `7.71e-08` | `8.49e-10` | `3.95` |
+| `32×12×12 (16,731)` uniform | `BJ` | `185` | `0.516` | `8.72e-08` | `0.00e+00` | `4.10` |
+| `32×12×12 (16,731)` uniform | `GMG-Arith-V` | `14` | `0.448` | `8.91e-08` | `1.99e-10` | `4.74` |
+| `32×12×12 (16,731)` uniform | `GMG-Gal-V` | `14` | `0.573` | `8.91e-08` | `1.99e-10` | `14.74` |
+| `32×12×12 (16,731)` uniform | `GMG-Gal-W` | **`10`** | `0.899` | `6.83e-08` | `1.74e-10` | `14.74` |
+| `32×12×12 (16,731)` sharp `0/1` (`1e-6`) | `BJ` | `1,928` | `6.314` | `9.81e-08` | `0.00e+00` | `4.10` |
+| `32×12×12 (16,731)` sharp `0/1` (`1e-6`) | `GMG-Arith-V` | `263` | `6.101` | `9.04e-08` | `3.99e-08` | `4.85` |
+| `32×12×12 (16,731)` sharp `0/1` (`1e-6`) | `GMG-Gal-V` | **`252`** | **`4.918`** | `7.82e-08` | `2.05e-08` | `15.18` |
+| `32×12×12 (16,731)` sharp `0/1` (`1e-6`) | `GMG-Gal-W` | **`239`** | `8.473` | `7.90e-08` | `6.23e-08` | `15.18` |
+
+> `*` 첫 호출 시 `mkl_rt`/`PyPARDISO` 1회 초기화 시간 포함.
+> **정직한 트레이드오프 요약**:
+> - `Warp Node-Centric Gather`는 `edofs` 배열과 `wp.atomic_add`를 0으로 만들면서 **`1.88e-16`~`1.93e-16`** 기계 정밀도로 `matvec`와 일치합니다.
+> - **`32×12×12 sharp01` (`16,731 DoF`)**에서 기본값 **`GMG-Gal-V`**가 `BJ`(`6.314s → 4.918s`, `1.28×`)와 `GMG-Arith-V`(`6.101s → 4.918s`, `1.24×`) 모두를 반복수·시간에서 앞섰으며, 최하위 직접해는 **`PyPARDISO (mtype=2)`**가 자동 선택되었습니다.
+> - `GMG-Gal-W`는 반복수를 추가로 줄이지만(`1,928→239`, uniform `185→10`), CPU에서는 조대 격자 재스윕 오버헤드로 `Gal-V`보다 느리고 Level 1+ 명시 CSR 때문에 피크 메모리가 `4.85 → 15.18 MB`로 상승합니다(단 Level 0 `K_0`는 여전히 `0 B`).

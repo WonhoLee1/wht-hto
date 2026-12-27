@@ -471,3 +471,19 @@
   4. `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` 신설 (`Phase W1~W4`).
   5. `tests/test_solver_advisor.py` 신설.
 - **문서 동기화**: `docs/MASTER_PLAN_PRD_TDD.md` (`F-24 Done`, `Phase W0~W4`), `AGENTS.md`, `README.md`.
+
+
+---
+
+### Turn 72 — `2026-12-27` (`v3.28.0`: Phase W1 Hybrid-GMG — `pyFANTOM` 흡수 + Warp Gather + Device-Resident)
+- **사용자 요청**: `Phase W1` 이어서 진행.
+- **구현 내용**:
+  1. `src/wht_hto/backends/warp_gmg_kernels.py` & `backends/__init__.py`: `_gmg_h8_matvec_gather_kernel` / `h8_matvec_gather_warp` (무-`edofs`, 무-`atomic_add`, `(i,j,k)` 암묵적 Gather) + device-resident 5종 커널(`_gmg_csr_matvec_kernel`, `_gmg_scale_mask_kernel`, `_gmg_residual_mask_kernel`, `_gmg_axpy_mask_kernel`, `_gmg_prolong_add_3d_kernel`).
+  2. `src/wht_hto/solvers/gmg_preconditioner.py`: `GMGConfig(coarse_operator="galerkin"|"arithmetic", cycle="v"|"w", prefer_pardiso_coarse=True)`, Level-0-matrix-free 매크로 요소 Galerkin 조립(`_build_galerkin_level1_csr`), `l>=1` 희소 $P^T A P$, CSR 3×3 Block-Jacobi, 최하위 `factorize_sparse` (`PyPARDISO mtype=2` → `splu`, RBM 가드), `close()`/`__del__()`, Device-Resident `_cycle_warp()` (`1 H2D + 1 D2H`).
+  3. `tests/test_gmg_preconditioner.py`: +3건 (Gather 전형상, Galerkin 대수 항등식 `< 1e-13`·V/W SPD·Warp 정합, `sharp01` 개선 + `PyPARDISO`).
+  4. `src/wht_hto/solvers/solver_advisor.py` 실측 근거 갱신.
+- **실측 핵심**:
+  - Warp Gather 정합: `16×8×8` **`1.88e-16`**, `32×12×12` **`1.93e-16`**, 최하위 `coarse_backend=pypardiso`.
+  - `32×12×12 sharp01` (`16,731 DoF`, `1e-6`, `tol=1e-7`): `BJ 1,928it(6.314s)` → `GMG-Arith-V 263it(6.101s)` → **`GMG-Gal-V 252it(4.918s, 1.28×, 15.18 MB)`** / `GMG-Gal-W 239it(8.473s)`.
+  - `16×8×8 uniform`: `BJ 102it(0.065s)` → `GMG-Gal-V 12it(0.175s)` / `GMG-Gal-W 10it(0.161s)`.
+- **문서 동기화**: `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md`, `docs/GPU_GMG_PORTING_GUIDE.md`, `docs/MASTER_PLAN_PRD_TDD.md`, `AGENTS.md`, `README.md`.

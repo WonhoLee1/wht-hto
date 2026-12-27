@@ -1,4 +1,4 @@
-# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.26.1`)
+# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.28.0`)
 
 본 문서는 `WHT-HTO`의 **`Track A+PC+RB` / `Track A+PC+RB+ITD`** 선형 솔버에 탑재된 **FP64 Matrix-Free 3D Geometric Multigrid (GMG) V-cycle 전처리기**와 **NVIDIA Warp CPU/CUDA 커널**을 추후 NVIDIA GPU(CUDA) 환경으로 옮겨 극한 성능($O(N)$ 확장성, `1M~30M+ DoF`)으로 보강하기 위한 실전 가이드입니다.
 
@@ -66,8 +66,10 @@
    ```
 3. **병목 계측**: `wp.ScopedTimer("step", synchronize=True)`로 **Host↔Device 복사 시간** vs **실제 커널 시간**을 분리 기록합니다. (현재 래퍼는 교육·안전성 우선 구조라 매 스텝 `wp.array(...).numpy()` 왕복이 포함됨 → Phase G2에서 제거!)
 
-### Phase G2 — Atomic-Free Node-Centric Gather 커널 & Device-Resident 버퍼
-**핵심 병목**: `warp_gmg_kernels.py::_gmg_h8_matvec_elem_kernel`의 `wp.atomic_add` 경합 및 매 V-cycle 레벨 호출 시 CPU↔GPU 메모리 왕복.
+### Phase G2 — Atomic-Free Node-Centric Gather 커널 & Device-Resident 버퍼 *(완료 — `v3.28.0 / Phase W1`)*
+> **구현 완료**: `src/wht_hto/backends/warp_gmg_kernels.py`에 `_gmg_h8_matvec_gather_kernel`(무-`edofs`, 무-`atomic_add`, 정합 `1.88e-16~1.93e-16`) 및 `_gmg_csr_matvec_kernel`/`_gmg_scale_mask_kernel`/`_gmg_residual_mask_kernel`/`_gmg_axpy_mask_kernel`/`_gmg_prolong_add_3d_kernel`을 추가했고, `src/wht_hto/solvers/gmg_preconditioner.py`에 Level 1+ Galerkin $P^T K P$, `V/W-Cycle`, 최하위 `PyPARDISO (mtype=2)`, 및 persistent device-resident 버퍼(`apply()`당 `1 H2D + 1 D2H`)를 완료했습니다. GPU 장비 이식 시에는 최외곽 PCG까지 GPU 상주로 확장하면 Host 동기화를 수렴 스칼라 1개로 줄일 수 있습니다.
+
+**원 설계 메모**: `warp_gmg_kernels.py::_gmg_h8_matvec_elem_kernel`의 `wp.atomic_add` 경합 및 매 V-cycle 레벨 호출 시 CPU↔GPU 메모리 왕복.
 
 1. **Node-Centric Gather 커널 신설** (`src/wht_hto/backends/warp_gmg_kernels.py`):
    - 스레드 1개 = 절점 `n = (ix, iy, iz)` 1개.

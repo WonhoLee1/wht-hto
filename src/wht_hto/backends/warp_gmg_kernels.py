@@ -4,12 +4,13 @@ All kernels run cleanly on Warp ``"cpu"`` today and compile directly to NVIDIA C
 (``"cuda:0"``) with zero code changes when deployed on a GPU host. When ``warp-lang`` is
 unavailable, every wrapper falls back transparently to exact FP64 NumPy execution.
 
-Future GPU-host optimization roadmap (see ``docs/GPU_GMG_PORTING_GUIDE.md``):
-- TODO(GPU Phase G2): Replace ``_gmg_h8_matvec_elem_kernel`` ``wp.atomic_add`` scatter with
-  an atomic-free node-centric gather kernel and keep level buffers resident on device.
-- TODO(GPU Phase G3): Add mixed-precision FP32 V-cycle smoothing/transfer buffers feeding
-  the FP64 outer PCG loop to double GPU memory bandwidth.
-- TODO(GPU Phase G4): Capture the entire GMG V-cycle kernel sequence in a CUDA Graph
+Optimization status (see ``docs/WARP_PYFANTOM_MEMORY_STRATEGY.md`` & ``docs/GPU_GMG_PORTING_GUIDE.md``):
+- Phase G2 / W1 (DONE): Atomic-free, zero-``edofs`` node-centric H8 gather kernel
+  (``_gmg_h8_matvec_gather_kernel``) plus device-resident CSR matvec, mask, residual,
+  AXPY, and prolong-add kernels eliminating per-level host copies inside the cycle.
+- TODO(GPU Phase G3 / W4): Add mixed-precision FP32 V/W-cycle smoothing/transfer buffers
+  feeding the FP64 outer PCG loop to double GPU memory bandwidth.
+- TODO(GPU Phase G4 / W4): Capture the entire GMG V/W-cycle kernel sequence in a CUDA Graph
   (``wp.capture_begin`` / ``wp.capture_end``) to eliminate per-level launch latency.
 """
 from __future__ import annotations
@@ -209,11 +210,10 @@ if HAS_WARP:
         edofs_flat: wp.array(dtype=wp.int32),
         out_flat: wp.array(dtype=wp.float64),
     ):
-        """Matrix-free H8 element-by-element matvec (FP64, atomic scatter).
+        """Matrix-free H8 element-by-element matvec (FP64, legacy atomic scatter).
 
-        TODO(GPU Phase G2): Replace ``wp.atomic_add`` with an atomic-free node-centric gather
-        kernel (each node thread sums contributions from its <= 8 adjacent H8 elements).
-        TODO(GPU Phase G3): Add FP32 V-cycle variant feeding outer FP64 PCG.
+        Retained for backward compatibility; prefer ``_gmg_h8_matvec_gather_kernel``
+        (atomic-free, zero-``edofs`` node-centric gather) for Phase W1+ / GPU execution.
         """
         e = wp.tid()
         ee = e_elem[e]
@@ -225,6 +225,239 @@ if HAS_WARP:
                 acc += ke_flat[row_base + j] * u_flat[edofs_flat[ebase + j]]
             dof_i = edofs_flat[ebase + i]
             wp.atomic_add(out_flat, dof_i, ee * acc)
+
+    @wp.kernel
+    def _gmg_h8_matvec_gather_kernel(
+        u_flat: wp.array(dtype=wp.float64),
+        e_elem: wp.array(dtype=wp.float64),
+        ke_flat: wp.array(dtype=wp.float64),
+        out_flat: wp.array(dtype=wp.float64),
+        nx: wp.int32,
+        ny: wp.int32,
+        nz: wp.int32,
+    ):
+        """Atomic-free, zero-``edofs`` node-centric H8 elasticity matvec (FP64).
+
+        One thread per grid node ``tid`` gathers contributions from up to 8 adjacent
+        H8 elements using implicit ``(i, j, k)`` indexing (deterministic summation,
+        zero global stiffness ``K``, zero ``edofs`` array, zero ``wp.atomic_add``).
+        """
+        tid = wp.tid()
+        nny = ny + 1
+        nnz = nz + 1
+        nyz = nny * nnz
+        ix = tid // nyz
+        rem = tid - ix * nyz
+        iy = rem // nnz
+        iz = rem - iy * nnz
+
+        y0 = wp.float64(0.0)
+        y1 = wp.float64(0.0)
+        y2 = wp.float64(0.0)
+
+        for lx in range(2):
+            ex = ix - lx
+            if ex < 0 or ex >= nx:
+                continue
+            for ly in range(2):
+                ey = iy - ly
+                if ey < 0 or ey >= ny:
+                    continue
+                for lz in range(2):
+                    ez = iz - lz
+                    if ez < 0 or ez >= nz:
+                        continue
+                    ee = e_elem[ex * (ny * nz) + ey * nz + ez]
+                    a_self = 4 * lx + 2 * ly + lz
+                    r0 = 3 * a_self
+                    rb0 = 24 * r0
+                    rb1 = rb0 + 24
+                    rb2 = rb0 + 48
+                    loc0 = wp.float64(0.0)
+                    loc1 = wp.float64(0.0)
+                    loc2 = wp.float64(0.0)
+                    for jx in range(2):
+                        nx_nb = ex + jx
+                        for jy in range(2):
+                            ny_nb = ey + jy
+                            for jz in range(2):
+                                nz_nb = ez + jz
+                                b_loc = 4 * jx + 2 * jy + jz
+                                c0 = 3 * b_loc
+                                nb_dof = 3 * (nx_nb * nyz + ny_nb * nnz + nz_nb)
+                                u0 = u_flat[nb_dof + 0]
+                                u1 = u_flat[nb_dof + 1]
+                                u2 = u_flat[nb_dof + 2]
+                                loc0 += (
+                                    ke_flat[rb0 + c0 + 0] * u0
+                                    + ke_flat[rb0 + c0 + 1] * u1
+                                    + ke_flat[rb0 + c0 + 2] * u2
+                                )
+                                loc1 += (
+                                    ke_flat[rb1 + c0 + 0] * u0
+                                    + ke_flat[rb1 + c0 + 1] * u1
+                                    + ke_flat[rb1 + c0 + 2] * u2
+                                )
+                                loc2 += (
+                                    ke_flat[rb2 + c0 + 0] * u0
+                                    + ke_flat[rb2 + c0 + 1] * u1
+                                    + ke_flat[rb2 + c0 + 2] * u2
+                                )
+                    y0 += ee * loc0
+                    y1 += ee * loc1
+                    y2 += ee * loc2
+
+        out_base = 3 * tid
+        out_flat[out_base + 0] = y0
+        out_flat[out_base + 1] = y1
+        out_flat[out_base + 2] = y2
+
+    @wp.kernel
+    def _gmg_csr_matvec_kernel(
+        indptr: wp.array(dtype=wp.int32),
+        indices: wp.array(dtype=wp.int32),
+        data: wp.array(dtype=wp.float64),
+        x: wp.array(dtype=wp.float64),
+        y: wp.array(dtype=wp.float64),
+    ):
+        """Device-resident FP64 CSR matvec ``y = A x`` for Level 1+ Galerkin operators."""
+        row = wp.tid()
+        start = indptr[row]
+        end = indptr[row + 1]
+        acc = wp.float64(0.0)
+        for k in range(start, end):
+            acc += data[k] * x[indices[k]]
+        y[row] = acc
+
+    @wp.kernel
+    def _gmg_scale_mask_kernel(
+        x_in: wp.array(dtype=wp.float64),
+        phi_flat: wp.array(dtype=wp.float64),
+        active_mask: wp.array(dtype=wp.int32),
+        x_out: wp.array(dtype=wp.float64),
+        use_phi: wp.int32,
+    ):
+        """Apply optional ``+ITD`` ``phi_flat`` scaling and zero inactive DOFs on device."""
+        i = wp.tid()
+        if active_mask[i] != 0:
+            if use_phi != 0:
+                x_out[i] = x_in[i] * phi_flat[i]
+            else:
+                x_out[i] = x_in[i]
+        else:
+            x_out[i] = wp.float64(0.0)
+
+    @wp.kernel
+    def _gmg_residual_mask_kernel(
+        b_in: wp.array(dtype=wp.float64),
+        au_in: wp.array(dtype=wp.float64),
+        active_mask: wp.array(dtype=wp.int32),
+        r_out: wp.array(dtype=wp.float64),
+    ):
+        """Compute masked residual ``r = b - A u`` on device (0.0 on inactive DOFs)."""
+        i = wp.tid()
+        if active_mask[i] != 0:
+            r_out[i] = b_in[i] - au_in[i]
+        else:
+            r_out[i] = wp.float64(0.0)
+
+    @wp.kernel
+    def _gmg_axpy_mask_kernel(
+        y_io: wp.array(dtype=wp.float64),
+        x_in: wp.array(dtype=wp.float64),
+        active_mask: wp.array(dtype=wp.int32),
+        alpha: wp.float64,
+    ):
+        """In-place masked AXPY ``y <- y + alpha * x`` on device (0.0 on inactive DOFs)."""
+        i = wp.tid()
+        if active_mask[i] != 0:
+            y_io[i] = y_io[i] + alpha * x_in[i]
+        else:
+            y_io[i] = wp.float64(0.0)
+
+    @wp.kernel
+    def _gmg_prolong_add_3d_kernel(
+        u_c: wp.array(dtype=wp.float64),
+        u_f_io: wp.array(dtype=wp.float64),
+        active_f: wp.array(dtype=wp.int32),
+        ncx: wp.int32,
+        ncy: wp.int32,
+        ncz: wp.int32,
+        nfx: wp.int32,
+        nfy: wp.int32,
+        nfz: wp.int32,
+        cx_flag: wp.int32,
+        cy_flag: wp.int32,
+        cz_flag: wp.int32,
+    ):
+        """In-place masked 3D separable trilinear prolongation ``u_f <- u_f + P u_c`` (atomic-free)."""
+        tid = wp.tid()
+        fyz = nfy * nfz
+        ix = tid // fyz
+        rem = tid - ix * fyz
+        iy = rem // nfz
+        iz = rem - iy * nfz
+
+        if cx_flag != 0:
+            ix0 = ix // 2
+            ix1 = ix0 + (ix - 2 * ix0)
+            wx1 = wp.float64(0.5) * wp.float64(ix - 2 * ix0)
+        else:
+            ix0 = ix
+            ix1 = ix
+            wx1 = wp.float64(0.0)
+        wx0 = wp.float64(1.0) - wx1
+
+        if cy_flag != 0:
+            iy0 = iy // 2
+            iy1 = iy0 + (iy - 2 * iy0)
+            wy1 = wp.float64(0.5) * wp.float64(iy - 2 * iy0)
+        else:
+            iy0 = iy
+            iy1 = iy
+            wy1 = wp.float64(0.0)
+        wy0 = wp.float64(1.0) - wy1
+
+        if cz_flag != 0:
+            iz0 = iz // 2
+            iz1 = iz0 + (iz - 2 * iz0)
+            wz1 = wp.float64(0.5) * wp.float64(iz - 2 * iz0)
+        else:
+            iz0 = iz
+            iz1 = iz
+            wz1 = wp.float64(0.0)
+        wz0 = wp.float64(1.0) - wz1
+
+        if ix1 >= ncx:
+            ix1 = ncx - 1
+        if iy1 >= ncy:
+            iy1 = ncy - 1
+        if iz1 >= ncz:
+            iz1 = ncz - 1
+
+        cyz = ncy * ncz
+        fbase = 3 * tid
+        for comp in range(3):
+            if active_f[fbase + comp] == 0:
+                u_f_io[fbase + comp] = wp.float64(0.0)
+                continue
+            v = wp.float64(0.0)
+            v += (wx0 * wy0 * wz0) * u_c[3 * (ix0 * cyz + iy0 * ncz + iz0) + comp]
+            if cz_flag != 0 and iz1 != iz0:
+                v += (wx0 * wy0 * wz1) * u_c[3 * (ix0 * cyz + iy0 * ncz + iz1) + comp]
+            if cy_flag != 0 and iy1 != iy0:
+                v += (wx0 * wy1 * wz0) * u_c[3 * (ix0 * cyz + iy1 * ncz + iz0) + comp]
+                if cz_flag != 0 and iz1 != iz0:
+                    v += (wx0 * wy1 * wz1) * u_c[3 * (ix0 * cyz + iy1 * ncz + iz1) + comp]
+            if cx_flag != 0 and ix1 != ix0:
+                v += (wx1 * wy0 * wz0) * u_c[3 * (ix1 * cyz + iy0 * ncz + iz0) + comp]
+                if cz_flag != 0 and iz1 != iz0:
+                    v += (wx1 * wy0 * wz1) * u_c[3 * (ix1 * cyz + iy0 * ncz + iz1) + comp]
+                if cy_flag != 0 and iy1 != iy0:
+                    v += (wx1 * wy1 * wz0) * u_c[3 * (ix1 * cyz + iy1 * ncz + iz0) + comp]
+                    if cz_flag != 0 and iz1 != iz0:
+                        v += (wx1 * wy1 * wz1) * u_c[3 * (ix1 * cyz + iy1 * ncz + iz1) + comp]
+            u_f_io[fbase + comp] = u_f_io[fbase + comp] + v
 
 
 def damped_block_jacobi_step_warp(
@@ -377,6 +610,72 @@ def h8_matvec_warp(
         _gmg_h8_matvec_elem_kernel,
         dim=int(e_arr.size),
         inputs=[wp_u, wp_e, wp_ke, wp_ed, wp_out],
+        device=dev,
+    )
+    return wp_out.numpy()
+
+
+def h8_matvec_gather_warp(
+    u_flat: np.ndarray,
+    e_elem: np.ndarray,
+    ke_h8_24: np.ndarray,
+    nx: int,
+    ny: int,
+    nz: int,
+    device: str = "cpu",
+) -> np.ndarray:
+    """Apply atomic-free, zero-``edofs`` node-centric H8 matvec on Warp CPU/CUDA.
+
+    Falls back to an equivalent implicit-indexing NumPy loop when ``warp-lang`` is
+    not installed. Zero ``edofs`` array and zero ``wp.atomic_add`` calls.
+
+    Args:
+        u_flat: Global nodal displacement vector ``(3 * (nx+1)*(ny+1)*(nz+1),)`` in FP64.
+        e_elem: Element stiffness field ``(nx * ny * nz,)`` or ``(nx, ny, nz)`` in FP64.
+        ke_h8_24: Unit 24x24 H8 stiffness matrix in FP64.
+        nx: Element count along X.
+        ny: Element count along Y.
+        nz: Element count along Z.
+        device: Warp target device (``"cpu"`` or ``"cuda:0"``).
+    """
+    nx_i, ny_i, nz_i = int(nx), int(ny), int(nz)
+    nny, nnz = ny_i + 1, nz_i + 1
+    n_nodes = (nx_i + 1) * nny * nnz
+    u_arr = np.ascontiguousarray(u_flat, dtype=np.float64).ravel()
+    e_arr = np.ascontiguousarray(e_elem, dtype=np.float64).ravel()
+    ke_arr = np.ascontiguousarray(ke_h8_24, dtype=np.float64).reshape(24, 24)
+    if u_arr.size != 3 * n_nodes:
+        raise ValueError(f"Expected u_flat size {3 * n_nodes}, got {u_arr.size}.")
+    if e_arr.size != nx_i * ny_i * nz_i:
+        raise ValueError(f"Expected e_elem size {nx_i * ny_i * nz_i}, got {e_arr.size}.")
+
+    if not HAS_WARP:
+        u4 = u_arr.reshape(nx_i + 1, nny, nnz, 3)
+        e3 = e_arr.reshape(nx_i, ny_i, nz_i)
+        out4 = np.zeros_like(u4)
+        ue = np.empty((nx_i, ny_i, nz_i, 24), dtype=np.float64)
+        for lx in range(2):
+            for ly in range(2):
+                for lz in range(2):
+                    a = 4 * lx + 2 * ly + lz
+                    ue[:, :, :, 3 * a : 3 * a + 3] = u4[lx : lx + nx_i, ly : ly + ny_i, lz : lz + nz_i, :]
+        fe = (ue @ ke_arr.T) * e3[:, :, :, None]
+        for lx in range(2):
+            for ly in range(2):
+                for lz in range(2):
+                    a = 4 * lx + 2 * ly + lz
+                    out4[lx : lx + nx_i, ly : ly + ny_i, lz : lz + nz_i, :] += fe[:, :, :, 3 * a : 3 * a + 3]
+        return out4.ravel()
+
+    dev = ensure_warp_initialized(device)
+    wp_u = wp.array(u_arr, dtype=wp.float64, device=dev)
+    wp_e = wp.array(e_arr, dtype=wp.float64, device=dev)
+    wp_ke = wp.array(ke_arr.ravel(), dtype=wp.float64, device=dev)
+    wp_out = wp.zeros(3 * n_nodes, dtype=wp.float64, device=dev)
+    wp.launch(
+        _gmg_h8_matvec_gather_kernel,
+        dim=n_nodes,
+        inputs=[wp_u, wp_e, wp_ke, wp_out, nx_i, ny_i, nz_i],
         device=dev,
     )
     return wp_out.numpy()

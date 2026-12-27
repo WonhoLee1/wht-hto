@@ -1,34 +1,54 @@
-"""Matrix-Free 3D Geometric Multigrid (GMG) V-cycle preconditioner in strict FP64.
+"""Hybrid Matrix-Free 3D Geometric Multigrid (GMG) V/W-cycle preconditioner in strict FP64.
 
-Designed as an O(N) drop-in SPD preconditioner for ``solve_hybrid_pgd_pcg`` and
-``solve_itd_blended_pcg`` (zero 3D global stiffness matrix on fine levels). Supports:
-- Semi-coarsening along even axes ``n >= 2 * min_coarse_elems``
-- Exact separable 3D trilinear prolongation ``P`` and algebraic adjoint restriction ``R = P^T``
-- Standard Dirichlet ``fixed_mask`` and ``+ITD`` SDF blending ``phi_3d`` hierarchies
-- Deterministic power-iteration damping ``omega_eff`` guaranteeing SPD V-cycle symmetry
-- Exact sparse direct LU only on the tiny coarsest level (``n_dof_L <= max_coarse_dof``)
-- Optional NVIDIA Warp CPU/CUDA kernel dispatch via ``warp_gmg_kernels.py``
+Absorbs pyFANTOM's ultra-low-memory hierarchy into WHT-HTO's NVIDIA Warp runtime:
+- **Level 0 (Finest)**: Zero 3D global stiffness matrix ``K_0``; implicit ``(i,j,k)``
+  atomic-free, zero-``edofs`` node-centric H8 gather kernel on Warp CPU/CUDA.
+- **Level 1+ (Coarse)**: Choice of ``coarse_operator="galerkin"`` (default, exact
+  Level-0-matrix-free macro-element ``P_0^T K_0 P_0`` + sparse ``P_l^T A_l P_l``)
+  or ``"arithmetic"`` (legacy element stiffness averaging).
+- **Cycle**: Symmetric SPD ``cycle="v"`` (default) or ``cycle="w"`` (Galerkin-only)
+  with deterministic A-Rayleigh power-iteration damping ``omega_eff``.
+- **Coarsest Level**: Equilibrated ``factorize_sparse`` (**PyPARDISO ``mtype=2``**
+  with automatic ``scipy.sparse.linalg.splu`` fallback) guarded against RBM/singularity.
+- **Device-Resident Warp Execution**: Persistent device buffers eliminate per-level
+  host-device copies inside the V/W-cycle (1 H2D + 1 D2H per ``apply()`` call).
 
-See ``docs/GPU_GMG_PORTING_GUIDE.md`` for GPU Phases G1–G4 (atomic-free gather, FP32
-V-cycle mixed precision, and CUDA Graph capture).
+See ``docs/WARP_PYFANTOM_MEMORY_STRATEGY.md`` and ``docs/GPU_GMG_PORTING_GUIDE.md``.
 """
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
-from scipy.sparse import csc_matrix
-from scipy.sparse.linalg import SuperLU, splu
+from scipy.sparse import csc_matrix, csr_matrix, diags
+from scipy.sparse import eye as sp_eye
+from scipy.sparse import kron as sp_kron
 
 from wht_hto.backends.warp_backend import HAS_WARP, ensure_warp_initialized
 from wht_hto.backends.warp_gmg_kernels import (
     damped_block_jacobi_step_warp,
-    h8_matvec_warp,
+    h8_matvec_gather_warp,
     prolong_3d_warp,
     restrict_3d_warp,
 )
 from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
+from wht_hto.solvers.direct_solver import DirectSparseFactor, factorize_sparse
+
+if HAS_WARP:
+    import warp as wp  # type: ignore
+
+    from wht_hto.backends.warp_gmg_kernels import (
+        _gmg_axpy_mask_kernel,
+        _gmg_csr_matvec_kernel,
+        _gmg_damped_block_jacobi_kernel,
+        _gmg_h8_matvec_gather_kernel,
+        _gmg_prolong_add_3d_kernel,
+        _gmg_residual_mask_kernel,
+        _gmg_restrict_3d_kernel,
+        _gmg_scale_mask_kernel,
+    )
 
 
 @dataclass(frozen=True)
@@ -39,6 +59,8 @@ class GMGConfig:
         - Structured H8 grids with ``n_dof >= 16,000`` (CPU) or ``>= 10,000`` (CUDA),
           at least one even axis ``>= 4``, element aspect ratio ``<= 8.0``, and
           ``n_loadcases < 10``. Yields near-constant PCG iterations (``O(N)`` scaling).
+        - Sharp ``0/1`` converged SIMP topologies benefit strongly from the default
+          ``coarse_operator="galerkin"`` (optionally paired with ``cycle="w"``).
 
     When NOT to use GMG (prefer ``block_jacobi`` or ``factorize_sparse`` PyPARDISO):
         - Unstructured CAD ``Tet4``/``Tet10`` meshes
@@ -49,21 +71,26 @@ class GMGConfig:
 
     Examples:
         >>> from wht_hto import GMGConfig, solve_hybrid_pgd_pcg
-        >>> cfg = GMGConfig(n_pre_smooth=2, n_post_smooth=2, omega=0.6, device="auto")
+        >>> cfg = GMGConfig(coarse_operator="galerkin", cycle="w", device="auto")
         >>> sol = solve_hybrid_pgd_pcg(td, E_3d, f_glob, fixed_dofs=fixed,
         ...                            preconditioner="gmg", gmg_config=cfg)
 
     Attributes:
         n_pre_smooth: Number of pre-smoothing damped 3x3 Block-Jacobi sweeps per level.
-        n_post_smooth: Number of post-smoothing sweeps (must equal ``n_pre_smooth`` for SPD V-cycle).
+        n_post_smooth: Number of post-smoothing sweeps (must equal ``n_pre_smooth`` for SPD cycle).
         omega: Upper cap on the smoother damping factor (auto-clamped by power iteration).
         min_coarse_elems: Minimum element count required along an axis to allow coarsening.
         max_levels: Maximum hierarchy depth including the finest level 0.
-        max_coarse_dof: Maximum total DOFs allowed for exact sparse LU on the coarsest level.
-        use_warp_kernels: Dispatch smoothing/transfer/H8 matvec via NVIDIA Warp kernels.
+        max_coarse_dof: Maximum total DOFs allowed for exact sparse direct solve on coarsest level.
+        use_warp_kernels: Dispatch smoothing/transfer/matvec via device-resident Warp kernels.
             Defaults to ``False`` on CPU (NumPy C-contiguous path is faster for small grids)
             and enables automatically when ``device`` resolves to ``"cuda:0"``.
         device: Target compute device (``"cpu"``, ``"cuda"``, or ``"auto"``).
+        coarse_operator: Coarse-grid operator rule: ``"galerkin"`` (default, exact Level-0-matrix-free
+            ``P^T K P`` on Level 1+) or ``"arithmetic"`` (legacy element stiffness averaging).
+        cycle: Multigrid cycle schedule: ``"v"`` (default) or ``"w"`` (requires ``coarse_operator="galerkin"``).
+        prefer_pardiso_coarse: Use Intel MKL ``PyPARDISO (mtype=2)`` for the coarsest direct solve
+            when installed, falling back automatically to ``scipy.sparse.linalg.splu``.
     """
 
     n_pre_smooth: int = 2
@@ -74,6 +101,9 @@ class GMGConfig:
     max_coarse_dof: int = 1200
     use_warp_kernels: bool = False
     device: str = "cpu"
+    coarse_operator: Literal["arithmetic", "galerkin"] = "galerkin"
+    cycle: Literal["v", "w"] = "v"
+    prefer_pardiso_coarse: bool = True
 
     def __post_init__(self) -> None:
         if self.n_pre_smooth < 1 or self.n_post_smooth < 1:
@@ -91,6 +121,16 @@ class GMGConfig:
             raise ValueError(f"max_levels must be >= 1, got {self.max_levels}.")
         if self.max_coarse_dof < 1:
             raise ValueError(f"max_coarse_dof must be >= 1, got {self.max_coarse_dof}.")
+        if self.coarse_operator not in ("arithmetic", "galerkin"):
+            raise ValueError(
+                f"Unsupported coarse_operator={self.coarse_operator!r}; expected 'arithmetic' or 'galerkin'."
+            )
+        if self.cycle not in ("v", "w"):
+            raise ValueError(f"Unsupported cycle={self.cycle!r}; expected 'v' or 'w'.")
+        if self.cycle == "w" and self.coarse_operator != "galerkin":
+            raise ValueError(
+                "W-cycle requires coarse_operator='galerkin' to guarantee SPD symmetry."
+            )
         dev = str(self.device).strip().lower()
         valid_cuda_idx = dev.startswith("cuda:") and dev.split(":", 1)[1].isdigit()
         if dev not in ("cpu", "cuda", "auto") and not valid_cuda_idx:
@@ -101,7 +141,7 @@ class GMGConfig:
 
 @dataclass
 class GMGLevel:
-    """Single geometric multigrid level container in FP64."""
+    """Single geometric multigrid level container in FP64 (with optional device-resident buffers)."""
 
     level: int
     nx: int
@@ -117,9 +157,26 @@ class GMGLevel:
     b_inv: np.ndarray
     omega_eff: float
     coarsen_axes: tuple[bool, bool, bool] | None
-    coarse_lu: SuperLU | None = None
+    galerkin_csr: csr_matrix | None = None
+    coarse_factor: DirectSparseFactor | None = None
+    coarse_backend: str | None = None
     coarse_active_idx: np.ndarray | None = None
     coarse_d_inv: np.ndarray | None = None
+    # Persistent Warp device buffers (populated only when device-resident mode is active)
+    wp_e_elem: Any | None = None
+    wp_ke_flat: Any | None = None
+    wp_csr_indptr: Any | None = None
+    wp_csr_indices: Any | None = None
+    wp_csr_data: Any | None = None
+    wp_b_inv: Any | None = None
+    wp_active_mask: Any | None = None
+    wp_phi_flat: Any | None = None
+    wp_u: Any | None = None
+    wp_b: Any | None = None
+    wp_r: Any | None = None
+    wp_tmp: Any | None = None
+    wp_w_acc: Any | None = None
+    wp_phi_scratch: Any | None = None
 
 
 def prolong_3d_numpy(u_c: np.ndarray, coarsen_axes: tuple[bool, bool, bool]) -> np.ndarray:
@@ -162,7 +219,6 @@ def restrict_3d_numpy(r_f: np.ndarray, coarsen_axes: tuple[bool, bool, bool]) ->
         raise ValueError(f"Coarsened Y axis requires odd fine node count, got {out.shape[1]}.")
     if cz and out.shape[2] % 2 != 1:
         raise ValueError(f"Coarsened Z axis requires odd fine node count, got {out.shape[2]}.")
-    # Exact transpose of (P_z o P_y o P_x) is (P_x^T o P_y^T o P_z^T)
     if cz:
         tmp = out[:, :, 0::2].copy()
         odd = 0.5 * out[:, :, 1::2]
@@ -205,41 +261,217 @@ def _sample_coarsen_nodes(arr_4d: np.ndarray, coarsen_axes: tuple[bool, bool, bo
     return np.ascontiguousarray(arr_4d[sx, sy, sz, :])
 
 
+def _invert_block_diag_3x3(blocks: np.ndarray, active_mask: np.ndarray) -> np.ndarray:
+    """Invert 3x3 nodal stiffness blocks safely with inactive/zero-diagonal sanitization."""
+    n_nodes = blocks.shape[0]
+    b_work = blocks.copy()
+    act_n = active_mask.reshape(n_nodes, 3)
+    diag_vals = np.diagonal(b_work, axis1=1, axis2=2)
+    max_diag = float(np.max(np.abs(diag_vals))) if diag_vals.size else 1.0
+    tol_diag = max(1e-15 * max_diag, 1e-30)
+    for c in range(3):
+        bad = (~act_n[:, c]) | (np.abs(b_work[:, c, c]) <= tol_diag)
+        if np.any(bad):
+            b_work[bad, c, :] = 0.0
+            b_work[bad, :, c] = 0.0
+            b_work[bad, c, c] = 1.0
+    try:
+        b_inv = np.linalg.inv(b_work)
+    except np.linalg.LinAlgError:
+        b_inv = np.zeros_like(b_work)
+        for c in range(3):
+            dc = b_work[:, c, c]
+            b_inv[:, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
+    bad_blk = ~np.all(np.isfinite(b_inv), axis=(1, 2))
+    if np.any(bad_blk):
+        b_inv[bad_blk] = 0.0
+        for c in range(3):
+            dc = b_work[bad_blk, c, c]
+            b_inv[bad_blk, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
+    return np.ascontiguousarray(b_inv, dtype=np.float64)
+
+
 def _build_safe_block_jacobi_inv(
     solver: CHiDeNNTDSolver3D,
     e_3d: np.ndarray,
     active_mask: np.ndarray,
     phi_flat: np.ndarray | None,
 ) -> np.ndarray:
-    """Compute safeguarded 3x3 nodal Block-Jacobi inverse ``B_inv`` for ``A_l``."""
+    """Compute safeguarded 3x3 nodal Block-Jacobi inverse ``B_inv`` for matrix-free ``A_l``."""
     blocks = solver.block_diag_stiffness(e_3d).copy()
     if phi_flat is not None:
         phi_n = phi_flat.reshape(solver.n_nodes, 3)
         blocks = blocks * (phi_n[:, :, None] * phi_n[:, None, :])
-    act_n = active_mask.reshape(solver.n_nodes, 3)
-    diag_vals = np.diagonal(blocks, axis1=1, axis2=2)
-    max_diag = float(np.max(np.abs(diag_vals))) if diag_vals.size else 1.0
+    return _invert_block_diag_3x3(blocks, active_mask)
+
+
+def _build_safe_block_jacobi_inv_from_csr(
+    a_csr: csr_matrix,
+    n_nodes: int,
+    active_mask: np.ndarray,
+) -> np.ndarray:
+    """Extract and invert 3x3 nodal stiffness blocks directly from a Galerkin CSR matrix."""
+    coo = a_csr.tocoo()
+    same_node = (coo.row // 3) == (coo.col // 3)
+    blocks = np.zeros((n_nodes, 3, 3), dtype=np.float64)
+    if np.any(same_node):
+        r_s = coo.row[same_node]
+        c_s = coo.col[same_node]
+        v_s = coo.data[same_node]
+        np.add.at(blocks, (r_s // 3, r_s % 3, c_s % 3), v_s)
+    return _invert_block_diag_3x3(blocks, active_mask)
+
+
+def _cleanup_and_mask_galerkin_csr(
+    a_raw: csr_matrix,
+    active_in: np.ndarray,
+) -> tuple[csr_matrix, np.ndarray]:
+    """Symmetrize, apply active mask ``M A M``, and prune numerically dead diagonal DOFs."""
+    act = np.asarray(active_in, dtype=bool).copy()
+    m_mat = diags(act.astype(np.float64), format="csr", dtype=np.float64)
+    a_c = (m_mat @ a_raw @ m_mat).tocsr()
+    a_c = 0.5 * (a_c + a_c.T)
+    a_c.sum_duplicates()
+    a_c.eliminate_zeros()
+    diag_vals = np.asarray(a_c.diagonal(), dtype=np.float64)
+    max_diag = float(np.max(np.abs(diag_vals[act]))) if np.any(act) else 0.0
     tol_diag = max(1e-15 * max_diag, 1e-30)
-    for c in range(3):
-        bad = (~act_n[:, c]) | (np.abs(blocks[:, c, c]) <= tol_diag)
-        if np.any(bad):
-            blocks[bad, c, :] = 0.0
-            blocks[bad, :, c] = 0.0
-            blocks[bad, c, c] = 1.0
-    try:
-        b_inv = np.linalg.inv(blocks)
-    except np.linalg.LinAlgError:
-        b_inv = np.zeros_like(blocks)
-        for c in range(3):
-            dc = blocks[:, c, c]
-            b_inv[:, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
-    bad_blk = ~np.all(np.isfinite(b_inv), axis=(1, 2))
-    if np.any(bad_blk):
-        b_inv[bad_blk] = 0.0
-        for c in range(3):
-            dc = blocks[bad_blk, c, c]
-            b_inv[bad_blk, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
-    return np.ascontiguousarray(b_inv, dtype=np.float64)
+    dead = act & ((~np.isfinite(diag_vals)) | (diag_vals <= tol_diag))
+    if np.any(dead):
+        act[dead] = False
+        m_mat2 = diags(act.astype(np.float64), format="csr", dtype=np.float64)
+        a_c = (m_mat2 @ a_c @ m_mat2).tocsr()
+        a_c = 0.5 * (a_c + a_c.T)
+        a_c.sum_duplicates()
+        a_c.eliminate_zeros()
+    a_c.sort_indices()
+    return a_c, act
+
+
+def _build_galerkin_level1_csr(
+    solver_f: CHiDeNNTDSolver3D,
+    e_f: np.ndarray,
+    active_0: np.ndarray,
+    phi_0: np.ndarray | None,
+    solver_c: CHiDeNNTDSolver3D,
+    coarsen_axes: tuple[bool, bool, bool],
+    active_1_in: np.ndarray,
+) -> tuple[csr_matrix, np.ndarray]:
+    """Assemble exact Level-1 Galerkin operator ``M_1 P_0^T A_0 P_0 M_1`` WITHOUT building ``K_0``."""
+    assert solver_f._ke_h8_24 is not None and solver_c._edofs_h8 is not None
+    ke_unit = np.asarray(solver_f._ke_h8_24, dtype=np.float64)
+    cx, cy, cz = bool(coarsen_axes[0]), bool(coarsen_axes[1]), bool(coarsen_axes[2])
+
+    p_1d_sub: dict[bool, list[np.ndarray]] = {
+        False: [np.eye(2, dtype=np.float64)],
+        True: [
+            np.array([[1.0, 0.0], [0.5, 0.5]], dtype=np.float64),
+            np.array([[0.5, 0.5], [0.0, 1.0]], dtype=np.float64),
+        ],
+    }
+    px_list, py_list, pz_list = p_1d_sub[cx], p_1d_sub[cy], p_1d_sub[cz]
+
+    w_0 = (
+        np.where(active_0, phi_0, 0.0).astype(np.float64)
+        if phi_0 is not None
+        else active_0.astype(np.float64)
+    )
+    e_3d = np.asarray(e_f, dtype=np.float64).reshape(solver_f.nx, solver_f.ny, solver_f.nz)
+
+    nxc, nyc, nzc = solver_c.nx, solver_c.ny, solver_c.nz
+    n_coarse_elems = solver_c.n_elems
+    ex_grid, ey_grid, ez_grid = np.meshgrid(
+        np.arange(nxc, dtype=np.int64),
+        np.arange(nyc, dtype=np.int64),
+        np.arange(nzc, dtype=np.int64),
+        indexing="ij",
+    )
+    ex_c = ex_grid.ravel()
+    ey_c = ey_grid.ravel()
+    ez_c = ez_grid.ravel()
+
+    nny_f = solver_f.nny
+    nnz_f = solver_f.nnz
+    nyz_f = nny_f * nnz_f
+
+    ke_macro = np.zeros((n_coarse_elems, 24, 24), dtype=np.float64)
+    eye3 = np.eye(3, dtype=np.float64)
+    fine_dofs = np.empty((n_coarse_elems, 24), dtype=np.int64)
+
+    for sx, px_s in enumerate(px_list):
+        ex_f = (2 * ex_c + sx) if cx else ex_c
+        for sy, py_s in enumerate(py_list):
+            ey_f = (2 * ey_c + sy) if cy else ey_c
+            for sz, pz_s in enumerate(pz_list):
+                ez_f = (2 * ez_c + sz) if cz else ez_c
+                p_scalar = np.kron(np.kron(px_s, py_s), pz_s)
+                p_loc = np.kron(p_scalar, eye3)
+                k_child = p_loc.T @ ke_unit @ p_loc
+                e_child = e_3d[ex_f, ey_f, ez_f]
+
+                for lx in range(2):
+                    for ly in range(2):
+                        for lz in range(2):
+                            loc_n = 4 * lx + 2 * ly + lz
+                            fnid = (ex_f + lx) * nyz_f + (ey_f + ly) * nnz_f + (ez_f + lz)
+                            fine_dofs[:, 3 * loc_n + 0] = 3 * fnid + 0
+                            fine_dofs[:, 3 * loc_n + 1] = 3 * fnid + 1
+                            fine_dofs[:, 3 * loc_n + 2] = 3 * fnid + 2
+
+                w_child = w_0[fine_dofs]
+                interior = np.all(w_child == 1.0, axis=1)
+                if np.any(interior):
+                    ke_macro[interior] += e_child[interior, None, None] * k_child[None, :, :]
+                bnd = ~interior
+                if np.any(bnd):
+                    p_eff = w_child[bnd, :, None] * p_loc[None, :, :]
+                    k_eff = np.matmul(np.matmul(p_eff.swapaxes(1, 2), ke_unit), p_eff)
+                    ke_macro[bnd] += e_child[bnd, None, None] * k_eff
+
+    edofs_c = solver_c._edofs_h8
+    rows = np.repeat(edofs_c, 24, axis=1).ravel()
+    cols = np.tile(edofs_c, (1, 24)).ravel()
+    vals = ke_macro.ravel()
+    n_dof_c = 3 * solver_c.n_nodes
+    a_raw = csr_matrix((vals, (rows, cols)), shape=(n_dof_c, n_dof_c), dtype=np.float64)
+    return _cleanup_and_mask_galerkin_csr(a_raw, active_1_in)
+
+
+def _build_1d_prolong_csr(nc: int, coarsen: bool) -> csr_matrix:
+    """Build 1D linear prolongation CSR matrix of shape ``(nf, nc)``."""
+    if not coarsen:
+        return sp_eye(nc, format="csr", dtype=np.float64)
+    nf = 2 * nc - 1
+    even_r = np.arange(0, nf, 2, dtype=np.int64)
+    even_c = np.arange(nc, dtype=np.int64)
+    odd_r = np.arange(1, nf, 2, dtype=np.int64)
+    odd_c0 = np.arange(nc - 1, dtype=np.int64)
+    odd_c1 = odd_c0 + 1
+    rows = np.concatenate([even_r, odd_r, odd_r])
+    cols = np.concatenate([even_c, odd_c0, odd_c1])
+    vals = np.concatenate([
+        np.ones(nc, dtype=np.float64),
+        np.full(nc - 1, 0.5, dtype=np.float64),
+        np.full(nc - 1, 0.5, dtype=np.float64),
+    ])
+    return csr_matrix((vals, (rows, cols)), shape=(nf, nc), dtype=np.float64)
+
+
+def _build_prolong_sparse_matrix(
+    ncx: int,
+    ncy: int,
+    ncz: int,
+    coarsen_axes: tuple[bool, bool, bool],
+) -> csr_matrix:
+    """Build exact 3D vector prolongation CSR matrix ``P_l`` matching :func:`prolong_3d_numpy`."""
+    px = _build_1d_prolong_csr(ncx, bool(coarsen_axes[0]))
+    py = _build_1d_prolong_csr(ncy, bool(coarsen_axes[1]))
+    pz = _build_1d_prolong_csr(ncz, bool(coarsen_axes[2]))
+    return sp_kron(
+        sp_kron(sp_kron(px, py, format="csr"), pz, format="csr"),
+        sp_eye(3, dtype=np.float64, format="csr"),
+        format="csr",
+    )
 
 
 def _assemble_coarse_active_csc(
@@ -250,8 +482,8 @@ def _assemble_coarse_active_csc(
 ) -> tuple[csc_matrix, np.ndarray]:
     """Assemble exact tiny sparse CSC operator on active DOFs for the coarsest H8 level."""
     assert solver._ke_h8_24 is not None and solver._edofs_h8 is not None
-    edofs = solver._edofs_h8  # (n_elems, 24)
-    ke = solver._ke_h8_24  # (24, 24)
+    edofs = solver._edofs_h8
+    ke = solver._ke_h8_24
     e_flat = np.asarray(e_3d, dtype=np.float64).ravel()
     rows = np.repeat(edofs, 24, axis=1).ravel()
     cols = np.tile(edofs, (1, 24)).ravel()
@@ -259,8 +491,6 @@ def _assemble_coarse_active_csc(
     n_dof = 3 * solver.n_nodes
     k_csc = csc_matrix((vals, (rows, cols)), shape=(n_dof, n_dof), dtype=np.float64)
     if phi_flat is not None:
-        from scipy.sparse import diags
-
         p_mat = diags(phi_flat, format="csc", dtype=np.float64)
         k_csc = (p_mat @ k_csc @ p_mat).tocsc()
     act_idx = np.flatnonzero(active_mask)
@@ -270,11 +500,12 @@ def _assemble_coarse_active_csc(
 
 
 class GeometricMultigridPreconditioner3D:
-    """Symmetric SPD Matrix-Free 3D Geometric Multigrid (GMG) V-cycle preconditioner (FP64).
+    """Symmetric SPD Hybrid Matrix-Free 3D Geometric Multigrid (GMG) preconditioner (FP64).
 
-    Builds a semi-coarsening hierarchy from ``solver`` and ``E_3d`` with zero 3D global
-    matrix assembly on fine levels, exact adjoint transfers ``R = P^T``, and safeguarded
-    damped 3x3 Block-Jacobi smoothing suitable for high-contrast SIMP (``1e-9``) and ``+ITD``.
+    Level 0 stays completely matrix-free (zero 3D ``K_0`` assembly) using implicit ``(i,j,k)``
+    node-centric gather on Warp CPU/CUDA. Level 1+ supports exact Galerkin ``P^T K P``
+    (default, with optional ``cycle="w"``) or legacy arithmetic averaging, with equilibrated
+    ``PyPARDISO (mtype=2)`` coarsest-level direct solve (auto fallback to ``scipy.sparse.linalg.splu``).
 
     Usage via high-level API (recommended — automatically enforces safety checks):
         >>> res = prob.solve(vol_frac=0.35, n_iter=20, solver_mode="auto", preconditioner="auto")
@@ -305,6 +536,14 @@ class GeometricMultigridPreconditioner3D:
         self.active_device: str = resolved
         self.use_warp: bool = bool(HAS_WARP and (cfg.use_warp_kernels or resolved.startswith("cuda")))
 
+        # Galerkin macro-element assembly requires exact H8 unit element matrix on Level 0.
+        if cfg.coarse_operator == "galerkin" and solver._ke_h8_24 is None:
+            if cfg.cycle == "w":
+                raise ValueError("W-cycle requires H8 Galerkin coarse operators (use_chidenn=False).")
+            self.effective_coarse_operator: Literal["arithmetic", "galerkin"] = "arithmetic"
+        else:
+            self.effective_coarse_operator = cfg.coarse_operator
+
         e0 = np.ascontiguousarray(E_3d, dtype=np.float64).reshape(solver.nx, solver.ny, solver.nz)
         if phi_3d is not None:
             phi_4d_cur: np.ndarray | None = np.ascontiguousarray(phi_3d, dtype=np.float64).reshape(
@@ -323,6 +562,7 @@ class GeometricMultigridPreconditioner3D:
         self.levels: list[GMGLevel] = []
         cur_solver = solver
         cur_e = e0
+        prev_lvl: GMGLevel | None = None
         for lv in range(cfg.max_levels):
             nx, ny, nz = int(cur_solver.nx), int(cur_solver.ny), int(cur_solver.nz)
             nnx, nny, nnz = int(cur_solver.nnx), int(cur_solver.nny), int(cur_solver.nnz)
@@ -341,8 +581,29 @@ class GeometricMultigridPreconditioner3D:
                 (can_cx, can_cy, can_cz) if (lv < cfg.max_levels - 1 and (can_cx or can_cy or can_cz)) else None
             )
 
-            b_inv = _build_safe_block_jacobi_inv(cur_solver, cur_e, act_mask, phi_flat_cur)
-            omega_eff = self._estimate_safe_omega(cur_solver, cur_e, act_mask, phi_flat_cur, b_inv)
+            galerkin_csr: csr_matrix | None = None
+            if lv >= 1 and self.effective_coarse_operator == "galerkin":
+                assert prev_lvl is not None and prev_lvl.coarsen_axes is not None
+                if lv == 1:
+                    galerkin_csr, act_mask = _build_galerkin_level1_csr(
+                        prev_lvl.solver,
+                        prev_lvl.E_3d,
+                        prev_lvl.active_mask,
+                        prev_lvl.phi_flat,
+                        cur_solver,
+                        prev_lvl.coarsen_axes,
+                        act_mask,
+                    )
+                else:
+                    assert prev_lvl.galerkin_csr is not None
+                    p_l = _build_prolong_sparse_matrix(nnx, nny, nnz, prev_lvl.coarsen_axes)
+                    a_raw = (p_l.T @ prev_lvl.galerkin_csr @ p_l).tocsr()
+                    galerkin_csr, act_mask = _cleanup_and_mask_galerkin_csr(a_raw, act_mask)
+
+            if galerkin_csr is not None:
+                b_inv = _build_safe_block_jacobi_inv_from_csr(galerkin_csr, cur_solver.n_nodes, act_mask)
+            else:
+                b_inv = _build_safe_block_jacobi_inv(cur_solver, cur_e, act_mask, phi_flat_cur)
 
             lvl = GMGLevel(
                 level=lv,
@@ -357,10 +618,14 @@ class GeometricMultigridPreconditioner3D:
                 active_mask=act_mask,
                 phi_flat=phi_flat_cur,
                 b_inv=b_inv,
-                omega_eff=omega_eff,
+                omega_eff=float(cfg.omega),
                 coarsen_axes=coarsen_axes,
+                galerkin_csr=galerkin_csr,
             )
+            # Estimate safe damping AFTER galerkin_csr is attached so operator matches exact level matrix.
+            lvl.omega_eff = self._estimate_safe_omega(lvl)
             self.levels.append(lvl)
+            prev_lvl = lvl
 
             if coarsen_axes is None:
                 break
@@ -385,46 +650,144 @@ class GeometricMultigridPreconditioner3D:
             elif fixed_4d_cur is not None:
                 fixed_4d_cur = _sample_coarsen_nodes(fixed_4d_cur, coarsen_axes)
 
-        # Factorize the coarsest level directly when small, H8 exact, and numerically SPD.
+        # Factorize the coarsest level directly when small, constrained (>= 6 fixed DOFs), and SPD.
         last = self.levels[-1]
         n_dof_last = 3 * last.solver.n_nodes
         n_act_last = int(np.sum(last.active_mask))
-        if n_act_last > 0 and n_dof_last <= cfg.max_coarse_dof and last.solver._ke_h8_24 is not None:
-            a_sub, act_idx = _assemble_coarse_active_csc(last.solver, last.E_3d, last.active_mask, last.phi_flat)
+        if (
+            n_act_last > 0
+            and (n_dof_last - n_act_last) >= 6
+            and n_dof_last <= cfg.max_coarse_dof
+            and (last.galerkin_csr is not None or last.solver._ke_h8_24 is not None)
+        ):
+            if last.galerkin_csr is not None:
+                act_idx = np.flatnonzero(last.active_mask)
+                a_sub = last.galerkin_csr[act_idx][:, act_idx].tocsc()
+            else:
+                a_sub, act_idx = _assemble_coarse_active_csc(
+                    last.solver, last.E_3d, last.active_mask, last.phi_flat
+                )
             diag_a = np.asarray(a_sub.diagonal(), dtype=np.float64)
             if np.all(np.isfinite(diag_a)) and np.all(diag_a > 0.0):
-                from scipy.sparse import diags
-
                 d_inv = 1.0 / np.sqrt(diag_a)
                 d_mat = diags(d_inv, format="csc", dtype=np.float64)
                 a_eq = (d_mat @ a_sub @ d_mat).tocsc()
                 try:
-                    lu_eq = splu(a_eq)
-                    u_diag = np.abs(lu_eq.U.diagonal())
-                    u_max = float(np.max(u_diag)) if u_diag.size else 0.0
-                    if (
-                        u_max > 0.0
-                        and np.all(np.isfinite(u_diag))
-                        and float(np.min(u_diag)) > 1e-10 * u_max
-                    ):
-                        last.coarse_lu = lu_eq
+                    fac = factorize_sparse(
+                        a_eq,
+                        matrix_type="spd",
+                        prefer_pardiso=cfg.prefer_pardiso_coarse,
+                    )
+                except RuntimeError:
+                    fac = None
+
+                if fac is not None:
+                    spd_ok = True
+                    if fac.backend == "scipy_splu" and fac._scipy_lu is not None:
+                        u_diag = np.abs(fac._scipy_lu.U.diagonal())
+                        u_max = float(np.max(u_diag)) if u_diag.size else 0.0
+                        if not (
+                            u_max > 0.0
+                            and np.all(np.isfinite(u_diag))
+                            and float(np.min(u_diag)) > 1e-10 * u_max
+                        ):
+                            spd_ok = False
+                    if spd_ok:
+                        idx_chk = np.arange(n_act_last, dtype=np.float64)
+                        b_chk = np.cos(1.0 + idx_chk) + 0.5 * np.sin(2.0 * idx_chk)
+                        b_nrm = float(np.linalg.norm(b_chk))
+                        try:
+                            x_chk = fac.solve(b_chk)
+                            x_nrm = float(np.linalg.norm(x_chk))
+                            res_chk = float(np.linalg.norm(a_eq @ x_chk - b_chk)) / max(b_nrm, 1e-30)
+                            bx = float(b_chk @ x_chk)
+                            if not (
+                                np.all(np.isfinite(x_chk))
+                                and bx > 0.0
+                                and res_chk < 1e-8
+                                and (x_nrm / max(b_nrm, 1e-30)) < 1e10
+                            ):
+                                spd_ok = False
+                        except (RuntimeError, ValueError):
+                            spd_ok = False
+
+                    if spd_ok:
+                        last.coarse_factor = fac
+                        last.coarse_backend = fac.backend
                         last.coarse_active_idx = act_idx
                         last.coarse_d_inv = d_inv
-                except RuntimeError:
-                    last.coarse_lu = None
-                    last.coarse_active_idx = None
-                    last.coarse_d_inv = None
+                    else:
+                        fac.free_memory()
+
+        self._device_resident: bool = False
+        if self.use_warp and self.levels[0].solver._ke_h8_24 is not None:
+            self._init_warp_buffers()
+
+    def _init_warp_buffers(self) -> None:
+        """Allocate persistent Warp device buffers across all levels (zero per-level H2D/D2H)."""
+        dev = self.active_device
+        for lv in self.levels:
+            n_dof = 3 * lv.solver.n_nodes
+            lv.wp_b_inv = wp.array(
+                np.ascontiguousarray(lv.b_inv.ravel(), dtype=np.float64), dtype=wp.float64, device=dev
+            )
+            lv.wp_active_mask = wp.array(
+                np.ascontiguousarray(lv.active_mask.astype(np.int32)), dtype=wp.int32, device=dev
+            )
+            lv.wp_u = wp.zeros(n_dof, dtype=wp.float64, device=dev)
+            lv.wp_b = wp.zeros(n_dof, dtype=wp.float64, device=dev)
+            lv.wp_r = wp.zeros(n_dof, dtype=wp.float64, device=dev)
+            lv.wp_tmp = wp.zeros(n_dof, dtype=wp.float64, device=dev)
+            if lv.level >= 1 and self.config.cycle == "w":
+                lv.wp_w_acc = wp.zeros(n_dof, dtype=wp.float64, device=dev)
+
+            if lv.galerkin_csr is not None:
+                csr = lv.galerkin_csr
+                if int(csr.indptr[-1]) > np.iinfo(np.int32).max:
+                    self._device_resident = False
+                    return
+                lv.wp_csr_indptr = wp.array(
+                    np.ascontiguousarray(csr.indptr, dtype=np.int32), dtype=wp.int32, device=dev
+                )
+                lv.wp_csr_indices = wp.array(
+                    np.ascontiguousarray(csr.indices, dtype=np.int32), dtype=wp.int32, device=dev
+                )
+                lv.wp_csr_data = wp.array(
+                    np.ascontiguousarray(csr.data, dtype=np.float64), dtype=wp.float64, device=dev
+                )
+            elif lv.solver._ke_h8_24 is not None:
+                lv.wp_e_elem = wp.array(
+                    np.ascontiguousarray(lv.E_3d.ravel(), dtype=np.float64), dtype=wp.float64, device=dev
+                )
+                lv.wp_ke_flat = wp.array(
+                    np.ascontiguousarray(lv.solver._ke_h8_24.ravel(), dtype=np.float64),
+                    dtype=wp.float64,
+                    device=dev,
+                )
+                if lv.phi_flat is not None:
+                    lv.wp_phi_flat = wp.array(
+                        np.ascontiguousarray(lv.phi_flat, dtype=np.float64), dtype=wp.float64, device=dev
+                    )
+                    lv.wp_phi_scratch = wp.zeros(n_dof, dtype=wp.float64, device=dev)
+                else:
+                    lv.wp_phi_flat = wp.zeros(1, dtype=wp.float64, device=dev)
+        self._device_resident = True
 
     def _matvec_level(self, lvl: GMGLevel, v: np.ndarray) -> np.ndarray:
-        """Apply exact level operator ``A_l v`` (matrix-free)."""
+        """Apply exact level operator ``A_l v`` on host (Galerkin CSR or matrix-free H8 gather)."""
+        if lvl.galerkin_csr is not None:
+            out = np.asarray(lvl.galerkin_csr @ v, dtype=np.float64).ravel()
+            out[~lvl.active_mask] = 0.0
+            return out
         v_in = v * lvl.phi_flat if lvl.phi_flat is not None else v
-        if self.use_warp and lvl.solver._ke_h8_24 is not None and lvl.solver._edofs_h8 is not None:
-            out = h8_matvec_warp(
+        if self.use_warp and lvl.solver._ke_h8_24 is not None:
+            out = h8_matvec_gather_warp(
                 v_in,
                 lvl.E_3d.ravel(),
                 lvl.solver._ke_h8_24,
-                lvl.solver._edofs_h8,
-                3 * lvl.solver.n_nodes,
+                lvl.nx,
+                lvl.ny,
+                lvl.nz,
                 device=self.active_device,
             )
         else:
@@ -433,6 +796,66 @@ class GeometricMultigridPreconditioner3D:
             out = out * lvl.phi_flat
         out[~lvl.active_mask] = 0.0
         return out
+
+    def _matvec_level_warp(self, lvl: GMGLevel, wp_x: Any, wp_out: Any) -> None:
+        """Apply exact level operator ``wp_out = A_l wp_x`` purely on Warp device."""
+        dev = self.active_device
+        n_dof = 3 * lvl.solver.n_nodes
+        if lvl.wp_csr_indptr is not None:
+            wp.launch(
+                _gmg_csr_matvec_kernel,
+                dim=n_dof,
+                inputs=[lvl.wp_csr_indptr, lvl.wp_csr_indices, lvl.wp_csr_data, wp_x, wp_out],
+                device=dev,
+            )
+            wp.launch(
+                _gmg_scale_mask_kernel,
+                dim=n_dof,
+                inputs=[wp_out, lvl.wp_csr_data, lvl.wp_active_mask, wp_out, 0],
+                device=dev,
+            )
+            return
+
+        if lvl.phi_flat is not None and lvl.wp_phi_scratch is not None:
+            wp.launch(
+                _gmg_scale_mask_kernel,
+                dim=n_dof,
+                inputs=[wp_x, lvl.wp_phi_flat, lvl.wp_active_mask, lvl.wp_phi_scratch, 1],
+                device=dev,
+            )
+            wp.launch(
+                _gmg_h8_matvec_gather_kernel,
+                dim=lvl.solver.n_nodes,
+                inputs=[
+                    lvl.wp_phi_scratch,
+                    lvl.wp_e_elem,
+                    lvl.wp_ke_flat,
+                    wp_out,
+                    lvl.nx,
+                    lvl.ny,
+                    lvl.nz,
+                ],
+                device=dev,
+            )
+            wp.launch(
+                _gmg_scale_mask_kernel,
+                dim=n_dof,
+                inputs=[wp_out, lvl.wp_phi_flat, lvl.wp_active_mask, wp_out, 1],
+                device=dev,
+            )
+        else:
+            wp.launch(
+                _gmg_h8_matvec_gather_kernel,
+                dim=lvl.solver.n_nodes,
+                inputs=[wp_x, lvl.wp_e_elem, lvl.wp_ke_flat, wp_out, lvl.nx, lvl.ny, lvl.nz],
+                device=dev,
+            )
+            wp.launch(
+                _gmg_scale_mask_kernel,
+                dim=n_dof,
+                inputs=[wp_out, lvl.wp_phi_flat, lvl.wp_active_mask, wp_out, 0],
+                device=dev,
+            )
 
     def _smooth_step(self, lvl: GMGLevel, u: np.ndarray, r: np.ndarray) -> np.ndarray:
         """Apply one damped 3x3 Block-Jacobi smoothing step on ``lvl``."""
@@ -445,53 +868,30 @@ class GeometricMultigridPreconditioner3D:
         out[~lvl.active_mask] = 0.0
         return out
 
-    def _estimate_safe_omega(
-        self,
-        solver: CHiDeNNTDSolver3D,
-        e_3d: np.ndarray,
-        active_mask: np.ndarray,
-        phi_flat: np.ndarray | None,
-        b_inv: np.ndarray,
-    ) -> float:
+    def _estimate_safe_omega(self, lvl: GMGLevel) -> float:
         """Estimate ``omega_eff`` via 12 deterministic power iterations using A-Rayleigh quotient.
 
-        Computes ``rho_A(v) = (A v)^T B^{-1} (A v) / (v^T A v)``, which is strictly positive,
-        immune to Euclidean non-normality of ``B^{-1} A`` under extreme SIMP contrast
-        (``1e-9``) or ``+ITD`` tiny-``phi`` layers, and monotonically bounds ``lambda_max``.
+        Computes ``rho_A(v) = (A v)^T B^{-1} (A v) / (v^T A v)`` against the exact level
+        operator (Level 0 matrix-free or Level 1+ Galerkin CSR), guaranteeing SPD damping
+        even under extreme SIMP contrast (``1e-9``) or ``+ITD`` tiny-``phi`` layers.
         """
-        n_dof = 3 * solver.n_nodes
-        if not np.any(active_mask):
+        n_dof = 3 * lvl.solver.n_nodes
+        if not np.any(lvl.active_mask):
             return float(self.config.omega)
         idx = np.arange(n_dof, dtype=np.float64)
-        b_diag_inv = np.maximum(np.diagonal(b_inv, axis1=1, axis2=2).ravel(), 0.0)
+        b_diag_inv = np.maximum(np.diagonal(lvl.b_inv, axis1=1, axis2=2).ravel(), 0.0)
         v = np.sqrt(b_diag_inv) * (np.cos(1.0 + idx) + 0.5 * np.sin(2.0 * idx))
-        v[~active_mask] = 0.0
+        v[~lvl.active_mask] = 0.0
         v_norm = float(np.linalg.norm(v))
         if not np.isfinite(v_norm) or v_norm <= 1e-30:
             return float(self.config.omega)
         v /= v_norm
 
-        tmp_lvl = GMGLevel(
-            level=-1,
-            nx=solver.nx,
-            ny=solver.ny,
-            nz=solver.nz,
-            nnx=solver.nnx,
-            nny=solver.nny,
-            nnz=solver.nnz,
-            solver=solver,
-            E_3d=e_3d,
-            active_mask=active_mask,
-            phi_flat=phi_flat,
-            b_inv=b_inv,
-            omega_eff=self.config.omega,
-            coarsen_axes=None,
-        )
         lam_max = 0.0
         for _ in range(12):
-            av = self._matvec_level(tmp_lvl, v)
-            w = np.einsum("nij,nj->ni", b_inv, av.reshape(solver.n_nodes, 3)).ravel()
-            w[~active_mask] = 0.0
+            av = self._matvec_level(lvl, v)
+            w = np.einsum("nij,nj->ni", lvl.b_inv, av.reshape(lvl.solver.n_nodes, 3)).ravel()
+            w[~lvl.active_mask] = 0.0
             va = float(v @ av)
             aw = float(av @ w)
             if np.isfinite(va) and np.isfinite(aw) and va > 0.0 and aw > 0.0:
@@ -519,19 +919,20 @@ class GeometricMultigridPreconditioner3D:
             return prolong_3d_warp(e4, coarsen_axes, device=self.active_device).ravel()
         return prolong_3d_numpy(e4, coarsen_axes).ravel()
 
-    def _vcycle(self, level_idx: int, rhs: np.ndarray) -> np.ndarray:
+    def _cycle_numpy(self, level_idx: int, rhs: np.ndarray) -> np.ndarray:
+        """Apply one symmetric SPD V- or W-cycle on host in strict FP64."""
         lvl = self.levels[level_idx]
         b = rhs.copy()
         b[~lvl.active_mask] = 0.0
         if not np.any(lvl.active_mask):
             return np.zeros_like(b)
 
-        # Coarsest level: exact equilibrated direct LU if available, otherwise symmetric smoothing
+        # Coarsest level: exact equilibrated direct solve if available, else symmetric smoothing
         if level_idx == len(self.levels) - 1 or lvl.coarsen_axes is None:
-            if lvl.coarse_lu is not None and lvl.coarse_active_idx is not None and lvl.coarse_d_inv is not None:
+            if lvl.coarse_factor is not None and lvl.coarse_active_idx is not None and lvl.coarse_d_inv is not None:
                 u = np.zeros_like(b)
                 d_inv = lvl.coarse_d_inv
-                u[lvl.coarse_active_idx] = d_inv * lvl.coarse_lu.solve(d_inv * b[lvl.coarse_active_idx])
+                u[lvl.coarse_active_idx] = d_inv * lvl.coarse_factor.solve(d_inv * b[lvl.coarse_active_idx])
                 return u
             u = np.zeros_like(b)
             n_tot = self.config.n_pre_smooth + self.config.n_post_smooth
@@ -546,11 +947,18 @@ class GeometricMultigridPreconditioner3D:
             res = b - self._matvec_level(lvl, u)
             u = self._smooth_step(lvl, u, res)
 
-        # Exact adjoint restriction -> recursive coarse solve -> prolongation
+        # Exact adjoint restriction -> recursive coarse solve (V or W) -> prolongation
         res_f = b - self._matvec_level(lvl, u)
         res_c = self._restrict(res_f, lvl)
-        e_c = self._vcycle(level_idx + 1, res_c)
-        e_f = self._prolong(e_c, self.levels[level_idx + 1], lvl.coarsen_axes)
+        next_idx = level_idx + 1
+        next_lvl = self.levels[next_idx]
+        e_c = self._cycle_numpy(next_idx, res_c)
+        if self.config.cycle == "w" and not (
+            next_idx == len(self.levels) - 1 and next_lvl.coarse_factor is not None
+        ):
+            res_c2 = res_c - self._matvec_level(next_lvl, e_c)
+            e_c = e_c + self._cycle_numpy(next_idx, res_c2)
+        e_f = self._prolong(e_c, next_lvl, lvl.coarsen_axes)
         e_f[~lvl.active_mask] = 0.0
         u = u + e_f
 
@@ -561,14 +969,181 @@ class GeometricMultigridPreconditioner3D:
         u[~lvl.active_mask] = 0.0
         return u
 
+    def _cycle_warp(self, level_idx: int) -> None:
+        """Apply one symmetric SPD V- or W-cycle using persistent device-resident Warp buffers."""
+        dev = self.active_device
+        lvl = self.levels[level_idx]
+        n_dof = 3 * lvl.solver.n_nodes
+
+        # Coarsest level: tiny host direct solve (when available), else device-resident smoothing
+        if level_idx == len(self.levels) - 1 or lvl.coarsen_axes is None:
+            if lvl.coarse_factor is not None and lvl.coarse_active_idx is not None and lvl.coarse_d_inv is not None:
+                b_c = lvl.wp_b.numpy()
+                u_c = np.zeros_like(b_c)
+                d_inv = lvl.coarse_d_inv
+                u_c[lvl.coarse_active_idx] = d_inv * lvl.coarse_factor.solve(d_inv * b_c[lvl.coarse_active_idx])
+                lvl.wp_u.assign(np.ascontiguousarray(u_c, dtype=np.float64))
+                return
+            lvl.wp_u.zero_()
+            n_tot = self.config.n_pre_smooth + self.config.n_post_smooth
+            for _ in range(n_tot):
+                self._matvec_level_warp(lvl, lvl.wp_u, lvl.wp_tmp)
+                wp.launch(
+                    _gmg_residual_mask_kernel,
+                    dim=n_dof,
+                    inputs=[lvl.wp_b, lvl.wp_tmp, lvl.wp_active_mask, lvl.wp_r],
+                    device=dev,
+                )
+                wp.launch(
+                    _gmg_damped_block_jacobi_kernel,
+                    dim=lvl.solver.n_nodes,
+                    inputs=[lvl.wp_u, lvl.wp_r, lvl.wp_b_inv, lvl.wp_active_mask, lvl.wp_tmp, lvl.omega_eff],
+                    device=dev,
+                )
+                wp.copy(lvl.wp_u, lvl.wp_tmp)
+            return
+
+        # Pre-smoothing (starts from u = 0)
+        lvl.wp_u.zero_()
+        for _ in range(self.config.n_pre_smooth):
+            self._matvec_level_warp(lvl, lvl.wp_u, lvl.wp_tmp)
+            wp.launch(
+                _gmg_residual_mask_kernel,
+                dim=n_dof,
+                inputs=[lvl.wp_b, lvl.wp_tmp, lvl.wp_active_mask, lvl.wp_r],
+                device=dev,
+            )
+            wp.launch(
+                _gmg_damped_block_jacobi_kernel,
+                dim=lvl.solver.n_nodes,
+                inputs=[lvl.wp_u, lvl.wp_r, lvl.wp_b_inv, lvl.wp_active_mask, lvl.wp_tmp, lvl.omega_eff],
+                device=dev,
+            )
+            wp.copy(lvl.wp_u, lvl.wp_tmp)
+
+        # Residual -> restrict directly into next level's wp_b
+        self._matvec_level_warp(lvl, lvl.wp_u, lvl.wp_tmp)
+        wp.launch(
+            _gmg_residual_mask_kernel,
+            dim=n_dof,
+            inputs=[lvl.wp_b, lvl.wp_tmp, lvl.wp_active_mask, lvl.wp_r],
+            device=dev,
+        )
+        next_idx = level_idx + 1
+        next_lvl = self.levels[next_idx]
+        cx_f, cy_f, cz_f = (int(lvl.coarsen_axes[0]), int(lvl.coarsen_axes[1]), int(lvl.coarsen_axes[2]))
+        wp.launch(
+            _gmg_restrict_3d_kernel,
+            dim=next_lvl.solver.n_nodes,
+            inputs=[
+                lvl.wp_r,
+                next_lvl.wp_b,
+                next_lvl.nnx,
+                next_lvl.nny,
+                next_lvl.nnz,
+                lvl.nnx,
+                lvl.nny,
+                lvl.nnz,
+                cx_f,
+                cy_f,
+                cz_f,
+            ],
+            device=dev,
+        )
+
+        # Recursive coarse solve (V or W). Parent owns next_lvl.wp_w_acc exclusively.
+        self._cycle_warp(next_idx)
+        if self.config.cycle == "w" and not (
+            next_idx == len(self.levels) - 1 and next_lvl.coarse_factor is not None
+        ):
+            n_dof_c = 3 * next_lvl.solver.n_nodes
+            wp.copy(next_lvl.wp_w_acc, next_lvl.wp_u)
+            self._matvec_level_warp(next_lvl, next_lvl.wp_w_acc, next_lvl.wp_tmp)
+            wp.launch(
+                _gmg_residual_mask_kernel,
+                dim=n_dof_c,
+                inputs=[next_lvl.wp_b, next_lvl.wp_tmp, next_lvl.wp_active_mask, next_lvl.wp_b],
+                device=dev,
+            )
+            self._cycle_warp(next_idx)
+            wp.launch(
+                _gmg_axpy_mask_kernel,
+                dim=n_dof_c,
+                inputs=[next_lvl.wp_u, next_lvl.wp_w_acc, next_lvl.wp_active_mask, 1.0],
+                device=dev,
+            )
+
+        # Prolong-add directly into lvl.wp_u
+        wp.launch(
+            _gmg_prolong_add_3d_kernel,
+            dim=lvl.solver.n_nodes,
+            inputs=[
+                next_lvl.wp_u,
+                lvl.wp_u,
+                lvl.wp_active_mask,
+                next_lvl.nnx,
+                next_lvl.nny,
+                next_lvl.nnz,
+                lvl.nnx,
+                lvl.nny,
+                lvl.nnz,
+                cx_f,
+                cy_f,
+                cz_f,
+            ],
+            device=dev,
+        )
+
+        # Post-smoothing
+        for _ in range(self.config.n_post_smooth):
+            self._matvec_level_warp(lvl, lvl.wp_u, lvl.wp_tmp)
+            wp.launch(
+                _gmg_residual_mask_kernel,
+                dim=n_dof,
+                inputs=[lvl.wp_b, lvl.wp_tmp, lvl.wp_active_mask, lvl.wp_r],
+                device=dev,
+            )
+            wp.launch(
+                _gmg_damped_block_jacobi_kernel,
+                dim=lvl.solver.n_nodes,
+                inputs=[lvl.wp_u, lvl.wp_r, lvl.wp_b_inv, lvl.wp_active_mask, lvl.wp_tmp, lvl.omega_eff],
+                device=dev,
+            )
+            wp.copy(lvl.wp_u, lvl.wp_tmp)
+
     def apply(self, r: np.ndarray) -> np.ndarray:
-        """Apply one symmetric SPD GMG V-cycle to residual vector ``r``."""
-        r_arr = np.asarray(r, dtype=np.float64).ravel()
-        return self._vcycle(0, r_arr)
+        """Apply one symmetric SPD GMG V- or W-cycle to residual vector ``r``."""
+        r_arr = np.ascontiguousarray(r, dtype=np.float64).ravel()
+        if self._device_resident:
+            lvl0 = self.levels[0]
+            if not np.any(lvl0.active_mask):
+                return np.zeros_like(r_arr)
+            lvl0.wp_b.assign(r_arr)
+            wp.launch(
+                _gmg_scale_mask_kernel,
+                dim=r_arr.size,
+                inputs=[lvl0.wp_b, lvl0.wp_b, lvl0.wp_active_mask, lvl0.wp_b, 0],
+                device=self.active_device,
+            )
+            self._cycle_warp(0)
+            return lvl0.wp_u.numpy()
+        return self._cycle_numpy(0, r_arr)
 
     def __call__(self, r: np.ndarray) -> np.ndarray:
         """Callable alias for :meth:`apply`."""
         return self.apply(r)
+
+    def close(self) -> None:
+        """Release any native coarsest-level PyPARDISO memory deterministically."""
+        if sys.is_finalizing():
+            return
+        for lv in getattr(self, "levels", ()):
+            if lv.coarse_factor is not None:
+                lv.coarse_factor.free_memory()
+                lv.coarse_factor = None
+
+    def __del__(self) -> None:
+        self.close()
 
     def level_summary(self) -> list[dict[str, Any]]:
         """Return diagnostic summary for every level in the GMG hierarchy."""
@@ -580,7 +1155,10 @@ class GeometricMultigridPreconditioner3D:
                 "n_active": int(np.sum(lv.active_mask)),
                 "omega_eff": round(float(lv.omega_eff), 4),
                 "coarsen_axes": lv.coarsen_axes,
-                "direct_coarse": lv.coarse_lu is not None,
+                "direct_coarse": lv.coarse_factor is not None,
+                "coarse_operator": "matrix_free" if lv.level == 0 else self.effective_coarse_operator,
+                "coarse_backend": lv.coarse_backend,
+                "cycle": self.config.cycle,
             }
             for lv in self.levels
         ]

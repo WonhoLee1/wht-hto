@@ -407,9 +407,9 @@ def _benchmark_evidence(pardiso_available: bool) -> dict[str, tuple[str, str, st
             "v3.21~v3.24 실측 (13-Track · S10~S15)",
         ),
         "track_a_pc_rb_gmg": (
-            "16×8×8 237→16it(-93.2%) · 32×12×12 14it(0.145s, 14.1× vs LU) · 0/1 TO 303→41it",
-            "IoU 100.0% · ΔC <1e-4% (err 4.9e-11~5.4e-10, +ITD leak=0.0)",
-            "v3.25~v3.26 실측 (Warp/NumPy FP64 GMG)",
+            "16×8×8 237→16it(-93.2%) · 32×12×12 sharp01 BJ 1,928→Gal-V 252it(4.92s, 1.28×)/Gal-W 239it · uniform 14it(14.1× vs LU)",
+            "IoU 100.0% · ΔC <1e-4% (Gather 1.9e-16, Galerkin P^T K P <1e-13, +ITD leak=0.0)",
+            "v3.25~v3.28 실측 (Hybrid-GMG + Warp Gather + PyPARDISO 최하위)",
         ),
         "track_b_pc_rb": (
             "ID 온라인 1.74~4.68× (N_be=5~10회, 오프라인 19~33s)",
@@ -696,7 +696,11 @@ def recommend_solvers(
         else:
             gmg_spd = 62.0
             gmg_why = "소·중형 격자에서는 V-cycle 셋업 비용으로 BJ/직접해가 유리"
-        gmg_cav = "0/1 급경계 위상에서 반복수 상승(Phase W1 Galerkin 예정)" if dof_eff >= min_gmg_dof else None
+        gmg_cav = (
+            "Level 1+ Galerkin CSR 메모리 증가(0 B Level 0 유지) · W-Cycle은 GPU/고대비 특화"
+            if dof_eff >= min_gmg_dof
+            else None
+        )
     else:
         gmg_spd = 0.0
         rej: list[str] = []
