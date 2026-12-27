@@ -267,7 +267,7 @@ def build_s01_guide(repo_root: Path) -> Path:
             QaItem(f"고정 형상 오차는 {c2['c_err']*100:.2f}%인데 왜 TO 결과는 IoU {c4['iou_pct']:.1f}%이고 C_fem이 {c4['pgd_to_c_fem_Nmm']:.1f} vs {c4['fem_to_c_fem_Nmm']:.1f}로 다른가요?", "최적화 루프 안에서 속도 균형을 위해 CP adaptive_tol=0.05, n_modes=12 근사를 쓰기 때문에 얇은 전단 웹의 민감도가 미세하게 달라지고 수렴 경로(회색도 Mnd 차이)가 갈립니다. 그래서 최종 설계안은 반드시 Full 3D FEM 또는 Kratos 10.4.4 검증 게이트를 통과시켜야 합니다."),
         ],
         caveats=[
-            f"소규모 격자({c2['mesh']}, {c4['mesh']}) CPU 환경에서는 희소 직접해(spsolve)가 PGD보다 훨씬 빠릅니다.",
+            f"소규모 격자({c2['mesh']}, {c4['mesh']}) CPU 환경에서는 희소 직접해(PyPARDISO / SuperLU)가 PGD보다 훨씬 빠릅니다.",
             "[3] 48×12×12는 위상최적화 결과가 아닌 수동 지정 임의 중공 보이며, C-HiDeNN 고차 기저는 X축에만 적용되어 있습니다.",
         ],
         nav_links=_nav_for("S01", "stage1"),
@@ -573,7 +573,7 @@ def build_s06_guide(repo_root: Path) -> Path:
         benchmark_id="S06",
         stage_label="Stage 1 · 교과서 MBB (6종 솔버 비교)",
         title="고해상도 3D True Half-MBB 보 — 6종 솔버 비교 vs Kratos 10.4.4",
-        subtitle="대칭 롤러(x=0: ux=0)와 하단 받침 롤러(x=L, z=z_min: uz=0)를 fem_3d · hidenn_td(INN OFF/ON) · hidenn_pcg(C OFF/ON) · kratos_only 6종으로 동일 조건 비교합니다.",
+        subtitle="대칭 롤러(x=0: ux=0)와 하단 받침 롤러(x=L, z=z_min: uz=0)를 fem_3d · hidenn_td(pgd_preset='base'|'refined', 구 INN OFF/ON) · hidenn_pcg(C OFF/ON) · kratos_only 6종으로 동일 조건 비교합니다.",
         script_rel_path="examples/stage1_static/s06_3d_true_mbb_roller.py",
         run_command='$env:MPLBACKEND="Agg"; uv run python examples/stage1_static/s06_3d_true_mbb_roller.py',
         purpose_paragraphs=[
@@ -581,14 +581,14 @@ def build_s06_guide(repo_root: Path) -> Path:
             "표준 솔버 이름은 fem_3d, hidenn_td(순수 1D 분리 PGD-ALS), hidenn_pcg(1D 분리 + 행렬-프리 Jacobi-PCG), kratos_only(매 반복 Kratos 직접 풀이)로 통일되었으며 구 이름(c_hidenn_td, hybrid_pgd_pcg)은 자동 별칭으로 호환됩니다.",
         ],
         key_concepts=[
-            ("hidenn_td (INN=OFF vs ON)", "순수 1D 분리 PGD-ALS(3D K=0 B)입니다. INN=ON은 3M×3M Global Galerkin, 적응형 모드 상한, 상위 4모드 Back-Fitting + 변분 단조 가드를 추가합니다."),
+            ("hidenn_td (pgd_preset='base'|'refined', 구 INN=OFF/ON)", "순수 1D 분리 PGD-ALS(3D K=0 B)입니다. pgd_preset='refined'(구 INN=ON)는 3M×3M Global Galerkin, 적응형 모드 상한, 상위 4모드 Back-Fitting + 변분 단조 가드를 추가합니다. (중간 균형형은 'balanced')"),
             ("hidenn_pcg (C=OFF vs ON)", "3D 전역 강성행렬 조립 없는 행렬-프리 Jacobi-PCG 하이브리드입니다. C=ON은 3축 C-HiDeNN 1D 합성곱 패치(p=2, s=1, a=2.5)와 정확한 패치 변형에너지 민감도를 사용합니다."),
             ("kratos_only", "StructuralMechanicsAnalysis 단일 인스턴스를 재사용해 매 최적화 스텝의 강성을 Kratos 10.4.4 C++ sparse_lu로 직접 해석합니다."),
         ],
         kpi_cards=[
             ("hidenn_pcg (C=OFF)", f"IoU {pcg0['iou_vs_fem_pct']:.1f}%", f"C_Kr 오차 {pcg0['c_kratos_rel_err_pct']:.2f}% · {pcg0['elapsed_s']:.1f}s"),
             ("kratos_only", f"IoU {kr['iou_vs_fem_pct']:.1f}%" if kr else "N/A", f"C_Kr 오차 {kr['c_kratos_rel_err_pct']:.2f}% · {kr['elapsed_s']:.1f}s" if kr else "-"),
-            ("hidenn_td (INN=ON)", f"IoU {td_on['iou_vs_fem_pct']:.1f}%", f"C_Kr 오차 {td_on['c_kratos_rel_err_pct']:.2f}% (OFF {td_off['c_kratos_rel_err_pct']:.2f}%)"),
+            ("hidenn_td (refined, 구 INN=ON)", f"IoU {td_on['iou_vs_fem_pct']:.1f}%", f"C_Kr 오차 {td_on['c_kratos_rel_err_pct']:.2f}% (base {td_off['c_kratos_rel_err_pct']:.2f}%)"),
             ("격자 / 3D K 메모리", f"{data['mesh']}", f"HiDeNN 0 B vs FEM {data['k_fem_mb']:.2f} MB"),
         ],
         figures=[
@@ -603,7 +603,7 @@ def build_s06_guide(repo_root: Path) -> Path:
         table_rows=rows,
         how_to_read=[
             "hidenn_pcg(C=OFF)와 kratos_only가 fem_3d와 동일한 아치/대각 트러스(IoU·C_Kratos 오차)를 재현하는지 확인하세요.",
-            "hidenn_td의 INN=ON과 INN=OFF를 비교해 3M×3M Global Galerkin + Back-Fitting 개선 효과를 확인하세요.",
+            "hidenn_td의 pgd_preset='refined'(구 INN=ON)와 'base'(구 INN=OFF)를 비교해 3M×3M Global Galerkin + Back-Fitting 개선 효과를 확인하세요.",
             "hidenn_pcg(C=ON)는 p=2 C-HiDeNN 합성곱 패치 기저를 사용하므로 선형 H8 FEM 대비 미세한 위상·컴플라이언스 차이가 생길 수 있습니다.",
         ],
         qa_items=[
@@ -655,12 +655,12 @@ def build_s07_guide(repo_root: Path) -> Path:
         key_concepts=[
             ("케이스별 분리 컬러바", "Pinned-Pinned 아치교와 Pinned-Roller 단순지지교의 최대 응력 차이가 커서 왼쪽·오른쪽 열에 각각 독립적인 Kratos σ_vM (MPa) 컬러바를 배치했습니다."),
             ("Pinned-Pinned vs Pinned-Roller", "PP는 지반이 수평 반력을 받아 압축 아치가 발달하고, PR은 우측이 미끄러져 하부 인장 타이와 트러스가 발달합니다."),
-            ("INN=ON vs 행렬-프리 PCG", "순수 1D 분리 PGD(hidenn_td)에 INN 보완을 켜면 오차가 크게 감소하며, hidenn_pcg(C=OFF)는 3D 행렬 조립 없이 FEM 정밀도(IoU ~99%+)를 달성합니다."),
+            ("pgd_preset='refined' (구 INN=ON) vs 행렬-프리 PCG", "순수 1D 분리 PGD(hidenn_td)에 'refined'(구 INN=ON) 보완을 켜면 오차가 크게 감소하며, hidenn_pcg(C=OFF)는 3D 행렬 조립 없이 FEM 정밀도(IoU ~99%+)를 달성합니다."),
         ],
         kpi_cards=[
             ("PP hidenn_pcg(C0)", f"IoU {pp_s['hidenn_pcg_c0']['iou_vs_fem_pct']:.1f}%", f"C_Kr 오차 {pp_s['hidenn_pcg_c0']['c_kratos_rel_err_pct']:.2f}%"),
             ("PR hidenn_pcg(C0)", f"IoU {pr_s['hidenn_pcg_c0']['iou_vs_fem_pct']:.1f}%", f"C_Kr 오차 {pr_s['hidenn_pcg_c0']['c_kratos_rel_err_pct']:.2f}%"),
-            ("PR INN ON vs OFF", f"Err {pr_s['hidenn_td_on']['c_kratos_rel_err_pct']:.1f}%", f"OFF {pr_s['hidenn_td_off']['c_kratos_rel_err_pct']:.1f}% → ON 개선"),
+            ("PR refined vs base (구 INN ON/OFF)", f"Err {pr_s['hidenn_td_on']['c_kratos_rel_err_pct']:.1f}%", f"base {pr_s['hidenn_td_off']['c_kratos_rel_err_pct']:.1f}% → refined 개선"),
             ("PP/PR vm_max (FEM)", f"{pp_s['fem_3d']['vm_max_mpa']:.1f} / {pr_s['fem_3d']['vm_max_mpa']:.1f}", "MPa (분리 컬러바 사유)"),
         ],
         figures=[
@@ -680,7 +680,7 @@ def build_s07_guide(repo_root: Path) -> Path:
         ],
         qa_items=[
             QaItem("왜 S07 대시보드에서 컬러바를 케이스별로 분리했나요?", "Pinned-Roller 단순지지교는 수평 벌어짐이 생겨 최대 응력이 Pinned-Pinned 아치교보다 훨씬 큽니다. 컬러바 하나를 공유하면 아치교 전체가 어둡게 뭉개져 보이므로 열별 독립 컬러바를 추가했습니다."),
-            QaItem("hidenn_td(INN=ON)가 단순지지교(PR)의 고대비 한계를 완전히 없애나요?", "OFF 대비 크게 개선되지만 순수 1D 분리 기저(저랭크/저모드)의 본질적 한계로 일부 오차가 남을 수 있습니다. 정확도가 필요한 경우 hidenn_pcg(C=OFF) 또는 Kratos 검증 게이트를 권장합니다."),
+            QaItem("hidenn_td(pgd_preset='refined', 구 INN=ON)가 단순지지교(PR)의 고대비 한계를 완전히 없애나요?", "base 대비 크게 개선되지만 순수 1D 분리 기저(저랭크/저모드)의 본질적 한계로 일부 오차가 남을 수 있습니다. 정확도가 필요한 경우 hidenn_pcg(C=OFF) 또는 Kratos 검증 게이트를 권장합니다."),
         ],
         caveats=[
             "왼쪽 열과 오른쪽 열은 각각 독립된 MPa 스케일이므로 색상만 보고 PP와 PR의 절대 응력을 직접 비교하지 말고 컬러바 눈금을 확인하세요.",
@@ -732,7 +732,7 @@ def build_s08_guide(repo_root: Path) -> Path:
         kpi_cards=[
             ("비틀림 hidenn_pcg(C0)", f"IoU {tor_s['hidenn_pcg_c0']['iou_vs_fem_pct']:.1f}%", f"C_Kr 오차 {tor_s['hidenn_pcg_c0']['c_kratos_rel_err_pct']:.2f}%"),
             ("Michell hidenn_pcg(C0)", f"IoU {mic_s['hidenn_pcg_c0']['iou_vs_fem_pct']:.1f}%", f"C_Kr 오차 {mic_s['hidenn_pcg_c0']['c_kratos_rel_err_pct']:.2f}%"),
-            ("Michell INN ON vs OFF", f"Err {mic_s['hidenn_td_on']['c_kratos_rel_err_pct']:.1f}%", f"OFF {mic_s['hidenn_td_off']['c_kratos_rel_err_pct']:.1f}%"),
+            ("Michell refined vs base (구 INN ON/OFF)", f"Err {mic_s['hidenn_td_on']['c_kratos_rel_err_pct']:.1f}%", f"base {mic_s['hidenn_td_off']['c_kratos_rel_err_pct']:.1f}%"),
             ("비틀림 / Michell vm_max", f"{tor_s['fem_3d']['vm_max_mpa']:.1f} / {mic_s['fem_3d']['vm_max_mpa']:.1f}", "MPa (독립 컬러바)"),
         ],
         figures=[
@@ -821,7 +821,7 @@ def build_s09_guide(repo_root: Path) -> Path:
             QaItem("Track B 확장 모듈 결과도 함께 검증되었나요?", "네. HiDeNNFEMSolver3D Hex8 r-adaptivity(dC/dX FD 오차 2.3e-10), POD 복원(5.6e-14), INN-TD 매개변수 대리모델(4.1e-05)까지 한 번에 확인했습니다."),
         ],
         caveats=[
-            "동일 CPU 기준 14,391 DoF에서 비조립 hidenn_pcg(58.8 s)는 직접 희소 LU fem_3d(23.4 s)보다 느리지만, 전역 강성행렬 K를 0 B로 유지해 초대규모 격자 메모리 확장에 유리합니다.",
+            "동일 CPU 기준 14,391 DoF에서 비조립 hidenn_pcg(58.8 s)는 SciPy SuperLU 직접해 fem_3d(23.4 s)보다 느리지만, 전역 강성행렬 K를 0 B로 유지해 초대규모 격자 메모리 확장에 유리합니다. (참고: PyPARDISO 활성 시 <50k DoF는 직접해가 더 빠름)",
             "Taubin 스무딩 2회는 비다양체 엣지 0개를 유지하면서 부피 오차 0.56%만 발생시키며, 원본(raw) STL은 발산 정리 기준 오차 0.0입니다.",
         ],
         nav_links=_nav_for("S09", "stage1"),
@@ -1385,7 +1385,7 @@ def _parse_md_comparison_table(md_path: Path) -> tuple[list[str], list[list[str]
 
 
 def _build_stage0_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, str]]]:
-    """Generate all 10 Stage 0 HTML guides from live ``outputs/stage0/h0X_*.{json,md}`` outputs."""
+    """Generate all 17 Stage 0 HTML guides from live ``outputs/stage0/hXX_*.{json,md}`` outputs."""
     stage0_dir = repo_root / "outputs" / "stage0"
     if not (stage0_dir / "stage0_scorecard.json").exists():
         return [], []
@@ -1647,7 +1647,7 @@ def _build_s10_s15_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
         art = data["artifacts"]
         ver_label = "Kratos 10.4.4 독립 검증" if data.get("kratos_verified", False) else "Python 3D FEM 자체 검증"
         raw_h, raw_r = _format_stage_p_raw_rows(list(data.get("raw_comparisons", [])))
-        extra_tables = [(f"{bid} 원시 물리량 1:1 대조표 (fem_3d 기준 vs TD INN=ON / PCG RB-TO)", raw_h, raw_r)] if raw_r else []
+        extra_tables = [(f"{bid} 원시 물리량 1:1 대조표 (fem_3d 기준 vs TD refined / PCG RB-TO)", raw_h, raw_r)] if raw_r else []
         spec = BenchmarkReportSpec(
             benchmark_id=bid,
             stage_label="Stage 1 · 고해상도 3-Way TO",
@@ -1657,16 +1657,16 @@ def _build_s10_s15_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
             run_command=f'$env:MPLBACKEND="Agg"; uv run python examples/stage1_static/run_s10_s15_highres_suite.py --only {bid}',
             purpose_paragraphs=[
                 f"고해상도 3D 위상최적화 대표 문제 `{bid}` (`{data['model_id']}`, `{data['mesh']}` = `{data['n_elems']:,}` 요소, `{data['n_dof']:,}` DoF)에서 3가지 솔버를 동일 조건(`vf={data['vol_frac']}`, `symmetry={data['symmetry']}`, `n_iter={data['n_iter']}`)으로 공정 비교합니다.",
-                f"비교 대상: `fem_3d` (기준해) vs `hidenn_td (INN=ON)` (비조립 1D 분리 PGD + Backfitting, 0 B K) vs `hidenn_pcg (Deflated RB-TO + ITD)` (비조립 PCG 재활용, 0 B K). 최종 형상은 {ver_label}으로 재평가됩니다.",
+                f"비교 대상: `fem_3d` (기준해 · 역사적 벤치마크 SciPy SuperLU) vs `hidenn_td (pgd_preset='refined', 구 INN=ON)` (비조립 1D 분리 PGD + Backfitting, 0 B K) vs `hidenn_pcg (Deflated RB-TO + ITD)` (비조립 PCG 재활용, 0 B K). 최종 형상은 {ver_label}으로 재평가됩니다.",
             ],
             key_concepts=[
-                ("fem_3d", f"Full 3D Sparse LU 기준해 (3D K ≈ {sf['k_mem_mb']:.2f} MB)."),
-                ("hidenn_td (INN=ON)", "1D 분리 C-HiDeNN-TD + INN Backfitting (3D K = 0 B, 저랭크 근사 오차·CPU 시간 정직 측정)."),
+                ("fem_3d (SciPy SuperLU 기록)", f"Full 3D Sparse LU 기준해 (3D K ≈ {sf['k_mem_mb']:.2f} MB). 최신 CPU PyPARDISO 활성 시 <50k DoF에서는 직접해가 PCG 대비 더 빠릅니다."),
+                ("hidenn_td (pgd_preset='refined', 구 INN=ON)", "1D 분리 C-HiDeNN-TD + Backfitting (3D K = 0 B, 저랭크 근사 오차·CPU 시간 정직 측정). v3.29.0 캐시/BLAS 적용 후 ≥42k DoF 부드러운 단일 탄성에서는 고속·초저메모리 우위입니다."),
                 ("hidenn_pcg (RB-TO)", "On-the-Fly Deflated/Recycled PCG + +ITD 하드 경계 (3D K = 0 B)."),
             ],
             kpi_cards=[
-                ("fem_3d 기준", f"C_Kr {sf['c_kratos_Nmm']:.1f}", f"{sf['elapsed_s']:.1f}s · {sf['k_mem_mb']:.2f} MB"),
-                ("hidenn_td (INN=ON)", f"IoU {st['iou_vs_fem_pct']:.1f}%", f"오차 {st['c_kratos_rel_err_pct']:.2f}% · {st['elapsed_s']:.1f}s · 0 B"),
+                ("fem_3d 기준", f"C_Kr {sf['c_kratos_Nmm']:.1f}", f"{sf['elapsed_s']:.1f}s (SuperLU) · {sf['k_mem_mb']:.2f} MB"),
+                ("hidenn_td (refined, 구 INN=ON)", f"IoU {st['iou_vs_fem_pct']:.1f}%", f"오차 {st['c_kratos_rel_err_pct']:.2f}% · {st['elapsed_s']:.1f}s · 0 B"),
                 ("hidenn_pcg (RB-TO)", f"IoU {sp['iou_vs_fem_pct']:.1f}%", f"오차 {sp['c_kratos_rel_err_pct']:.2f}% · {sp['elapsed_s']:.1f}s · 0 B"),
                 ("연결성 (26-conn)", f"{'OK' if sf['connected_26'] else 'W'}/{'OK' if st['connected_26'] else 'W'}/{'OK' if sp['connected_26'] else 'W'}", f"Mnd {sf['grayness_mnd_pct']:.1f}/{st['grayness_mnd_pct']:.1f}/{sp['grayness_mnd_pct']:.1f}%"),
             ],
@@ -1674,7 +1674,7 @@ def _build_s10_s15_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
                 FigureCard(
                     title=f"{bid} 3-Way 고해상도 위상최적화 비교 대시보드",
                     rel_src=art["png"],
-                    caption=f"동일 응력 컬러바(pasteljet, {ver_label}) 위에서 fem_3d, hidenn_td (INN=ON), hidenn_pcg (RB-TO) 결과를 1:1 비교합니다.",
+                    caption=f"동일 응력 컬러바(pasteljet, {ver_label}) 위에서 fem_3d, hidenn_td (pgd_preset='refined', 구 INN=ON), hidenn_pcg (RB-TO) 결과를 1:1 비교합니다.",
                 )
             ],
             table_title=f"{bid} 3-Way 정량 요약 ({ver_label})",
@@ -1699,9 +1699,9 @@ def _build_s10_s15_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
                 "하단 수렴 곡선으로 fem_3d 대비 hidenn_td (INN=ON) 및 hidenn_pcg (RB-TO)의 반복 안정성을 확인하세요.",
             ],
             qa_items=[
-                QaItem("왜 hidenn_td (INN=ON)이 hidenn_pcg보다 느리거나 IoU가 낮을 수 있나요?", "비분리 3D 위상에서 매 반복 CP 분해와 1D ALS+Backfitting을 수행하기 때문에 CPU 환경에서는 희소 직접해·PCG보다 오버헤드가 큽니다. 실전 정밀 TO는 hidenn_pcg (RB-TO)를 권장합니다."),
+                QaItem("왜 hidenn_td (pgd_preset='refined', 구 INN=ON)이 hidenn_pcg보다 느리거나 IoU가 낮을 수 있나요?", "2-Regime으로 구분됩니다. ① 소·중형 급경계 0/1 TO에서는 매 반복 CP 분해와 1D ALS+Backfitting 오버헤드가 커서 PyPARDISO(<50k) 또는 hidenn_pcg+GMG(≥50k)가 우위입니다. ② 반면 v3.29.0 캐시·BLAS 적용 후 ≥42k DoF 대형 정형 3D의 부드러운/공동 단일 탄성 해석에서는 hidenn_td('balanced')가 고속·초저메모리(121k: 0.40s/1.5 MB)로 우위입니다."),
             ],
-            caveats=["CPU-Only 실측 결과이며, GPU(CUDA) 장비에서는 대규모 비조립 연산 가속 폭이 달라집니다."],
+            caveats=["역사적 S10~S15 비교의 fem_3d 시간은 SciPy SuperLU(단일 스레드) 기준이며, PyPARDISO 설치 시 <50k DoF 직접해 속도가 크게 향상됩니다. GPU(CUDA) 장비에서는 비조립 가속 폭이 달라집니다."],
             nav_links=_nav_for(bid, "stage1", existing_all),
             extra_tables=extra_tables,
         )
@@ -1710,7 +1710,7 @@ def _build_s10_s15_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
             "id": bid,
             "stage": "Stage 1 · 고해상도 3-Way TO",
             "title": f"{data['title']} ({data['mesh']})",
-            "summary": f"{data['model_id']} · {data['n_elems']:,} el · fem_3d vs TD(INN=ON) vs PCG(RB-TO)",
+            "summary": f"{data['model_id']} · {data['n_elems']:,} el · fem_3d(SuperLU) vs TD(refined) vs PCG(RB-TO)",
             "kpi": f"TD IoU {st['iou_vs_fem_pct']:.1f}% ({st['c_kratos_rel_err_pct']:.2f}%) · PCG IoU {sp['iou_vs_fem_pct']:.1f}% ({sp['c_kratos_rel_err_pct']:.2f}%)",
             "guide_href": f"stage1/{html_name}",
             "png_src": f"stage1/{art['png']}",
@@ -1804,7 +1804,7 @@ def _build_stage_t_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
             qa_items=[
                 QaItem("Zero-Shot 결과를 바로 최종 설계로 써도 되나요?", "아니요. Zero-Shot은 위상 분기·하중 이동 고스팅·OOD 외삽에서 강성 오차나 단절이 발생할 수 있으므로 반드시 Warm+RB-TO 물리 보정 및 Kratos 독립 검증을 통과해야 합니다."),
                 QaItem("형상 일치도(IoU)가 낮은 이유는 단순 방식 차이인가요?", "3가지로 구분됩니다. ① 비볼록 다중 국소해 분기(예: T01 θ=-45° IoU 69.3%지만 Kratos 강성 -4.77%·응력 -15.1%로 오히려 우수), ② Zero-Shot 보간 고스팅/회색화(Go 0/6), ③ OOD 외삽·이산 구속 전환 시드 고착(예: T01 +75° +37.6%, T05 Roller +244.5%로 진짜 열세)."),
-                QaItem("동등 수준 성능에 속도도 빠른 실무 추천 방식은 무엇인가요?", "1순위 범용 기본은 Cold RB-TO(hidenn_pcg + use_rb_recycle + use_itd_bc, 사전학습 0초·IoU 100.0%·ΔC 0.00%·0 B 3D K, T06 2.3~2.4× / S10~S15 1.3~4.3× 가속)입니다. 2순위로 동일 모델 ID 연속 변동을 6~10회 이상 반복 탐색할 때만 Warm+RB-TO+ITD(온라인 1.8~4.6×)를 쓰고, OOD/구속 전환 시 Cold RB-TO로 폴백하세요."),
+                QaItem("동등 수준 성능에 속도도 빠른 실무 추천 방식은 무엇인가요?", "1순위 범용 기본은 Cold RB-TO(hidenn_pcg + use_pc_rb=True + use_itd_bc=True, 사전학습 0초·IoU 100.0%·ΔC 0.00%·0 B 3D K, vs SciPy SuperLU 기준 T06 2.3~2.4× / S10~S15 1.3~4.3× 가속; CPU PyPARDISO 활성 시 <50k DoF는 Track FEM 자동 선택)입니다. 2순위로 동일 모델 ID 연속 변동을 6~10회 이상 반복 탐색할 때만 Warm+RB-TO+ITD(온라인 1.8~4.6× vs SuperLU)를 쓰고, OOD/구속 전환 시 Cold RB-TO로 폴백하세요."),
             ],
             caveats=["CPU-Only 실측 결과이며, GPU(CUDA) 장비에서는 대규모 비조립 연산 가속 폭이 더욱 커집니다."],
             nav_links=_nav_for(bid, "stage_t", existing_all),
@@ -1824,11 +1824,11 @@ def _build_stage_t_guides(repo_root: Path) -> tuple[list[Path], list[dict[str, s
 
 
 def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
-    """Build unified Track-taxonomy comparison HTML report (13 tracks, paper origins, 10-track matrix)."""
+    """Build unified Track-taxonomy comparison HTML report (16 tracks, paper origins, 13-track matrix)."""
     st_dir = repo_root / "outputs" / "stage_t"
     builder = BenchmarkHtmlReportBuilder()
 
-    # Table 1 (main): Technical description of ALL 13 Track combinations
+    # Table 1 (main): Technical description of ALL 16 Track combinations
     tech_headers = ["Track 공식명 (구 별칭)", "사전학습", "+ITD", "3D K", "핵심 알고리즘 (변위 / 가속)", "BC 누설", "적용 범위", "핵심 장·단점"]
     tech_rows = [
         ["Track FEM (Cold fem_3d)", "0회", "미사용", "Sparse LU", "3D 전역 행렬 조립 + 직접해", "0.0", "전 문제 (정답 기준)", "절대 정확 / 대격자 O(N²) 병목"],
@@ -1946,9 +1946,9 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         ])
         s10_s15_figs.append(
             FigureCard(
-                title=f"{d['bench_id']} ({d['mesh']}, {d['n_dof']:,} DoF): Track FEM (좌) vs Track A TD ON (중) vs Track A+PC+RB+ITD (우)",
+                title=f"{d['bench_id']} ({d['mesh']}, {d['n_dof']:,} DoF): Track FEM (좌) vs Track A TD-Refined (중) vs Track A+PC+RB+ITD (우)",
                 rel_src=f"../stage1/{d['artifacts']['png']}",
-                caption=f"동일 {d['n_iter']}회 · FEM {sf['elapsed_s']:.2f}s vs Track A+PC+RB+ITD {sr['elapsed_s']:.2f}s ({sp:.2f}×) · IoU {sr['iou_vs_fem_pct']:.1f}% · ΔC {sr['c_kratos_rel_err_pct']:.2f}% · 3D K 0 B.",
+                caption=f"동일 {d['n_iter']}회 · FEM(SuperLU) {sf['elapsed_s']:.2f}s vs Track A+PC+RB+ITD {sr['elapsed_s']:.2f}s ({sp:.2f}× vs SciPy SuperLU) · IoU {sr['iou_vs_fem_pct']:.1f}% · ΔC {sr['c_kratos_rel_err_pct']:.2f}% · 3D K 0 B.",
             )
         )
 
@@ -1989,7 +1989,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         FigureCard(
             title="H17 (24×6×8, 30회): 3계층 TO 가속 비교 (Track A+PC+RB Deflated RB-TO)",
             rel_src="../stage0/h17_to_acceleration_3layer.png",
-            caption="PCG 반복수 -48.0% (8,187 → 4,261회), 총 matvec -44.8%, Sparse LU 대비 1.46× 고속, IoU=100.0%, Kratos 오차 1.19e-12.",
+            caption="PCG 반복수 -48.0% (8,187 → 4,261회), 총 matvec -44.8%, SciPy SuperLU 대비 1.46× 고속, IoU=100.0%, Kratos 오차 1.19e-12.",
         ),
         *s10_s15_figs,
     ]
@@ -2012,9 +2012,9 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
             ("Track C 불가 영역", "요소별 N_e차원 자유 SIMP 밀도는 아핀 저차원 분리가 수학적으로 불가하므로 Track C / C+ITD는 기구설계 소수 변수(H07~14, P01~P12) 전용입니다."),
         ],
         kpi_cards=[
-            ("Track A+PC+RB (직교 최속)", "1.25× ~ 3.09×", "T01/T06 전수 IoU 100% · ΔC 0.00%"),
-            ("Track A+PC+RB+ITD (범용 1순위)", "1.38× ~ 4.30×", "진성 Deflated PCG · 전수 IoU 100% · 0 B 3D K"),
-            ("원 논문 Track A (TD, ON)", "IoU 83.0~97.9%", "OFF(69.9~92.0%) 대비 대폭 개선"),
+            ("Track A+PC+RB (직교 최속)", "1.25× ~ 3.09×", "vs SciPy SuperLU · T01/T06 IoU 100% · ΔC 0.00%"),
+            ("Track A+PC+RB+ITD (범용 1순위)", "1.38× ~ 4.30×", "vs SciPy SuperLU · 진성 Deflated PCG · 0 B 3D K"),
+            ("원 논문 Track A (TD-Refined)", "IoU 83.0~97.9%", "TD-Base(69.9~92.0%) 대비 대폭 개선"),
             ("Track B (Zero-Shot 단독)", "1.56~2.69 ms", "Go 0/6 (시드 전용, 단독 금지)"),
         ],
         figures=figures,
@@ -2033,8 +2033,8 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
                 matrix_rows,
             ),
             (
-                "Table 4. 8대 핵심 벤치마크 (H17 · T06 · S10~S15) 3-Way 비교: Track FEM vs Track A (TD, ON) vs Track A+PC+RB+ITD",
-                ["ID", "격자 (DoF)", "반복", "Track FEM (t / C)", "Track A TD ON (t / IoU / ΔC)", "Track A+PC+RB+ITD (t / C)", "가속비", "IoU / ΔC"],
+                "Table 4. 8대 핵심 벤치마크 (H17 · T06 · S10~S15) 3-Way 비교: Track FEM (SuperLU) vs Track A (TD-Refined) vs Track A+PC+RB+ITD",
+                ["ID", "격자 (DoF)", "반복", "Track FEM (SuperLU t / C)", "Track A TD-Refined (t / IoU / ΔC)", "Track A+PC+RB+ITD (t / C)", "가속비 (vs SuperLU)", "IoU / ΔC"],
                 core_rows,
             ),
             (
@@ -2059,7 +2059,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         how_to_read=[
             "Table 1과 Table 2에서 주 엔진(Track FEM / A / B / C)과 3대 옵션 레이어(+PC · +RB · +ITD), `use_pc_rb`(구 `use_rb_recycle`) 매핑을 먼저 확인하세요.",
             "Table 3(v3.24.0, 5.7k~7.4k DoF 급경계 TO · 캐시/Warm-Start 도입 전 수치)에서 `Track A (TD-High48)+ITD`(CP 오차 0, `M≤48`, `BC 누설 0.0`)는 `T06 ID` `IoU 99.6% / ΔC +0.00%`, `T01 ID` `90.2% / +2.64%`까지 회복했으나 CPU `62.19~78.87s (0.08~0.10×)`로 `Track A+PC+RB+ITD`(`2.31~3.57s`) 대비 `17.6~30.8×` 느렸습니다. 단, **Table 6(v3.29.0 공정 보강: 1D 모드 캐시·BLAS·CP/PGD Warm-Start, 4.86× cold / 12.8× warm)** 결과에 따르면 **`≥42k DoF` 대형 정형 3D의 부드러운/공동 단일 탄성에서는 `TD-Bal`이 CPU에서도 `PyPARDISO`/`GMG`/`BJ`를 역전(`121,875 DoF: 0.403s / 1.5 MB`, `4.54× vs GMG`)**합니다.",
-            "Table 3에서 **`Track A+PC+RB+ITD`**는 직교 `Track A+PC+RB`(`T06 ID 2.73×, OOD 3.09×`)와 동등 수준 속도를 내며, 기본값 `solver_mode='auto'`도 `>= 6,000 DoF`에서 `hidenn_pcg + use_pc_rb=True`를 자동 선택합니다(T06 7,425 DoF: 11.48s → 3.86s, 2.97×, IoU 100.00%).",
+            "Table 3에서 **`Track A+PC+RB+ITD`**는 직교 `Track A+PC+RB`(`T06 ID 2.73×, OOD 3.09×` vs SciPy SuperLU)와 동등 수준 속도를 내며, **이원 Smart Auto-Router(`v3.30.0`, `solver_mode='auto'`)**는 **CPU PyPARDISO 활성 시 `≥ 50,000 DoF`, SciPy SuperLU/CUDA 시 `≥ 6,000 DoF`**에서 `hidenn_pcg + use_pc_rb=True`를 자동 선택합니다(역사적 SuperLU 기준 T06 7,425 DoF: 11.48s → 3.86s, 2.97×, IoU 100.00%).",
             "Table 3에서 원 논문 `Track A (TD-Base)` → 보강형 `Track A (TD-Refined)` → 정확 비조립 `Track A (TD-High48)+ITD` 개선 폭(`T01 ID +63.70%→+4.01%→+2.64%`, `T06 ID IoU 92.0%→97.5%→99.6%`)을 직접 비교하세요.",
         ],
         qa_items=[
@@ -2073,7 +2073,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
             ),
             QaItem(
                 "Track A+PC+RB와 Track A+PC+RB+ITD 중 무엇을 쓰나요?",
-                "v3.21.0부터 +ITD에도 진성 A-직교 Deflated PCG(deflation_basis)가 적용되어 단순 직교 경계에서도 동등 수준 속도(T06 ID 2.99× vs 2.73×, OOD 2.76× vs 3.09×)를 냅니다. 곡면·홀·비평면·외부 CAD/STL 침지 경계에서는 BC 누설 0.0을 강제하는 Track A+PC+RB+ITD(1.38~4.30×)를 권장합니다.",
+                "v3.21.0부터 +ITD에도 진성 A-직교 Deflated PCG(deflation_basis)가 적용되어 단순 직교 경계에서도 동등 수준 속도(vs SciPy SuperLU: T06 ID 2.99× vs 2.73×, OOD 2.76× vs 3.09×)를 냅니다. 곡면·홀·비평면·외부 CAD/STL 침지 경계에서는 BC 누설 0.0을 강제하는 Track A+PC+RB+ITD(1.38~4.30× vs SuperLU)를 권장합니다.",
             ),
             QaItem(
                 "Track A+PC+RB(+ITD)는 사전 추론 모델 학습이 필요한가요?",
@@ -2099,7 +2099,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
         "stage": "통일 Track 종합 비교",
         "title": "전 Track 기술 정의 · +PC/+RB/+ITD · 13-Track TO 비교",
         "summary": "Track FEM · A · B · C + 옵션 레이어(+PC · +RB · +ITD) 기술/논문/실측 통합 리포트",
-        "kpi": "Track A+PC+RB 1.25~3.09× · +ITD 1.38~4.30× · IoU 100.0% · 0 B 3D K",
+        "kpi": "vs SuperLU: A+PC+RB 1.25~3.09× · +ITD 1.38~4.30× · PyPARDISO 50k 임계 · 0 B 3D K",
         "guide_href": "stage_t/cold_rb_to_vs_fem_guide.html",
         "png_src": "stage_t/track_matrix_comparison.png",
     }

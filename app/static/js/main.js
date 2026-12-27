@@ -448,8 +448,14 @@ function updateMeshInfoBanner() {
   if (total > 20000) {
     warn.textContent = `⚠ 복셀 ${total.toLocaleString()}개가 웹 한도(20,000)를 초과합니다.`;
     warn.classList.add("show");
+  } else if (nDof >= 50000) {
+    warn.textContent = `참고: ${nDof.toLocaleString()} DoF는 대형 구간 — Auto-Router가 hidenn_pcg+GMG(0 B 3D K)를 우선 선택합니다.`;
+    warn.classList.add("show");
+  } else if (nDof >= 42000) {
+    warn.textContent = `참고: ${nDof.toLocaleString()} DoF — 단일 탄성 해석은 hidenn_td(S05 팁) 초저메모리, 0/1 TO는 PyPARDISO/GMG 권장.`;
+    warn.classList.add("show");
   } else if (total > 5000) {
-    warn.textContent = `참고: ${total.toLocaleString()} 복셀은 CPU 계산 시간이 길어질 수 있습니다. HiDeNN-PCG + 반복 가속 권장.`;
+    warn.textContent = `참고: ${total.toLocaleString()} 복셀(${nDof.toLocaleString()} DoF) — PyPARDISO <50k 직접해 또는 Auto-Router 자동 전환.`;
     warn.classList.add("show");
   } else {
     warn.classList.remove("show");
@@ -906,17 +912,30 @@ $("tabOuter").onclick = () => setChartTab("outer");
 if ($("tabCompareRes")) $("tabCompareRes").onclick = () => setChartTab("compare");
 if ($("tabSolverAdvice")) $("tabSolverAdvice").onclick = () => setChartTab("advice");
 
-function renderSolverAdviceTable(candidates, problemSummary = null, hardware = null) {
+function renderSolverAdviceTable(candidates, problemSummary = null, hardware = null, solverInfo = null) {
   const tb = $("solverAdviceBody");
   const meta = $("solverAdviceMeta");
   if (!tb) return;
   tb.innerHTML = "";
-  if (meta && problemSummary && hardware) {
-    const ramTxt = hardware.available_ram_mb != null ? `${Math.round(hardware.available_ram_mb)} MB` : "미확인";
-    const devTxt = hardware.cuda_available ? `CUDA(${hardware.cuda_device_name || "GPU"})` : "CPU 전용";
-    meta.textContent =
-      `${problemSummary.nx}×${problemSummary.ny}×${problemSummary.nz} (${Number(problemSummary.n_dof).toLocaleString()} DoF, 채움률 ${(problemSummary.fill_ratio * 100).toFixed(1)}%) · `
-      + `${devTxt} · 가용 RAM ${ramTxt} · PyPARDISO ${hardware.pardiso_available ? "ON" : "OFF"} · Warp ${hardware.warp_available ? "ON" : "OFF"}`;
+  if (meta) {
+    if (problemSummary && hardware) {
+      const ramTxt = hardware.available_ram_mb != null ? `${Math.round(hardware.available_ram_mb)} MB` : "미확인";
+      const devTxt = hardware.cuda_available ? `CUDA(${hardware.cuda_device_name || "GPU"})` : "CPU 전용";
+      const xoTxt = problemSummary.auto_crossover_dof != null
+        ? ` · 임계 ${Number(problemSummary.auto_crossover_dof).toLocaleString()} DoF`
+        : "";
+      meta.textContent =
+        `${problemSummary.nx}×${problemSummary.ny}×${problemSummary.nz} (${Number(problemSummary.n_dof).toLocaleString()} DoF, 채움률 ${(problemSummary.fill_ratio * 100).toFixed(1)}%)${xoTxt} · `
+        + `${devTxt} · 가용 RAM ${ramTxt} · PyPARDISO ${hardware.pardiso_available ? "ON" : "OFF"} · Warp ${hardware.warp_available ? "ON" : "OFF"}`;
+    } else if (solverInfo) {
+      const db = solverInfo.direct_backend === "pypardiso" ? "PyPARDISO" : "SuperLU";
+      const xo = solverInfo.auto_crossover_dof ?? solverInfo.router_decision?.auto_crossover_dof;
+      const xoTxt = xo != null ? ` · 임계 ${Number(xo).toLocaleString()} DoF (${db})` : ` · 백엔드 ${db}`;
+      const s05 = (solverInfo.smart_suggestions || []).some((s) => s.code === "S05_LARGE_SMOOTH_TD")
+        ? " · S05(≥42k TD) 팁 활성"
+        : "";
+      meta.textContent = `실행 솔버: ${solverInfo.effective_solver} (${solverInfo.effective_preconditioner || "none"})${xoTxt}${s05}`;
+    }
   }
   const rows = candidates || [];
   if (rows.length === 0) {
@@ -932,10 +951,13 @@ function renderSolverAdviceTable(candidates, problemSummary = null, hardware = n
     const memTxt = `${Number(c.est_peak_mem_mb).toFixed(1)} MB (${c.memory_tier}${c.oom_risk ? ", OOM!" : ""})`;
     const hasKw = c.eligible && c.status === "ready" && c.solve_kwargs && Object.keys(c.solve_kwargs).length > 0;
     const tipTxt = c.caveat ? `${c.rationale} | 주의: ${c.caveat}` : c.rationale;
+    const subReason = c.caveat
+      ? `${c.rationale} · ⚠ ${c.caveat}`
+      : (c.rationale || "");
     tr.title = tipTxt;
     tr.innerHTML =
       `<td>${rk}</td>`
-      + `<td style="text-align:left;font-weight:${c.rank === 1 && c.eligible ? "700" : "500"}">${escapeHtml(c.name)}</td>`
+      + `<td style="text-align:left;font-weight:${c.rank === 1 && c.eligible ? "700" : "500"}">${escapeHtml(c.name)}${subReason ? `<div class="solver-sub-reason">${escapeHtml(subReason)}</div>` : ""}</td>`
       + `<td><span class="badge ${escapeHtml(stCls)}">${escapeHtml(stLbl)}</span></td>`
       + `<td>${c.eligible ? Number(c.recommended_score).toFixed(1) : "-"}</td>`
       + `<td>${escapeHtml(memTxt)}</td>`
@@ -1038,9 +1060,12 @@ function renderAdvisories(advisories, routerDecision = null, smartSuggestions = 
     const isAuto = String(routerDecision.requested_solver_mode || "auto") === "auto";
     const hdrTag = isAuto ? "[AUTO ROUTER]" : "[SOLVER PLAN]";
     const badgeTag = isAuto ? "AUTO" : "MANUAL";
+    const xoTxt = routerDecision.auto_crossover_dof != null
+      ? ` · 임계 ${Number(routerDecision.auto_crossover_dof).toLocaleString()} DoF`
+      : "";
     rd.innerHTML =
       `<div><div style="font-weight:600;font-size:10.5px">${hdrTag} ${escapeHtml(routerDecision.reason)}</div>`
-      + `<div class="hint" style="font-size:9.5px">직접해 백엔드: ${escapeHtml(db)} · 전처리기: ${escapeHtml(routerDecision.effective_preconditioner || "none")} · +ITD: ${routerDecision.use_itd_bc ? "ON" : "OFF"} · +PC+RB: ${routerDecision.use_pc_rb ? "ON" : "OFF"}</div>`
+      + `<div class="hint" style="font-size:9.5px">직접해 백엔드: ${escapeHtml(db)}${xoTxt} · 전처리기: ${escapeHtml(routerDecision.effective_preconditioner || "none")} · +ITD: ${routerDecision.use_itd_bc ? "ON" : "OFF"} · +PC+RB: ${routerDecision.use_pc_rb ? "ON" : "OFF"}</div>`
       + `</div><span class="badge PASS">${badgeTag}</span>`;
     box.appendChild(rd);
   }
@@ -1387,7 +1412,7 @@ function applyFinishedResult(jobId, data) {
     data.solver_info?.smart_suggestions || [],
   );
   if (Array.isArray(data.solver_info?.solver_rankings) && data.solver_info.solver_rankings.length > 0) {
-    renderSolverAdviceTable(data.solver_info.solver_rankings, null, null);
+    renderSolverAdviceTable(data.solver_info.solver_rankings, null, null, data.solver_info);
   }
   renderEslTable(data.extracted_esl_loadcases || [], data.load_arrows || []);
   renderOuterLog(data.outer_esl_history || []);
@@ -1743,8 +1768,8 @@ async function init() {
             dynamic_method: $("dynamicMethod") ? $("dynamicMethod").value : "esl",
             min_freq_hz: $("chkMinFreq").checked ? (+(parseFloat($("minFreqHz").value) || 80.0)) : null,
             max_stress_mpa: $("chkMaxStress").checked ? (+(parseFloat($("maxStressMpa").value) || 250.0)) : null,
-            n_loadcases: mode === "static" ? Math.max(1, document.querySelectorAll(".lc-card").length) : 3,
-            has_spcd: mode === "static" && [...document.querySelectorAll(".lc-kind")].some((el) => el.value === "spcd"),
+            n_loadcases: mode === "static" ? Math.max(1, document.querySelectorAll("#lcContainer .lc-item").length) : 3,
+            has_spcd: mode === "static" && [...document.querySelectorAll("#lcContainer .lc-type")].some((el) => el.value === "displacement"),
           });
           renderSolverAdviceTable(report.candidates || [], report.problem_summary, report.hardware);
           setChartTab("advice");
@@ -1867,6 +1892,7 @@ function getCmpPayload() {
     support_type: $("cmpSupportType").value,
     vol_frac: Math.max(0.15, Math.min(0.80, parseFloat($("cmpVolFrac").value || "0.35"))),
     n_iter: Math.max(2, Math.min(60, parseInt($("cmpNIter").value || "14", 10))),
+    preconditioner: $("cmpPreconditioner")?.value || "auto",
     tracks,
   };
 }
@@ -2071,7 +2097,8 @@ function initTrackCompareUI() {
       setChartTab("compare");
       renderTrackCompareResults(data);
       if ($("cmpStatus")) {
-        $("cmpStatus").textContent = `완료 (${data.total_elapsed_s}s) · ${data.meta.n_dof.toLocaleString()} DoF · 하단 표 행 클릭 → 3D 결과 전환`;
+        const db = data.direct_backend === "pypardiso" ? "PyPARDISO" : "SuperLU";
+        $("cmpStatus").textContent = `완료 (${data.total_elapsed_s}s) · ${data.meta.n_dof.toLocaleString()} DoF · 기준선 ${db} · 전처리기 ${data.preconditioner || "auto"} · 하단 표 행 클릭 → 3D 전환`;
       }
       showToast(`Track 비교 완료 (${data.results.length}종, ${data.total_elapsed_s}s)`, "success");
     } catch (err) {

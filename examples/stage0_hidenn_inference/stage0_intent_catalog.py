@@ -51,11 +51,11 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
         "why_paragraphs": [
             "위상최적화(OC/MMA)가 올바른 하중 경로로 수렴하려면 변위·컴플라이언스 값 자체보다 목적함수 민감도(∇ρC)의 방향 코사인 유사도(cos θ_g)와 상위 중요 요소 순위(Spearman ρ_s)가 정확해야 합니다.",
             "균일 보에서 잘 작동하는 저랭크 텐서 분해(CP/PGD)도 고대비(10^-3~1.0) 대각 트러스처럼 X/Y/Z 축으로 분리되지 않는(non-separable) 구조에서는 가짜 강성 브리지를 만들거나 민감도 크기를 왜곡할 위험이 있습니다.",
-            "H02는 부드러운 밀도장(smooth), 극단적 이진 대각 트러스(binary_diag), 실제 OC 15회 중간 위상(simp_oc15) 세 가지 필드에서 Track A의 CP 랭크(R=12/24), inn_enhanced ON/OFF, hidenn_pcg(C=OFF/ON)의 민감도 정합성을 정량 검증하는 TO 성패 핵심 게이트입니다.",
+            "H02는 부드러운 밀도장(smooth), 극단적 이진 대각 트러스(binary_diag), 실제 OC 15회 중간 위상(simp_oc15) 세 가지 필드에서 Track A의 CP 랭크(R=12/24), pgd_preset='base'|'refined'(구 inn_enhanced OFF/ON), hidenn_pcg(C=OFF/ON)의 민감도 정합성을 정량 검증하는 TO 성패 핵심 게이트입니다.",
         ],
         "test_setup": [
             "테스트 밀도장 3종: smooth(완만 구배) · binary_diag(이진 대각 트러스, 고대비 비분리) · simp_oc15(실제 OC 15회 중간 위상)",
-            "비교 변형: td_inn_off_r12 · td_inn_on_r12 · td_inn_on_r24 · pcg_c0(C-HiDeNN OFF) · pcg_c1(ON)",
+            "비교 변형: td_inn_off_r12 (base) · td_inn_on_r12 (refined R12) · td_inn_on_r24 (refined R24) · pcg_c0(C-HiDeNN OFF) · pcg_c1(ON)",
             "기준선: Track FEM (fem_3d) 및 Kratos 10.4.4 정적 교차검증(simp_oc15 u_L2 = 4.04e-13)",
             "사전학습 변수: 없음 (비분리 고대비 공간 스트레스 테스트)",
         ],
@@ -346,7 +346,7 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
             ("Kratos 10.4.4 단독 최적화(kratos_only)와도 일치했나요?", "네. 동일 20회 기준 kratos_only vs fem_3d IoU = 100.0%를 실측 확인했습니다."),
         ],
         "caveats": [
-            "본 18×6×6 정적 외팔보에서 hidenn_td(inn_enhanced)는 Go(94.1%, 0.78%)를 달성했으나 CPU 시간(31.60s)이 길어, 중대형 격자 GPU 환경 전까지는 hidenn_pcg(0.91s)가 주력 기본 경로입니다.",
+            "본 18×6×6 정적 외팔보에서 hidenn_td(pgd_preset='refined', 구 inn_enhanced)는 Go(94.1%, 0.78%)를 달성했으나 당시 캐시 도입 전 CPU 시간(31.60s)이 길었습니다. v3.29.0~v3.30.0 기준 2-Regime(≥42k DoF 부드러운 단일 탄성: hidenn_td 'balanced' 고속·초저메모리 0.40s/1.5 MB / 급경계 0/1 TO: PyPARDISO <50k 직접해 → ≥50k hidenn_pcg+GMG)으로 운영합니다.",
         ],
     },
     "H11": {
@@ -473,7 +473,7 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
         ],
     },
     "H15": {
-        "intent_summary": "Track D(예측 + 잔차 게이트 + +ITD PCG 보정)가 ID 초고속 통과와 OOD/비균일 섭동 100% 정밀 복구를 동시에 달성하는가?",
+        "intent_summary": "+PC(구 Track D: 예측 + 잔차 게이트 + +ITD PCG 보정)가 ID 초고속 통과와 OOD/비균일 섭동 100% 정밀 복구를 동시에 달성하는가?",
         "why_paragraphs": [
             "순수 서로게이트(Track B/C)는 분포 내(ID) 쿼리에서 수십 배 빠르지만, 외삽(OOD)이나 위상 변경(비균일 SIMP 섭동)에서 예고 없이 큰 오차가 발생할 수 있습니다.",
             "H15는 v3.10.0에서 프로덕션 통합된 predict_and_correct_pcg(Track D)를 16×4×6 링크의 12개 혼합 쿼리(ID 4, OOD 4, 비균일 섭동 4)에 투입하고 Kratos 10.4.4 교차검증을 수행합니다.",
@@ -504,7 +504,7 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
         ],
     },
     "H16": {
-        "intent_summary": "적응형 잔차 기반 Track E(Greedy RB)가 균일 매듭 Track B 대비 더 적은 스냅샷으로 ID/OOD 정밀도와 손익분기를 동시에 개선하는가?",
+        "intent_summary": "적응형 잔차 기반 +RB(구 Track E: Greedy RB)가 균일 매듭 Track B 대비 더 적은 스냅샷으로 ID/OOD 정밀도와 손익분기를 동시에 개선하는가?",
         "why_paragraphs": [
             "균일 격자 기반 Track B는 파라미터 차원이 늘면 스냅샷이 n^d로 급증하고, 변화가 큰 영역(예: 큰 ν나 짧은 링크)에 자원을 집중하지 못합니다.",
             "H16은 Matrix-Free 아핀 연산자 캐시(A_q V^T)로 전 후보 격자의 정확한 물리 잔차를 평가해 최악 지점만 적응 추가하는 Track E(fit_greedy_rb)를 1D(ν)와 2D(s_x × ν)에서 균일 Track B와 1:1 비교합니다.",
@@ -534,7 +534,7 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
         ],
     },
     "H17": {
-        "intent_summary": "N_e차원 자유 형상 SIMP TO에서 3계층 고속화(On-the-Fly RB-TO `Track D+E` + `Track B` Warm-Start)가 정확도를 해치지 않고 PCG 반복수와 시간을 줄이는가?",
+        "intent_summary": "N_e차원 자유 형상 SIMP TO에서 3계층 고속화(On-the-Fly RB-TO `+PC+RB`[구 Track D+E] + `Track B` Warm-Start)가 정확도를 해치지 않고 PCG 반복수와 시간을 줄이는가?",
         "why_paragraphs": [
             "요소마다 개별 밀도 ρ_e를 갖는 SIMP 위상최적화는 설계변수가 N_e차원이라 1D 아핀 사전학습(Track C)으로 직접 추론할 수 없습니다.",
             "H17은 이를 정면 돌파하는 3계층 TO 고속화 아키텍처를 24×6×8(4,473 DoF) 실제 3D 외팔보 TO(30회)에서 검증합니다: ① Layer 1(Track A 0 B 공간 분리 PCG), ② Layer 2(On-the-Fly RB-TO: 이전 반복 변위 기저 재활용 + 잔차 게이트, 사전학습 0회), ③ Layer 3(Track B 외부 변수 v_f Warm-Start + 12회 물리 마감).",
@@ -560,7 +560,7 @@ STAGE0_INTENT_CATALOG: dict[str, dict[str, Any]] = {
             ("왜 Track C 1D 사전학습을 SIMP에 바로 안 쓰나요?", "SIMP는 요소마다 ρ_e가 독립적으로 변하는 N_e차원 비선형 문제라 저차원 아핀 PDE 사전학습 대상이 아니기 때문입니다. 대신 On-the-Fly RB-TO가 데이터-프리 반복 가속을 담당합니다."),
         ],
         "caveats": [
-            "소규모 CPU 격자에서는 Sparse LU(fem_3d)가 절대 시간 면에서 유리할 수 있으며, 0 B + On-the-Fly RB-TO의 진가는 대규모/GPU 격자에서 커집니다.",
+            "소규모 CPU 격자에서는 직접해(PyPARDISO 활성 시 <50k DoF, SuperLU/CUDA 시 <6k DoF)가 절대 시간 면에서 유리할 수 있으며, 0 B + On-the-Fly +PC+RB(구 Track D+E)의 진가는 대규모/GPU 격자에서 커집니다.",
         ],
     },
 }
@@ -643,7 +643,7 @@ def extract_stage0_dual_gates(bench_id: str, data: dict[str, Any]) -> dict[str, 
             "primary_gate": "Go" if cos_v >= 0.995 else strict_gate,
             "primary_path": f"hidenn_pcg C=OFF (cos={cos_v:.4f})",
             "strict_gate": strict_gate,
-            "strict_reason": "저모드 순수 td(INN OFF) 대각 트러스 주의",
+            "strict_reason": "저모드 순수 td(base, 구 INN OFF) 대각 트러스 주의",
         }
     if bench_id == "H03":
         return {

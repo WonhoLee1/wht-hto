@@ -252,27 +252,40 @@ def _estimate_f1_hz_matrix_free(
     m_diag_full: np.ndarray,
     fixed_dofs: np.ndarray,
     *,
-    u_hint: np.ndarray | None = None,
     preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
     gmg_config: GMGConfig | None = None,
     n_power: int = 8,
     pcg_tol: float = 1e-4,
+    max_pcg_iter: int | None = None,
 ) -> float:
     """Estimate fundamental frequency ``f1`` (Hz) via matrix-free inverse iteration (0 B 3D K).
 
     Always seeds from a full-support deterministic vector (never purely from a single-axis
-    load displacement ``u_hint``, which can be orthogonal to the softer fundamental mode).
+    load displacement, which can be orthogonal to the softer fundamental mode).
+    Returns ``0.0`` immediately for Free-Free / underconstrained models (``< 6`` fixed DOFs)
+    and falls back safely to ``block_jacobi`` if the solver lacks a linear H8 element matrix
+    required by GMG (e.g., C-HiDeNN p=2 patch).
     """
-    del u_hint
     n_dof = m_diag_full.size
     if n_dof == 0:
         return 0.0
     fixed_mask = np.zeros(n_dof, dtype=bool)
     if fixed_dofs.size > 0:
         fixed_mask[np.asarray(fixed_dofs, dtype=np.int64)] = True
+    if int(np.count_nonzero(fixed_mask)) < 6:
+        return 0.0
     free_mask = ~fixed_mask
     if not np.any(free_mask):
         return 0.0
+
+    eff_prec: Literal["block_jacobi", "gmg"] = preconditioner
+    if eff_prec == "gmg" and getattr(td_solver, "_ke_h8_24", None) is None:
+        eff_prec = "block_jacobi"
+    pcg_iters_cap = (
+        int(max_pcg_iter)
+        if max_pcg_iter is not None
+        else (250 if eff_prec == "gmg" else 800)
+    )
 
     m_safe = np.where(free_mask, np.maximum(m_diag_full, 1e-18), 0.0)
     rng = np.random.default_rng(7)
@@ -283,7 +296,7 @@ def _estimate_f1_hz_matrix_free(
 
     gmg_shared: GeometricMultigridPreconditioner3D | None = None
     try:
-        if preconditioner == "gmg":
+        if eff_prec == "gmg":
             gmg_shared = GeometricMultigridPreconditioner3D(
                 td_solver, E_3d, fixed_mask=fixed_mask, config=gmg_config
             )
@@ -296,9 +309,9 @@ def _estimate_f1_hz_matrix_free(
                 fixed_dofs=fixed_dofs,
                 pgd_modes=0,
                 pcg_tol=pcg_tol,
-                max_pcg_iter=250,
+                max_pcg_iter=pcg_iters_cap,
                 u_init=v,
-                preconditioner=preconditioner,
+                preconditioner=eff_prec,
                 gmg_config=gmg_config,
                 gmg_preconditioner=gmg_shared,
             )
@@ -1394,7 +1407,7 @@ class DesignProblem:
 
         Metadata Returned:
             Inspect ``res.metadata["router_decision"]`` (full :class:`SmartSolverPlan` dict),
-            ``res.metadata["smart_suggestions"]`` (tips ``S01``–``S04``), ``res.metadata["direct_backend"]``
+            ``res.metadata["smart_suggestions"]`` (tips ``S01``–``S05``), ``res.metadata["direct_backend"]``
             (``"pypardiso"`` | ``"scipy_splu"``), ``res.metadata["effective_solver"]``, and
             ``res.metadata["effective_preconditioner"]``.
 
@@ -1635,6 +1648,10 @@ class DesignProblem:
         max_disp_mm = 0.0
         K_final = None
         lu_final = None
+
+        def _free_lu(fac: Any) -> None:
+            if fac is not None and hasattr(fac, "free_memory"):
+                fac.free_memory()
 
         r_phys_mm = _default_filter_radius_mm(mesh, reg, self.mindim_voxels)
         helmholtz = HelmholtzFilter3D(
@@ -2034,18 +2051,28 @@ class DesignProblem:
                 p1_switched = True
             active_chidenn = bool(use_chidenn and (not p1_switched))
             has_spcd = any(c["kind"] == "spcd" for c in solver_cases_cur)
+            all_spcd = bool(solver_cases_cur) and all(c["kind"] == "spcd" for c in solver_cases_cur)
+            need_nlopt_direct = bool(use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
             need_fem = (
                 (not (use_pgd_td or use_hybrid_td))
                 or (has_spcd and not itd_active)
-                or (use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
+                or need_nlopt_direct
+            )
+            skip_free_lu = bool(
+                (use_pgd_td or use_hybrid_td)
+                and has_spcd
+                and (not itd_active)
+                and all_spcd
+                and (not need_nlopt_direct)
             )
             K_loc = None
             K_ff_loc = None
             lu_loc = None
             if need_fem:
                 K_loc = mesh.assemble_K(rho_field_3d, penal=penal)
-                K_ff_loc = K_loc[free_dofs][:, free_dofs].tocsc()
-                lu_loc = factorize_sparse(K_ff_loc, matrix_type="spd")
+                if not skip_free_lu:
+                    K_ff_loc = K_loc[free_dofs][:, free_dofs].tocsc()
+                    lu_loc = factorize_sparse(K_ff_loc, matrix_type="spd")
 
             rf = rho_field_3d.ravel()
             E_el = E_min + (rf**penal) * (mesh.E0 - E_min)
@@ -2085,12 +2112,18 @@ class DesignProblem:
             md = 0.0
             cc: dict[str, float] = {}
 
-            # Reuse a single GMG hierarchy across all non-SPCD loadcases within this TO evaluation.
+            # Lazily construct and reuse a single GMG hierarchy across non-SPCD loadcases in this TO evaluation.
             shared_gmg_std: GeometricMultigridPreconditioner3D | None = None
             shared_gmg_itd: GeometricMultigridPreconditioner3D | None = None
             n_non_spcd = sum(1 for _cs in solver_cases_cur if _cs["kind"] != "spcd")
-            if use_hybrid_td and eff_precond_pcg == "gmg" and td_solver is not None and n_non_spcd > 1:
-                if itd_active:
+            use_lazy_shared_gmg = bool(
+                use_hybrid_td and eff_precond_pcg == "gmg" and td_solver is not None and n_non_spcd > 1
+            )
+
+            def _get_shared_gmg_itd() -> GeometricMultigridPreconditioner3D:
+                nonlocal shared_gmg_itd
+                if shared_gmg_itd is None:
+                    assert td_solver is not None
                     bl_def = itd_blending_cache.get("__default_fixed__")
                     if bl_def is None:
                         bl_def = build_itd_blending_from_fixed_dofs(
@@ -2112,13 +2145,20 @@ class DesignProblem:
                     shared_gmg_itd = GeometricMultigridPreconditioner3D(
                         td_solver, e_eff_gmg, phi_3d=bl_def.phi_3d, config=eff_gmg_config
                     )
-                else:
+                return shared_gmg_itd
+
+            def _get_shared_gmg_std() -> GeometricMultigridPreconditioner3D:
+                nonlocal shared_gmg_std
+                if shared_gmg_std is None:
+                    assert td_solver is not None
                     fx_mask_gmg = np.zeros(mesh.n_dof, dtype=bool)
                     if fixed_dofs.size > 0:
                         fx_mask_gmg[np.asarray(fixed_dofs, dtype=np.int64)] = True
                     shared_gmg_std = GeometricMultigridPreconditioner3D(
                         td_solver, E_3d, fixed_mask=fx_mask_gmg, config=eff_gmg_config
                     )
+                return shared_gmg_std
+
             try:
               for cspec in solver_cases_cur:
                 kin = cspec.get("inertia_kinematics")
@@ -2219,7 +2259,7 @@ class DesignProblem:
                             deflation_accept_tol=defl_acc_tol_itd,
                             preconditioner=eff_precond_pcg,
                             gmg_config=eff_gmg_config,
-                            gmg_preconditioner=(shared_gmg_itd if cspec["kind"] != "spcd" else None),
+                            gmg_factory=(_get_shared_gmg_itd if (use_lazy_shared_gmg and cspec["kind"] != "spcd") else None),
                         )
                         u = itd_sol.reconstruct_u_glob()
                         last_pcg_iters = int(itd_sol.pcg_iters)
@@ -2293,7 +2333,7 @@ class DesignProblem:
                         deflation_accept_tol=defl_acc_tol,
                         preconditioner=eff_precond_pcg,
                         gmg_config=eff_gmg_config,
-                        gmg_preconditioner=shared_gmg_std,
+                        gmg_factory=(_get_shared_gmg_std if use_lazy_shared_gmg else None),
                     )
                     u = hyb_sol.reconstruct_u_glob()
                     if hyb_sol.n_modes > 0:
@@ -2538,6 +2578,7 @@ class DesignProblem:
                     _solver_cases: list[dict[str, Any]] = solver_cases,
                     _total_w: float = total_w,
                     _elem_energy_init: np.ndarray = elem_energy,
+                    _lu_final_ref: Any = lu_final,
                 ) -> dict[str, Any]:
                     nonlocal rho_phys, elem_energy, max_disp_mm, case_compliances, K_final, lu_final
                     key = (x_in + 0.0).tobytes()
@@ -2569,6 +2610,8 @@ class DesignProblem:
                         cc_m: dict[str, float] = {}
                         kff_m = None
                         lu_m = None
+                        k_full_m = None
+                        spcd_m = None
                         u_l_m: list[np.ndarray] = []
                         kin_l_m: list[dict[str, np.ndarray] | None] = []
                         for fname in ("eroded", "intermediate", "dilated"):
@@ -2583,6 +2626,10 @@ class DesignProblem:
                                 rp_mid, drp_mid = rf_3d, drf_3d
                                 eel_m, md_m, cc_m = eel_f, md_f, cc_f
                                 kff_m, lu_m, u_l_m, kin_l_m = kff_f, lu_f, ul_f, kl_f
+                                k_full_m = field_aux["K_full"]
+                                spcd_m = field_aux["spcd_dofs_list"]
+                            else:
+                                _free_lu(lu_f)
                         r_arr = np.asarray(r_objs, dtype=np.float64)
                         if robust_scale_ref["val"] <= 0.0:
                             robust_scale_ref["val"] = max(float(np.max(r_arr)), 1e-18)
@@ -2598,7 +2645,7 @@ class DesignProblem:
                             "filter_vjp": filter_vjp, "eta_vp_info": None,
                             "elem_energy": eel_m, "max_disp": md_m, "case_comp": cc_m,
                             "K_ff": kff_m, "lu_ff": lu_m, "u_list": u_l_m, "kin_list": kin_l_m,
-                            "K_full": field_aux["K_full"], "spcd_dofs_list": field_aux["spcd_dofs_list"],
+                            "K_full": k_full_m, "spcd_dofs_list": spcd_m,
                         }
                     elif reg.enable_heaviside_projection:
                         eta_eff = (
@@ -2639,6 +2686,11 @@ class DesignProblem:
                             "K_full": field_aux["K_full"], "spcd_dofs_list": field_aux["spcd_dofs_list"],
                         }
 
+                    old_st = _cache["state"]
+                    if old_st is not None:
+                        old_lu = old_st.get("lu_ff")
+                        if old_lu is not None and old_lu is not st.get("lu_ff") and old_lu is not _lu_final_ref:
+                            _free_lu(old_lu)
                     _cache["key"] = key
                     _cache["state"] = st
                     return st
@@ -2769,7 +2821,17 @@ class DesignProblem:
                     initial_step=0.18 if des_idx_count > 1 else None,
                     inner_maxeval=3 if algo_name == "LD_CCSAQ" else None,
                 )
-                x_opt = opt_nl.optimize(x0, lb, ub, _obj_fn, ineq_list)
+                try:
+                    x_opt = opt_nl.optimize(x0, lb, ub, _obj_fn, ineq_list)
+                except BaseException:
+                    if cache["state"] is not None:
+                        c_lu = cache["state"].get("lu_ff")
+                        if c_lu is not None and c_lu is not lu_final:
+                            _free_lu(c_lu)
+                        cache["state"]["lu_ff"] = None
+                    _free_lu(lu_final)
+                    lu_final = None
+                    raise
                 nlopt_total_evals += opt_nl.last_eval_count
                 rho[design_mask] = np.clip(x_opt, rho_min, 1.0)
                 rho[self.non_design_mask] = 1.0
@@ -2789,7 +2851,15 @@ class DesignProblem:
                 max_disp_mm = st_final["max_disp"]
                 case_compliances = st_final["case_comp"]
                 K_final = st_final["K_ff"]
-                lu_final = st_final["lu_ff"]
+                new_lu_fin = st_final["lu_ff"]
+                if lu_final is not None and lu_final is not new_lu_fin:
+                    _free_lu(lu_final)
+                lu_final = new_lu_fin
+                if cache["state"] is not None:
+                    c_lu = cache["state"].get("lu_ff")
+                    if c_lu is not None and c_lu is not lu_final:
+                        _free_lu(c_lu)
+                    cache["state"]["lu_ff"] = None
                 final_obj_c = float(st_final["obj_c"])
                 if not comp_history or abs(comp_history[-1] - final_obj_c) > 1e-9:
                     comp_history.append(final_obj_c)
@@ -2857,7 +2927,11 @@ class DesignProblem:
                                 rho_phys = rf_3d
                                 drho_bar_vol = drf_3d
                                 elem_energy, max_disp_mm, case_compliances = eel_f, md_f, cc_f
+                                if lu_final is not None and lu_final is not lu_f:
+                                    _free_lu(lu_final)
                                 K_final, lu_final = kff_f, lu_f
+                            else:
+                                _free_lu(lu_f)
                         r_arr = np.asarray(r_objs, dtype=np.float64)
                         if robust_scale_ref["val"] <= 0.0:
                             robust_scale_ref["val"] = max(float(np.max(r_arr)), 1e-18)
@@ -2876,6 +2950,8 @@ class DesignProblem:
                         )
                         rp_raw, drho_bar_raw, drp_deta_raw = heaviside_project_with_eta_deriv(rho_tilde, beta=beta, eta=eta_eff)
                         rho_phys, drho_bar = _affine_floor(rp_raw, drho_bar_raw)
+                        _free_lu(lu_final)
+                        lu_final = None
                         obj_c, dc_phys, elem_energy, max_disp_mm, case_compliances, K_final, lu_final, _, _ = _eval_field(
                             rho_phys, solver_cases, total_w
                         )
@@ -2892,6 +2968,8 @@ class DesignProblem:
                         eta_oc = eta_eff
                     else:
                         rho_phys, drho_bar = _affine_floor(rho_tilde, np.ones_like(rho_tilde))
+                        _free_lu(lu_final)
+                        lu_final = None
                         obj_c, dc_phys, elem_energy, max_disp_mm, case_compliances, K_final, lu_final, _, _ = _eval_field(
                             rho_phys, solver_cases, total_w
                         )
@@ -2949,6 +3027,8 @@ class DesignProblem:
                         rho[self.void_mask] = rho_min
                         if it == n_inner - 1:
                             rho_phys = _oc_project(rho)
+                            _free_lu(lu_final)
+                            lu_final = None
                             (
                                 obj_c_post,
                                 _,
@@ -2973,6 +3053,8 @@ class DesignProblem:
                         rho[self.void_mask] = rho_min
                         if it == n_inner - 1:
                             rho_phys = _project_rho_preview(rho, global_it)
+                            _free_lu(lu_final)
+                            lu_final = None
                             (
                                 obj_c_post,
                                 _,
@@ -2997,29 +3079,40 @@ class DesignProblem:
                 E_3d_mf = (E_min + (rho_phys.ravel() ** penal) * (mesh.E0 - E_min)).reshape(mesh.nx, mesh.ny, mesh.nz)
                 if self.elem_vol_frac is not None and itd_active:
                     E_3d_mf = E_3d_mf * np.asarray(self.elem_vol_frac, dtype=np.float64).reshape(mesh.nx, mesh.ny, mesh.nz)
-                u_hint_mf = next(iter(prev_u_cache.values()), None)
                 f1_prec_mf: Literal["block_jacobi", "gmg"] = (
-                    eff_precond_pcg if (use_hybrid_td and not itd_active) else "block_jacobi"
+                    "gmg"
+                    if (
+                        use_hybrid_td
+                        and eff_precond_pcg == "gmg"
+                        and solver_plan.gmg_eligible
+                        and getattr(td_solver, "_ke_h8_24", None) is not None
+                    )
+                    else "block_jacobi"
                 )
                 cycle_f1 = _estimate_f1_hz_matrix_free(
                     td_solver,
                     E_3d_mf,
-                    mesh.lumped_mass_vector(rho_phys),
+                    mesh.lumped_mass_vector(
+                        rho_phys, elem_vol_frac=(self.elem_vol_frac if itd_active else None)
+                    ),
                     fixed_dofs,
-                    u_hint=u_hint_mf,
                     preconditioner=f1_prec_mf,
                     gmg_config=eff_gmg_config,
                 )
             else:
                 k_tmp_c = mesh.assemble_K(rho_phys, penal=penal)[free_dofs][:, free_dofs].tocsc()
                 lu_tmp_c = factorize_sparse(k_tmp_c, matrix_type="spd")
+                transferred = False
                 try:
                     cycle_f1 = _estimate_f1_hz_rayleigh(k_tmp_c, mesh.lumped_mass_vector(rho_phys)[free_dofs], lu_tmp_c)
-                finally:
                     if outer_m == len(cycle_counts) - 1:
+                        if lu_final is not None and lu_final is not lu_tmp_c:
+                            _free_lu(lu_final)
                         K_final, lu_final = k_tmp_c, lu_tmp_c
-                    else:
-                        lu_tmp_c.free_memory()
+                        transferred = True
+                finally:
+                    if not transferred:
+                        _free_lu(lu_tmp_c)
             outer_esl_history.append(
                 OuterESLCycleRecord(
                     outer_cycle=outer_m,
@@ -3047,6 +3140,7 @@ class DesignProblem:
         if cancelled_flag and best_state_track["rho_phys"] is not None:
             rho_phys = best_state_track["rho_phys"]
             elem_energy = best_state_track["elem_energy"]
+            _free_lu(lu_final)
             K_final = None
             lu_final = None
 
@@ -3066,16 +3160,23 @@ class DesignProblem:
                     E_3d_mf = (E_min + (rho_phys.ravel() ** penal) * (mesh.E0 - E_min)).reshape(mesh.nx, mesh.ny, mesh.nz)
                     if self.elem_vol_frac is not None and itd_active:
                         E_3d_mf = E_3d_mf * np.asarray(self.elem_vol_frac, dtype=np.float64).reshape(mesh.nx, mesh.ny, mesh.nz)
-                    u_hint_mf = next(iter(prev_u_cache.values()), None)
                     f1_prec_mf: Literal["block_jacobi", "gmg"] = (
-                        eff_precond_pcg if (use_hybrid_td and not itd_active) else "block_jacobi"
+                        "gmg"
+                        if (
+                            use_hybrid_td
+                            and eff_precond_pcg == "gmg"
+                            and solver_plan.gmg_eligible
+                            and getattr(td_solver, "_ke_h8_24", None) is not None
+                        )
+                        else "block_jacobi"
                     )
                     f1_hz = _estimate_f1_hz_matrix_free(
                         td_solver,
                         E_3d_mf,
-                        mesh.lumped_mass_vector(rho_phys),
+                        mesh.lumped_mass_vector(
+                            rho_phys, elem_vol_frac=(self.elem_vol_frac if itd_active else None)
+                        ),
                         fixed_dofs,
-                        u_hint=u_hint_mf,
                         preconditioner=f1_prec_mf,
                         gmg_config=eff_gmg_config,
                     )
@@ -3386,7 +3487,6 @@ class DesignProblem:
 
             K = mesh.assemble_K(rp, penal=penal)
             K_ff = K[free_dofs][:, free_dofs].tocsc()
-            lu = factorize_sparse(K_ff, matrix_type="spd")
             rf = rp.ravel()
             E_el = E_min + (rf**penal) * (mesh.E0 - E_min)
             dE_dr = penal * (rf ** (penal - 1.0)) * (mesh.E0 - E_min)
@@ -3395,92 +3495,93 @@ class DesignProblem:
             dc_phys_3d = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=np.float64)
             u_list: list[np.ndarray] = []
             kin_list: list[dict[str, np.ndarray] | None] = []
-            if use_beyond_chk:
-                static_only = [c for c in force_cases if not c.get("is_esl", False)]
-                w_all_chk = max(sum(float(lc.weight) for lc in dyn_cases_chk) + sum(float(c["weight"]) for c in static_only), 1e-18)
-                for lc in dyn_cases_chk:
-                    ts_chk = lc.axis_scaled_timeseries()
-                    w_lc = float(lc.weight) / w_all_chk
-                    if dynamic_method == "modal_adjoint":
-                        mc = modal_adjoint_config or ModalTransientAdjointConfig(
-                            n_modes=min(12, max(2, free_dofs.size - 2)),
-                            damping_zeta=lc.damping_zeta,
-                            include_inertia=lc.include_inertia,
-                            warn_mode_accel_ratio=1.0,
-                        )
-                        mr = evaluate_modal_transient_objective_and_grad(
-                            mesh, rp, self.load_nodes, self.fixed_nodes, ts_chk, mc,
-                            fixed_dofs=fixed_dofs, load_scale=lc.load_scale, penal=penal, K_ff=K_ff, lu_ff=lu,
-                        )
-                        obj += w_lc * mr.objective_value
-                        dc_phys_3d += w_lc * mr.grad_rho_3d
-                    else:
-                        dc_cfg = direct_adjoint_config or DirectTransientAdjointConfig(
-                            damping_zeta=lc.damping_zeta,
-                            include_inertia=lc.include_inertia,
-                        )
-                        dr = evaluate_direct_transient_objective_and_grad(
-                            mesh, rp, self.load_nodes, self.fixed_nodes, ts_chk, dc_cfg,
-                            fixed_dofs=fixed_dofs, load_scale=lc.load_scale, penal=penal,
-                        )
-                        obj += w_lc * dr.objective_value
-                        dc_phys_3d += w_lc * dr.grad_rho_3d
-                for cspec in static_only:
-                    w = float(cspec["weight"]) / w_all_chk
-                    u = np.zeros(mesh.n_dof, dtype=np.float64)
-                    u[free_dofs] = lu.solve(cspec["f_base"][free_dofs])
-                    ue = u[edofs]
-                    ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
-                    obj += w * float(np.sum(E_el * ce))
-                    dc_phys_3d += w * (-dE_dr * ce).reshape(mesh.nx, mesh.ny, mesh.nz)
-                    u_list.append(u)
-                    kin_list.append(None)
-            else:
-                for cspec in force_cases:
-                    w = cspec["weight"] / total_w
-                    kin = cspec.get("inertia_kinematics")
-                    if kin is not None:
-                        f_tot = cspec["f_base"] + compute_dalembert_nodal_forces(mesh, rp, **kin)
-                    else:
-                        f_tot = cspec["f_base"]
-                    u = np.zeros(mesh.n_dof, dtype=np.float64)
-                    u[free_dofs] = lu.solve(f_tot[free_dofs])
-                    ue = u[edofs]
-                    ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
-                    obj += w * float(np.sum(E_el * ce))
-                    dc_case = -dE_dr * ce
-                    if include_inertia_sensitivity and kin is not None:
-                        dc_case = dc_case + 2.0 * compute_dalembert_sensitivity_u_dot_df(mesh, rp, u, **kin)
-                    dc_phys_3d += (w * dc_case).reshape(mesh.nx, mesh.ny, mesh.nz)
-                    u_list.append(u)
-                    kin_list.append(kin)
+            with factorize_sparse(K_ff, matrix_type="spd") as lu:
+                if use_beyond_chk:
+                    static_only = [c for c in force_cases if not c.get("is_esl", False)]
+                    w_all_chk = max(sum(float(lc.weight) for lc in dyn_cases_chk) + sum(float(c["weight"]) for c in static_only), 1e-18)
+                    for lc in dyn_cases_chk:
+                        ts_chk = lc.axis_scaled_timeseries()
+                        w_lc = float(lc.weight) / w_all_chk
+                        if dynamic_method == "modal_adjoint":
+                            mc = modal_adjoint_config or ModalTransientAdjointConfig(
+                                n_modes=min(12, max(2, free_dofs.size - 2)),
+                                damping_zeta=lc.damping_zeta,
+                                include_inertia=lc.include_inertia,
+                                warn_mode_accel_ratio=1.0,
+                            )
+                            mr = evaluate_modal_transient_objective_and_grad(
+                                mesh, rp, self.load_nodes, self.fixed_nodes, ts_chk, mc,
+                                fixed_dofs=fixed_dofs, load_scale=lc.load_scale, penal=penal, K_ff=K_ff, lu_ff=lu,
+                            )
+                            obj += w_lc * mr.objective_value
+                            dc_phys_3d += w_lc * mr.grad_rho_3d
+                        else:
+                            dc_cfg = direct_adjoint_config or DirectTransientAdjointConfig(
+                                damping_zeta=lc.damping_zeta,
+                                include_inertia=lc.include_inertia,
+                            )
+                            dr = evaluate_direct_transient_objective_and_grad(
+                                mesh, rp, self.load_nodes, self.fixed_nodes, ts_chk, dc_cfg,
+                                fixed_dofs=fixed_dofs, load_scale=lc.load_scale, penal=penal,
+                            )
+                            obj += w_lc * dr.objective_value
+                            dc_phys_3d += w_lc * dr.grad_rho_3d
+                    for cspec in static_only:
+                        w = float(cspec["weight"]) / w_all_chk
+                        u = np.zeros(mesh.n_dof, dtype=np.float64)
+                        u[free_dofs] = lu.solve(cspec["f_base"][free_dofs])
+                        ue = u[edofs]
+                        ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
+                        obj += w * float(np.sum(E_el * ce))
+                        dc_phys_3d += w * (-dE_dr * ce).reshape(mesh.nx, mesh.ny, mesh.nz)
+                        u_list.append(u)
+                        kin_list.append(None)
+                else:
+                    for cspec in force_cases:
+                        w = cspec["weight"] / total_w
+                        kin = cspec.get("inertia_kinematics")
+                        if kin is not None:
+                            f_tot = cspec["f_base"] + compute_dalembert_nodal_forces(mesh, rp, **kin)
+                        else:
+                            f_tot = cspec["f_base"]
+                        u = np.zeros(mesh.n_dof, dtype=np.float64)
+                        u[free_dofs] = lu.solve(f_tot[free_dofs])
+                        ue = u[edofs]
+                        ce = np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
+                        obj += w * float(np.sum(E_el * ce))
+                        dc_case = -dE_dr * ce
+                        if include_inertia_sensitivity and kin is not None:
+                            dc_case = dc_case + 2.0 * compute_dalembert_sensitivity_u_dot_df(mesh, rp, u, **kin)
+                        dc_phys_3d += (w * dc_case).reshape(mesh.nx, mesh.ny, mesh.nz)
+                        u_list.append(u)
+                        kin_list.append(kin)
 
-            def _pb(g_p: np.ndarray) -> np.ndarray:
-                gt = g_p * drp
-                if mindim_vjp_chk is not None:
-                    gt = mindim_vjp_chk(gt)
-                if proc_vjp_chk is not None:
-                    gt = proc_vjp_chk(gt)
-                if sym_chk != "none":
-                    gt = apply_symmetry_adjoint_3d(gt, mode=sym_chk, cyclic_order=cyclic_order, cyclic_axis=cyclic_axis)
-                return helm.adjoint(gt) if reg.enable_helmholtz_filter else gt
+                def _pb(g_p: np.ndarray) -> np.ndarray:
+                    gt = g_p * drp
+                    if mindim_vjp_chk is not None:
+                        gt = mindim_vjp_chk(gt)
+                    if proc_vjp_chk is not None:
+                        gt = proc_vjp_chk(gt)
+                    if sym_chk != "none":
+                        gt = apply_symmetry_adjoint_3d(gt, mode=sym_chk, cyclic_order=cyclic_order, cyclic_axis=cyclic_axis)
+                    return helm.adjoint(gt) if reg.enable_helmholtz_filter else gt
 
-            out: dict[str, tuple[float, np.ndarray]] = {"compliance": (obj, _pb(dc_phys_3d))}
-            if check_constraints:
-                out["volume"] = (float(np.mean(rp[nonvoid_mask]) - vol_frac), _pb(dg_vol_phys))
-                if min_freq_hz is not None:
-                    gf, dgf, _, _ = evaluate_eigenfreq_constraint(
-                        mesh, rp, free_dofs, edofs, float(min_freq_hz), penal=penal, K_ff=K_ff, lu_ff=lu
-                    )
-                    out["eigenfreq"] = (gf, _pb(dgf))
-                if max_stress_mpa is not None:
-                    gs, dgs, _, _ = evaluate_pnorm_stress_constraint(
-                        mesh, rp, free_dofs, edofs, lu, u_list, kin_list, float(max_stress_mpa),
-                        active_mask=nonvoid_mask, penal=penal, p_norm=stress_p_norm, q_relax=stress_q_relax,
-                        include_inertia_sensitivity=include_inertia_sensitivity,
-                    )
-                    out["pnorm_stress"] = (gs, _pb(dgs))
-            return out
+                out: dict[str, tuple[float, np.ndarray]] = {"compliance": (obj, _pb(dc_phys_3d))}
+                if check_constraints:
+                    out["volume"] = (float(np.mean(rp[nonvoid_mask]) - vol_frac), _pb(dg_vol_phys))
+                    if min_freq_hz is not None:
+                        gf, dgf, _, _ = evaluate_eigenfreq_constraint(
+                            mesh, rp, free_dofs, edofs, float(min_freq_hz), penal=penal, K_ff=K_ff, lu_ff=lu
+                        )
+                        out["eigenfreq"] = (gf, _pb(dgf))
+                    if max_stress_mpa is not None:
+                        gs, dgs, _, _ = evaluate_pnorm_stress_constraint(
+                            mesh, rp, free_dofs, edofs, lu, u_list, kin_list, float(max_stress_mpa),
+                            active_mask=nonvoid_mask, penal=penal, p_norm=stress_p_norm, q_relax=stress_q_relax,
+                            include_inertia_sensitivity=include_inertia_sensitivity,
+                        )
+                        out["pnorm_stress"] = (gs, _pb(dgs))
+                return out
 
         base_eval = _eval_all(rho0)
         design_indices = np.argwhere((~self.void_mask) & (~self.non_design_mask))

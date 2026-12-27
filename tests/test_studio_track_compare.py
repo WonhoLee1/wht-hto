@@ -86,11 +86,17 @@ def test_track_compare_fe_analysis_vs_fem() -> None:
         load_angle_deg=30.0,
         support_pos_ratio=0.20,
         support_type="roller",
+        preconditioner="gmg",
         tracks=["track_fem", "track_a_td_balanced", "track_a_pcg", "track_a_pcg_itd"],
     )
     out = run_track_compare(req)
     assert out["task_type"] == "fe_analysis"
+    assert out["direct_backend"] in ("pypardiso", "scipy_splu")
+    assert out["preconditioner"] == "gmg"
     by_key = {r["track_key"]: r for r in out["results"]}
+    assert by_key["track_a_pcg"]["effective_preconditioner"] == "gmg"
+    assert by_key["track_a_pcg_itd"]["effective_preconditioner"] == "gmg"
+    assert by_key["track_fem"]["direct_backend"] == out["direct_backend"]
     assert list(by_key.keys()) == ["track_fem", "track_a_td_balanced", "track_a_pcg", "track_a_pcg_itd"]
 
     r_fem = by_key["track_fem"]

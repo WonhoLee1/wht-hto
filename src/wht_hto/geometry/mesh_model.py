@@ -239,14 +239,34 @@ class StructuredHexMesh3D:
             shape=(self.n_dof, self.n_dof),
         )
 
-    def lumped_mass_vector(self, rho_field: np.ndarray, pedersen_cutoff: float = 0.1) -> np.ndarray:
-        """Lumped nodal mass vector with Pedersen (2000) low-density modification to prevent void modes."""
+    def lumped_mass_vector(
+        self,
+        rho_field: np.ndarray,
+        pedersen_cutoff: float = 0.1,
+        elem_vol_frac: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Lumped nodal mass vector with Pedersen (2000) low-density modification to prevent void modes.
+
+        Args:
+            rho_field: Element density array of size ``n_elems``.
+            pedersen_cutoff: Density threshold below which mass is sharply penalized (Pedersen 2000).
+            elem_vol_frac: Optional sub-cell volume fraction array (CAD cut-cells). When provided,
+                element mass is scaled proportionally to match cut-cell stiffness scaling.
+
+        Returns:
+            Lumped nodal mass vector of size ``n_dof`` (repeated per x, y, z DOF).
+        """
         rho_flat = np.asarray(rho_field, dtype=np.float64).ravel()
         if rho_flat.size != self.n_elems:
             raise ValueError(f"Expected {self.n_elems} element densities, got {rho_flat.size}.")
         # Pedersen (2000): penalize mass sharply when rho < cutoff so E/M does not vanish
         rho_m = np.where(rho_flat >= pedersen_cutoff, rho_flat, (rho_flat / pedersen_cutoff) ** 6 * pedersen_cutoff)
         m_elem = self.rho_mat * self.elem_vol * rho_m
+        if elem_vol_frac is not None:
+            vf_flat = np.asarray(elem_vol_frac, dtype=np.float64).ravel()
+            if vf_flat.size != self.n_elems:
+                raise ValueError(f"Expected {self.n_elems} elem_vol_frac entries, got {vf_flat.size}.")
+            m_elem = m_elem * vf_flat
         m_node = np.zeros(self.n_nodes, dtype=np.float64)
         np.add.at(m_node, self.conn.ravel(), np.repeat(m_elem / 8.0, 8))
         return np.repeat(m_node, 3)

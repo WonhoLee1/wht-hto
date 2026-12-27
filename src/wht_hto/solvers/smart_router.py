@@ -20,6 +20,7 @@ AUTO_TD_SMOOTH_SUGGEST_MIN_DOF: int = 42_000
 AUTO_GMG_MIN_DOF_CPU: int = 16_000
 AUTO_GMG_MIN_DOF_CUDA: int = 10_000
 AUTO_MULTI_RHS_DIRECT_MAX_DOF: int = 20_000
+AUTO_MULTI_RHS_DIRECT_MAX_DOF_PARDISO: int = 60_000
 AUTO_MULTI_RHS_THRESHOLD: int = 6
 AUTO_GMG_MAX_ASPECT_RATIO: float = 8.0
 AUTO_GMG_MAX_LOADCASES: int = 10
@@ -49,7 +50,7 @@ class SmartSolverPlan:
         gmg_rejection_reason: Human-readable reason when GMG was bypassed, else ``None``.
         itd_auto_reason: Trigger summary when ``+ITD`` was enabled automatically, else ``None``.
         reason: Concise Korean summary explaining the chosen execution path.
-        smart_suggestions: Actionable optimization tips (codes ``S01``–``S04``).
+        smart_suggestions: Actionable optimization tips (codes ``S01``–``S05``).
     """
 
     requested_solver_mode: str
@@ -117,9 +118,10 @@ def resolve_smart_solver_plan(
            ``use_beyond_esl=True``, ``is_free_free=True``, NLopt stress/eigenfrequency
            constraints, or non-ITD ``SPCD``.
         2. **CAD/STL sub-cell → ``hidenn_pcg + +PC+RB + +ITD``** (unless ``use_itd_bc=False``).
-        3. **Multi-RHS sweet spot → ``fem_3d``**: ``n_loadcases >= 6`` and ``n_dof < 20_000``.
-        4. **Medium/large grid → ``hidenn_pcg + +PC+RB``**: ``n_dof >= 6_000`` (0 B 3D K,
-           exact ``IoU 100%`` vs FEM); otherwise small grid ``< 6_000 DoF`` uses ``fem_3d``.
+        3. **Multi-RHS sweet spot → ``fem_3d``**: ``n_loadcases >= 6`` and ``n_dof < 60_000``
+           (CPU PyPARDISO) or ``n_dof < 20_000`` (SuperLU / CUDA).
+        4. **Medium/large grid → ``hidenn_pcg + +PC+RB``**: ``n_dof >= 50_000`` (CPU PyPARDISO)
+           or ``n_dof >= 6_000`` (SuperLU / CUDA) — 0 B 3D K, exact ``IoU 100%`` vs FEM.
         5. **Preconditioner (``preconditioner="auto"``)**: selects ``"gmg"`` when
            ``n_dof >= 16_000`` (CPU) / ``10_000`` (CUDA) AND the grid has at least one even
            axis ``>= 4``, aspect ratio ``<= 8.0``, and ``n_loadcases < 10``; otherwise falls
@@ -129,7 +131,7 @@ def resolve_smart_solver_plan(
 
     Examples:
         >>> from wht_hto import resolve_smart_solver_plan
-        >>> plan = resolve_smart_solver_plan(n_dof=18_000, nx=32, ny=12, nz=12, pardiso_available=True)
+        >>> plan = resolve_smart_solver_plan(n_dof=60_000, nx=48, ny=20, nz=20, pardiso_available=True)
         >>> print(plan.effective_solver, plan.effective_preconditioner, plan.use_pc_rb)
         hidenn_pcg gmg True
         >>> print(plan.reason)
@@ -168,8 +170,13 @@ def resolve_smart_solver_plan(
         or (use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
         or (has_spcd_lc and (use_itd_bc is False or (use_itd_bc is None and not itd_auto_trigger)))
     )
+    eff_multi_rhs_max_dof = (
+        AUTO_MULTI_RHS_DIRECT_MAX_DOF_PARDISO
+        if (pardiso_available and not is_cuda)
+        else AUTO_MULTI_RHS_DIRECT_MAX_DOF
+    )
     multi_rhs_direct = bool(
-        n_loadcases >= AUTO_MULTI_RHS_THRESHOLD and n_dof < AUTO_MULTI_RHS_DIRECT_MAX_DOF
+        n_loadcases >= AUTO_MULTI_RHS_THRESHOLD and n_dof < eff_multi_rhs_max_dof
     )
 
     effective_solver: Literal["fem_3d", "hidenn_td", "hidenn_pcg"]
@@ -250,7 +257,7 @@ def resolve_smart_solver_plan(
         elif has_spcd_lc and not use_itd_bc_eff:
             reason = f"비-ITD SPCD 강제변위 → Track FEM ({direct_backend}) 직접해 선택"
         elif multi_rhs_direct:
-            reason = f"다중 하중({n_loadcases}개, {n_dof:,} DoF < {AUTO_MULTI_RHS_DIRECT_MAX_DOF:,}) → Multi-RHS 유리한 Track FEM ({direct_backend}) 선택"
+            reason = f"다중 하중({n_loadcases}개, {n_dof:,} DoF < {eff_multi_rhs_max_dof:,}) → Multi-RHS 유리한 Track FEM ({direct_backend}) 선택"
         elif solver_mode != "auto":
             reason = f"사용자 지정 Track FEM ({direct_backend}) 직접해 ({n_dof:,} DoF)"
         else:
@@ -317,7 +324,14 @@ def resolve_smart_solver_plan(
             "title": "10회+ 반복 파라메트릭 탐색 시 Track B 결합 팁",
             "message": "동일 형상에서 하중각/크기(1~2변수)를 10회 이상 반복 탐색할 계획이면 ParametricTOSurrogate(Track B+PC+RB+ITD)로 온라인 2.5~4.7× 추가 가속이 가능합니다.",
         })
-    if n_dof >= AUTO_TD_SMOOTH_SUGGEST_MIN_DOF and not is_free_free and not use_beyond_esl:
+    if (
+        n_dof >= AUTO_TD_SMOOTH_SUGGEST_MIN_DOF
+        and effective_solver != "hidenn_td"
+        and not is_free_free
+        and not use_beyond_esl
+        and not (use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
+        and not (has_spcd_lc and not use_itd_bc_eff)
+    ):
         suggestions.append({
             "code": "S05_LARGE_SMOOTH_TD",
             "severity": "info",

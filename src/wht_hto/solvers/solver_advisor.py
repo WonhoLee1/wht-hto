@@ -37,6 +37,7 @@ from wht_hto.solvers.smart_router import (
     AUTO_HIDENN_PCG_MIN_DOF,
     AUTO_HIDENN_PCG_MIN_DOF_PARDISO,
     AUTO_MULTI_RHS_DIRECT_MAX_DOF,
+    AUTO_MULTI_RHS_DIRECT_MAX_DOF_PARDISO,
     AUTO_MULTI_RHS_THRESHOLD,
     resolve_smart_solver_plan,
 )
@@ -129,17 +130,20 @@ def _module_exists(module_name: str) -> bool:
         return False
 
 
-def probe_hardware_profile() -> HardwareProfile:
-    """Safely probe local RAM, CPU count, CUDA/VRAM, Warp, PyPARDISO, Kratos, and pyFANTOM."""
-    total_ram, avail_ram = _probe_system_memory_mb()
-    cpu_cnt = int(os.cpu_count() or 1)
+_STATIC_HW_CAPS: dict[str, Any] | None = None
 
+
+def _probe_static_capabilities() -> dict[str, Any]:
+    """Probe and cache static solver/GPU capabilities once per process."""
+    global _STATIC_HW_CAPS
+    if _STATIC_HW_CAPS is not None:
+        return _STATIC_HW_CAPS
+    cpu_cnt = int(os.cpu_count() or 1)
     warp_ok = False
     warp_fem_ok = False
     cuda_ok = False
     cuda_name: str | None = None
     vram_total: float | None = None
-    vram_free: float | None = None
     try:
         import warp as wp  # type: ignore
 
@@ -151,10 +155,7 @@ def probe_hardware_profile() -> HardwareProfile:
             try:
                 dev = wp.get_device("cuda:0")
                 cuda_name = str(getattr(dev, "name", "CUDA GPU"))
-                free_b = getattr(dev, "free_memory", None)
                 total_b = getattr(dev, "total_memory", None)
-                if free_b is not None:
-                    vram_free = float(free_b) / _BYTES_PER_MB
                 if total_b is not None:
                     vram_total = float(total_b) / _BYTES_PER_MB
             except (RuntimeError, AttributeError, ValueError):
@@ -162,23 +163,53 @@ def probe_hardware_profile() -> HardwareProfile:
     except (ImportError, OSError, RuntimeError):
         pass
 
-    pardiso_ok = bool(is_pardiso_available())
-    kratos_ok = _module_exists("KratosMultiphysics")
-    pyfantom_ok = _module_exists("pyfantom")
+    _STATIC_HW_CAPS = {
+        "cpu_count": cpu_cnt,
+        "warp_available": warp_ok,
+        "warp_fem_available": warp_fem_ok,
+        "cuda_available": cuda_ok,
+        "cuda_device_name": cuda_name,
+        "vram_total_mb": vram_total,
+        "pardiso_available": bool(is_pardiso_available()),
+        "kratos_available": _module_exists("KratosMultiphysics"),
+        "pyfantom_available": _module_exists("pyfantom"),
+    }
+    return _STATIC_HW_CAPS
+
+
+def probe_hardware_profile() -> HardwareProfile:
+    """Safely probe local RAM, CPU count, CUDA/VRAM, Warp, PyPARDISO, Kratos, and pyFANTOM.
+
+    Static library/device flags are cached once per process, while dynamic free RAM/VRAM
+    is refreshed on every call.
+    """
+    total_ram, avail_ram = _probe_system_memory_mb()
+    caps = _probe_static_capabilities()
+    vram_free: float | None = None
+    if caps["cuda_available"]:
+        try:
+            import warp as wp  # type: ignore
+
+            dev = wp.get_device("cuda:0")
+            free_b = getattr(dev, "free_memory", None)
+            if free_b is not None:
+                vram_free = float(free_b) / _BYTES_PER_MB
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError):
+            pass
 
     return HardwareProfile(
         total_ram_mb=total_ram,
         available_ram_mb=avail_ram,
-        cpu_count=cpu_cnt,
-        cuda_available=cuda_ok,
-        cuda_device_name=cuda_name,
-        vram_total_mb=vram_total,
+        cpu_count=int(caps["cpu_count"]),
+        cuda_available=bool(caps["cuda_available"]),
+        cuda_device_name=caps["cuda_device_name"],
+        vram_total_mb=caps["vram_total_mb"],
         vram_free_mb=vram_free,
-        warp_available=warp_ok,
-        warp_fem_available=warp_fem_ok,
-        pardiso_available=pardiso_ok,
-        kratos_available=kratos_ok,
-        pyfantom_available=pyfantom_ok,
+        warp_available=bool(caps["warp_available"]),
+        warp_fem_available=bool(caps["warp_fem_available"]),
+        pardiso_available=bool(caps["pardiso_available"]),
+        kratos_available=bool(caps["kratos_available"]),
+        pyfantom_available=bool(caps["pyfantom_available"]),
     )
 
 
@@ -217,9 +248,10 @@ def estimate_solver_memory_mb(
         bytes_est = ne * 48.0 + 20.0 * vec_b + n_nodes * 9.0 * 8.0 + rhs_b
         detail = "0 B 3D K · 3×3 블록 대각 + RB 10기저"
     elif solver_id == "track_a_pc_rb_gmg":
-        # L0 matrix-free + ~1.18 geometric hierarchy (block inv, smoothers, tiny coarse LU)
-        bytes_est = ne * 56.0 + 24.0 * vec_b + 1.18 * (n_nodes * 9.0 * 8.0) + rhs_b
-        detail = "0 B Fine K · GMG 3×3 계층 + RB 10기저"
+        # L0 matrix-free + L1+ (1/8) Galerkin CSR + block inv/smoothers/RB
+        coarse_csr_b = (ne / 8.0) * 27.0 * 9.0 * 12.0
+        bytes_est = ne * 56.0 + 24.0 * vec_b + 1.18 * (n_nodes * 9.0 * 8.0) + coarse_csr_b + rhs_b
+        detail = "0 B Fine K · L1+ Galerkin CSR + RB 10기저"
     elif solver_id == "pyfantom_external":
         # L0 matrix-free + L1+ (1/8) Galerkin CSR + W-Cycle
         coarse_csr_b = (ne / 8.0) * 27.0 * 9.0 * 12.0
@@ -521,8 +553,13 @@ def recommend_solvers(
         or (use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
         or (not is_structured)
     )
+    eff_multi_rhs_max_dof = (
+        AUTO_MULTI_RHS_DIRECT_MAX_DOF_PARDISO
+        if (pardiso_eff and not cuda_eff)
+        else AUTO_MULTI_RHS_DIRECT_MAX_DOF
+    )
     multi_rhs_direct = bool(
-        int(n_loadcases) >= AUTO_MULTI_RHS_THRESHOLD and dof_eff < AUTO_MULTI_RHS_DIRECT_MAX_DOF
+        int(n_loadcases) >= AUTO_MULTI_RHS_THRESHOLD and dof_eff < eff_multi_rhs_max_dof
     )
     auto_itd = bool(has_subcell_vol_frac or has_nonplanar_bc or (has_spcd_lc and is_structured))
     min_gmg_dof = AUTO_GMG_MIN_DOF_CUDA if cuda_eff else AUTO_GMG_MIN_DOF_CPU
@@ -702,9 +739,13 @@ def recommend_solvers(
         if need_direct_guard:
             gmg_spd = 52.0
             gmg_why = "응력/고유치 NLopt 제약 시 직접해 보호 가드 권장"
-        elif dof_eff >= eff_pcg_min_dof and dof_eff >= min_gmg_dof:
+        elif (dof_eff >= eff_pcg_min_dof or has_subcell_vol_frac) and dof_eff >= min_gmg_dof and not multi_rhs_direct:
             gmg_spd = 98.0
-            gmg_why = f"대형/GPU({dof_eff:,} DoF ≥ {max(eff_pcg_min_dof, min_gmg_dof):,}) O(N) V-cycle 최속"
+            gmg_why = (
+                f"CAD/STL 서브셀 +ITD + O(N) GMG ({dof_eff:,} DoF ≥ {min_gmg_dof:,})"
+                if has_subcell_vol_frac
+                else f"대형/GPU({dof_eff:,} DoF ≥ {max(eff_pcg_min_dof, min_gmg_dof):,}) O(N) V-cycle 최속"
+            )
         else:
             gmg_spd = 62.0
             gmg_why = (
@@ -925,6 +966,7 @@ def recommend_solvers(
         "is_free_free": bool(is_free_free),
         "use_beyond_esl": bool(use_beyond_esl),
         "n_parametric_queries": int(n_parametric_queries),
+        "auto_crossover_dof": int(smart_plan.auto_crossover_dof) if smart_plan is not None else int(eff_pcg_min_dof),
     }
     return SolverRecommendationReport(
         problem_summary=summary,

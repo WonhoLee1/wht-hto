@@ -173,7 +173,11 @@ def test_render_benchmark_html_report_and_index(tmp_path: Path) -> None:
         ],
         verify_assets=True,
     )
-    assert 'href="stage1/t01_guide.html"' in index_out.read_text(encoding="utf-8")
+    index_html = index_out.read_text(encoding="utf-8")
+    assert 'href="stage1/t01_guide.html"' in index_html
+    assert builder.project_name == "WHT-HTO v3.31.0"
+    assert "전 1종 예제 해설 포털" in index_html
+    assert "1개 예제 PNG 연동 (2 HTML)" in index_html
 
     # Missing asset must raise FileNotFoundError when verify_assets=True
     bad_spec = BenchmarkReportSpec(**{**spec.__dict__, "figures": [FigureCard("X", "missing.png", "")]})

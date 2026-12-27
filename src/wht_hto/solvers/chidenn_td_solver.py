@@ -1757,6 +1757,17 @@ class CHiDeNNTDSolver3D:
             Dz_l.append(dz)
             Sz_l.append(sz)
 
+        if not Mx_l:
+            Mx_l.append(np.zeros((3, self.nnx, self.nnx), dtype=np.float64))
+            Dx_l.append(np.zeros((3, self.nnx, self.nnx), dtype=np.float64))
+            Sx_l.append(np.zeros((3, self.nnx, self.nnx), dtype=np.float64))
+            My_l.append(np.zeros((3, self.nny, self.nny), dtype=np.float64))
+            Dy_l.append(np.zeros((3, self.nny, self.nny), dtype=np.float64))
+            Sy_l.append(np.zeros((3, self.nny, self.nny), dtype=np.float64))
+            Mz_l.append(np.zeros((3, self.nnz, self.nnz), dtype=np.float64))
+            Dz_l.append(np.zeros((3, self.nnz, self.nnz), dtype=np.float64))
+            Sz_l.append(np.zeros((3, self.nnz, self.nnz), dtype=np.float64))
+
         return SeparatedOperator3D(
             R=len(Mx_l),
             Mx=Mx_l, Dx=Dx_l, Sx=Sx_l,
@@ -2072,6 +2083,7 @@ class CHiDeNNTDSolver3D:
         preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
         gmg_config: Any | None = None,
         gmg_preconditioner: Any | None = None,
+        gmg_factory: Any | None = None,
     ) -> PGDSolution3D:
         """Matrix-free hybrid solver: PGD-ALS warm-start followed by preconditioned PCG on exact ``K_td(E)``.
 
@@ -2203,7 +2215,11 @@ class CHiDeNNTDSolver3D:
         r = r_defl_init if (defl_active and r_defl_init is not None) else (f_vec - self.matvec(E_arr, u).ravel())
         r[fixed_mask] = 0.0
         rel_res = float(np.linalg.norm(r)) / f_free_norm
-        accept_tol = float(deflation_accept_tol) if (defl_active and deflation_accept_tol is not None) else float(pcg_tol)
+        accept_tol = (
+            max(float(pcg_tol), float(deflation_accept_tol))
+            if (defl_active and deflation_accept_tol is not None)
+            else float(pcg_tol)
+        )
         energy_hist: list[float] = [float(f_vec @ u)]
         iters = 0
         gmg_prec_owned: Any | None = None
@@ -2213,6 +2229,8 @@ class CHiDeNNTDSolver3D:
             if preconditioner == "gmg":
                 if gmg_preconditioner is not None:
                     gmg_prec = gmg_preconditioner
+                elif gmg_factory is not None:
+                    gmg_prec = gmg_factory()
                 else:
                     from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
 
@@ -2230,13 +2248,28 @@ class CHiDeNNTDSolver3D:
                         blocks[fc, c, :] = 0.0
                         blocks[fc, :, c] = 0.0
                         blocks[fc, c, c] = 1.0
+                diag_vals = np.diagonal(blocks, axis1=1, axis2=2)
+                max_diag = float(np.max(np.abs(diag_vals))) if diag_vals.size else 1.0
+                tol_diag = max(1e-15 * max_diag, 1e-30)
                 for c in range(3):
-                    bad = np.abs(blocks[:, c, c]) <= 1e-30
+                    bad = np.abs(blocks[:, c, c]) <= tol_diag
                     if np.any(bad):
                         blocks[bad, c, :] = 0.0
                         blocks[bad, :, c] = 0.0
                         blocks[bad, c, c] = 1.0
-                b_inv = np.linalg.inv(blocks)
+                try:
+                    b_inv = np.linalg.inv(blocks)
+                except np.linalg.LinAlgError:
+                    b_inv = np.zeros_like(blocks)
+                    for c in range(3):
+                        dc = blocks[:, c, c]
+                        b_inv[:, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
+                bad_blk = ~np.all(np.isfinite(b_inv), axis=(1, 2))
+                if np.any(bad_blk):
+                    b_inv[bad_blk] = 0.0
+                    for c in range(3):
+                        dc = blocks[bad_blk, c, c]
+                        b_inv[bad_blk, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
 
                 def _apply_precond(vec: np.ndarray) -> np.ndarray:
                     out_p = np.matmul(b_inv, vec.reshape(self.n_nodes, 3, 1)).ravel()

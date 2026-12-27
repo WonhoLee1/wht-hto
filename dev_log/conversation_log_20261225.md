@@ -533,3 +533,16 @@
 - **문서·포털**: `MASTER_PLAN_PRD_TDD.md`(`§2.2, §4.5.3 ⑥/⑧/⑩, §8.1/8.2`), `ADR-002`, `WARP_PYFANTOM_MEMORY_STRATEGY.md`, `GPU_GMG_PORTING_GUIDE.md`, `README.md`, `AGENTS.md`, `60 HTML`.
 
 
+
+---
+
+### Turn 76 — `2026-12-27` (`v3.31.0`: 심층 코드리뷰 P0/P1/P2 전수 수정 · Studio v4.0 정비 · `60 HTML` 포털 전면 현행화)
+- **사용자 지시**: 문서·코드 리뷰를 다시 철저하게 진행하고, Studio와 벤치마크 HTML 문서를 모두 업데이트.
+- **코어 솔버 & API 수정**:
+  1. `mesh_model.py`: `lumped_mass_vector(..., elem_vol_frac=...)` 컷셀 질량 스케일($E/M$ 비 불변).
+  2. `api.py`: `_estimate_f1_hz_matrix_free` Free-Free(`<6` 고정) `0.0`·C-HiDeNN(`_ke_h8_24 is None`) BJ 폴백·BJ `max_pcg_iter=800`·`u_hint` 제거, `robust_projection` `intermediate` `K_full`/`spcd_dofs_list` 캡처, `_free_lu` 결정론적 MKL 해제(OC/NLopt/robust/cancel/fallback/`check_gradients`), SPCD 전용 시 `K_ff_loc`/`lu_loc` 생략, 지연 공유 `GMG`(`gmg_factory`).
+  3. `chidenn_td_solver.py` / `itd_sdf_blending.py` / `nonneg_cp_hals.py`: `R==0` 빈 연산자 가드, 3×3 블록 역행렬 상대 임계+`LinAlgError`/`isfinite` 폴백, `max(pcg_tol, deflation_accept_tol)`, `u_init` `phi>1e-12` 가드, `it+1<n_iter`·상위 norm 절단, 미사용 `safe_phi` 제거.
+  4. `smart_router.py` / `solver_advisor.py`: `AUTO_MULTI_RHS_DIRECT_MAX_DOF_PARDISO=60_000`, `S05` 조건부 억제, 정적 하드웨어 프로브 캐싱, GMG Level 1+ Galerkin CSR 메모리 항, `has_subcell_vol_frac` GMG 점수 정합, `auto_crossover_dof` 노출.
+- **Studio v4.0 정비**: `studio_track_compare.py`·`app/server.py` `splu`/`spsolve`→`factorize_sparse`, `preconditioner` 옵션 및 `direct_backend`/`effective_preconditioner` 반환; `examples_catalog.py` `M01~M14` 독스트링·`auto_crossover_dof`; `index.html` 중복 `btnRecommendSolvers` 제거(1개)·`#cmpPreconditioner`·`v3.31.0` 라벨; `main.js` `#lcContainer .lc-item`/`.lc-type`/`"displacement"` 셀렉터 수정·`auto_crossover_dof` 배너/메타·근거 서브텍스트; `style.css` `.advisory-list`/`.solver-sub-reason`.
+- **`60 HTML` 오프라인 포털 현행화**: `benchmark_report_html.py`(`WHT-HTO v3.31.0`, 동적 `len(entries)`, 6-Stage 네비), `examples/benchmark_guides.py`·`stage0_intent_catalog.py`(`vs SciPy SuperLU` 출처, `pgd_preset` 통일, `use_pc_rb=True`, 이원 임계 `50k/6k` 정합).
+- **검증**: `HTML_COUNT: 60` (`STALE_INDEX_HITS: 0`), `ruff check src tests examples app` `0 errors`, `node --check` `0`, `BTN_REC_COUNT: 1`, **`248 passed, 4 CUDA deselected`** (`38`개 모듈).

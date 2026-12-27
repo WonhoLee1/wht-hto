@@ -41,6 +41,7 @@ def test_advisor_matches_smart_router_across_standard_regimes() -> None:
         {"nx": 35, "ny": 13, "nz": 13, "n_dof": 60_000, "n_loadcases": 1},
         {"nx": 48, "ny": 20, "nz": 20, "dx": 20.0, "dy": 20.0, "dz": 1.0, "n_dof": 60_000, "n_loadcases": 1},
         {"nx": 12, "ny": 6, "nz": 6, "n_dof": 4_500, "has_subcell_vol_frac": True, "fill_ratio": 0.35},
+        {"nx": 32, "ny": 12, "nz": 12, "n_dof": 20_000, "has_subcell_vol_frac": True, "fill_ratio": 0.65},
         {"nx": 48, "ny": 20, "nz": 20, "n_dof": 60_000, "is_free_free": True},
         {"nx": 48, "ny": 20, "nz": 20, "n_dof": 60_000, "use_beyond_esl": True},
         {"nx": 48, "ny": 20, "nz": 20, "n_dof": 60_000, "use_nlopt": True, "max_stress_mpa": 250.0},
@@ -81,12 +82,16 @@ def test_advisor_unstructured_memory_oom_and_parametric_queries() -> None:
     assert by_id["warp_fem_bsr"].status == "roadmap"
     assert rep_tet.top_ready is not None and rep_tet.top_ready.solver_id == "track_fem_pardiso"
 
-    # 2. Memory scaling: Matrix-Free << BSR < Sparse Direct on a large 3D mesh
+    # 2. Memory scaling: Matrix-Free BJ < GMG < BSR < Sparse Direct on a large 3D mesh
     mb_td, _, _ = estimate_solver_memory_mb("track_a_td", n_dof=300_000, n_elems=90_000, nx=90, ny=32, nz=32)
     mb_bj, _, _ = estimate_solver_memory_mb("track_a_pc_rb_bj", n_dof=300_000, n_elems=90_000)
+    mb_gmg, _, _ = estimate_solver_memory_mb("track_a_pc_rb_gmg", n_dof=300_000, n_elems=90_000)
     mb_bsr, _, _ = estimate_solver_memory_mb("warp_fem_bsr", n_dof=300_000, n_elems=90_000)
     mb_fem, _, _ = estimate_solver_memory_mb("track_fem_pardiso", n_dof=300_000, n_elems=90_000, pardiso_available=True)
-    assert mb_td < mb_bj < mb_bsr < mb_fem
+    assert mb_td < mb_bj < mb_gmg < mb_bsr < mb_fem
+
+    rep_dict = recommend_solvers(nx=32, ny=12, nz=12, n_dof=20_000, hardware=hw).to_dict()
+    assert rep_dict["problem_summary"]["auto_crossover_dof"] == 50_000
 
     # 3. Tight OOM budget demotes high-memory direct solver cleanly
     rep_oom = recommend_solvers(

@@ -350,3 +350,53 @@ def test_matrix_free_zero_assemble_k_and_shared_gmg_multiload() -> None:
         )
     # 2 TO evals + 1 post-step eval (it == n_inner - 1) + 1 matrix-free f1_hz = 4 total (not 3*3+1=10).
     assert init_count == 4, f"expected shared GMG (4 inits), got {init_count}"
+
+
+def test_v331_core_review_regression_guards() -> None:
+    """Verify v3.31.0 fixes: cut-cell mass scaling, Free-Free/C-HiDeNN f1 guards, R==0 op, S05 gating, robust_projection."""
+    import numpy as np
+
+    from wht_hto.api import _estimate_f1_hz_matrix_free
+    from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
+    from wht_hto.solvers.smart_router import resolve_smart_solver_plan
+
+    # 1. Cut-cell elem_vol_frac mass scaling preserves E/M ratio uniformly.
+    mesh = StructuredHexMesh3D(nx=6, ny=3, nz=3, Lx=60.0, Ly=30.0, Lz=30.0)
+    rho = np.full(mesh.n_elems, 0.8, dtype=np.float64)
+    m_base = mesh.lumped_mass_vector(rho)
+    vf = np.full(mesh.n_elems, 0.25, dtype=np.float64)
+    m_scaled = mesh.lumped_mass_vector(rho, elem_vol_frac=vf)
+    assert np.allclose(m_scaled, 0.25 * m_base, rtol=1e-13, atol=0.0)
+
+    # 2. _estimate_f1_hz_matrix_free returns 0.0 on Free-Free (<6 fixed DOFs) and falls back safely for C-HiDeNN + GMG.
+    td_p2 = CHiDeNNTDSolver3D(nx=4, ny=2, nz=2, Lx=40.0, Ly=20.0, Lz=20.0, E0=70_000.0, nu=0.3, use_chidenn=True)
+    m4 = StructuredHexMesh3D(nx=4, ny=2, nz=2, Lx=40.0, Ly=20.0, Lz=20.0)
+    e4 = np.full((4, 2, 2), 70_000.0, dtype=np.float64)
+    m_vec4 = m4.lumped_mass_vector(np.ones(m4.n_elems))
+    assert _estimate_f1_hz_matrix_free(td_p2, e4, m_vec4, np.array([0, 1, 2], dtype=np.int64)) == 0.0
+    fd4 = np.sort(np.concatenate([3 * m4.axis_A_nodes + c for c in range(3)]))
+    f1_p2 = _estimate_f1_hz_matrix_free(td_p2, e4, m_vec4, fd4, preconditioner="gmg", n_power=3)
+    assert np.isfinite(f1_p2) and f1_p2 > 0.0
+
+    # 3. build_separated_operator on all-zero E_field returns R >= 1 (no empty stack crash).
+    td_lin = CHiDeNNTDSolver3D(nx=4, ny=2, nz=2, Lx=40.0, Ly=20.0, Lz=20.0, E0=70_000.0, nu=0.3, use_chidenn=False)
+    op_zero = td_lin.build_separated_operator(np.zeros((4, 2, 2), dtype=np.float64), rank_rho=4, adaptive_tol=None)
+    assert op_zero.R >= 1
+
+    # 4. S05_LARGE_SMOOTH_TD suppressed when hidenn_td is explicitly selected or NLopt stress/freq guard is active.
+    p_td = resolve_smart_solver_plan(
+        solver_mode="hidenn_td", n_dof=60_000, nx=48, ny=20, nz=20, pardiso_available=True
+    )
+    assert not any(s["code"] == "S05_LARGE_SMOOTH_TD" for s in p_td.smart_suggestions)
+    p_stress = resolve_smart_solver_plan(
+        solver_mode="auto", n_dof=60_000, nx=48, ny=20, nz=20, use_nlopt=True, max_stress_mpa=250.0, pardiso_available=True
+    )
+    assert not any(s["code"] == "S05_LARGE_SMOOTH_TD" for s in p_stress.smart_suggestions)
+
+    # 5. NLopt robust_projection preserves intermediate state cleanly with finite stress & f1_hz.
+    prob_rp = DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=60.0, Ly=30.0, Lz=30.0)
+    prob_rp.add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -500.0)))
+    res_rp = prob_rp.solve(
+        vol_frac=0.45, n_iter=2, optimizer="nlopt_ccsaq", max_stress_mpa=500.0, robust_projection=True
+    )
+    assert np.isfinite(res_rp.f1_hz) and res_rp.f1_hz > 0.0

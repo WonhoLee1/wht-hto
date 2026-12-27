@@ -350,7 +350,7 @@ def _safe_url(url: object) -> str:
 class BenchmarkHtmlReportBuilder:
     """Builder for self-contained offline HTML guides referencing relative PNG dashboards."""
 
-    def __init__(self, project_name: str = "WHT-HTO v2.0.0") -> None:
+    def __init__(self, project_name: str = "WHT-HTO v3.31.0") -> None:
         """Initialize the HTML guide builder.
 
         Args:
@@ -530,7 +530,10 @@ class BenchmarkHtmlReportBuilder:
         self,
         out_path: str | Path,
         entries: list[dict[str, Any]],
-        subtitle: str = "Quickstart + Stage 1 정적(S01~S05) + Stage 2 동적·MBD·ESL(D01~D04) 전 10종 예제 해설 포털",
+        subtitle: str = (
+            "Quickstart + Stage 0(H01~H17) + Stage P(P01~P12) + Stage 1(S01~S15) "
+            "+ Stage 2(D01~D07) + Stage T(T01~T06 · Track 비교) 오프라인 해설 포털"
+        ),
         verify_assets: bool = True,
     ) -> Path:
         """Render the master portal ``index.html`` linking all benchmark HTML guides and PNGs.
@@ -571,6 +574,8 @@ class BenchmarkHtmlReportBuilder:
             for item in entries
         )
 
+        n_entries = len(entries)
+        total_html = n_entries + 1
         doc = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -582,17 +587,20 @@ class BenchmarkHtmlReportBuilder:
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand"><span>{_esc(self.project_name)}</span> · 전 10종 예제 해설 포털</div>
+      <div class="brand"><span>{_esc(self.project_name)}</span> · 전 {n_entries}종 예제 해설 포털</div>
       <nav class="nav-links">
         <a href="quickstart/quickstart_guide.html">Quickstart</a>
-        <a href="stage1/s01_cantilever_guide.html">Stage 1 (S01~S05)</a>
-        <a href="stage2/d01_eigenfreq_frf_guide.html">Stage 2 (D01~D04)</a>
+        <a href="stage0/h17_to_accel_3layer_guide.html">Stage 0 (H01~H17)</a>
+        <a href="stage_p/p01_cantilever_sizing_guide.html">Stage P (P01~P12)</a>
+        <a href="stage1/s01_cantilever_guide.html">Stage 1 (S01~S15)</a>
+        <a href="stage2/d01_eigenfreq_frf_guide.html">Stage 2 (D01~D07)</a>
+        <a href="stage_t/cold_rb_to_vs_fem_guide.html">Stage T (T01~T06 · Track 비교)</a>
       </nav>
     </div>
   </header>
   <main class="container">
     <section class="hero">
-      <div class="badge">OFFLINE PORTAL · 10개 예제 PNG 연동</div>
+      <div class="badge">OFFLINE PORTAL · {n_entries}개 예제 PNG 연동 ({total_html} HTML)</div>
       <h1>{_esc(self.project_name)} 벤치마크 친절 해설 포털</h1>
       <p>{_esc(subtitle)}</p>
       <div class="cmd-box"><strong>일괄 재생성:</strong> $env:MPLBACKEND="Agg"; uv run python examples/benchmark_guides.py</div>

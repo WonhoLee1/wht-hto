@@ -14,7 +14,6 @@ import time
 from typing import Any, Literal
 
 import numpy as np
-from scipy.sparse.linalg import splu, spsolve
 
 from wht_hto.api import DesignProblem
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
@@ -24,11 +23,13 @@ from wht_hto.loadcases import ForceLoadCase
 from wht_hto.optimization.regularization import compute_grayness_mnd
 from wht_hto.optimization.responses import compute_element_von_mises_3d
 from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D, resolve_pgd_preset
+from wht_hto.solvers.direct_solver import factorize_sparse, is_pardiso_available
 from wht_hto.solvers.itd_sdf_blending import (
     build_itd_blending_from_fixed_dofs,
     solve_itd_blended_pcg,
     solve_itd_pure_pgd_als,
 )
+from wht_hto.solvers.smart_router import resolve_smart_solver_plan
 from wht_hto.verification.connectivity_gate import check_and_clean_connectivity
 
 GeometryPreset = Literal["cantilever_3d", "ge_bracket_3d", "mbb_beam_3d"]
@@ -203,7 +204,8 @@ def _evaluate_fem_metrics_for_rho(
     k_mat = mesh.assemble_K(rho_3d, penal=penal)
     k_ff = k_mat[free_dofs][:, free_dofs].tocsc()
     u = np.zeros(mesh.n_dof, dtype=np.float64)
-    u[free_dofs] = spsolve(k_ff, f_glob[free_dofs])
+    with factorize_sparse(k_ff, matrix_type="spd") as fac:
+        u[free_dofs] = fac.solve(f_glob[free_dofs])
     edofs = _edofs_for_mesh(mesh)
     vm_solid, _, _ = compute_element_von_mises_3d(mesh, u, edofs)
     r_flat = np.asarray(rho_3d, dtype=np.float64).ravel()
@@ -461,6 +463,7 @@ def run_studio_track_comparison(
     vol_frac: float = 0.35,
     n_iter: int = 14,
     tracks: list[str] | None = None,
+    preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto",
 ) -> dict[str, Any]:
     """Run real Track-vs-FEM comparison for either linear static FE analysis or 3D topology optimization.
 
@@ -469,6 +472,10 @@ def run_studio_track_comparison(
     """
     if task_type not in ("fe_analysis", "topology_opt"):
         raise ValueError(f"Unsupported task_type={task_type!r}. Expected 'fe_analysis' or 'topology_opt'.")
+    if preconditioner not in ("auto", "block_jacobi", "gmg"):
+        raise ValueError(
+            f"Unsupported preconditioner={preconditioner!r}. Expected 'auto', 'block_jacobi', or 'gmg'."
+        )
     allowed = FE_TRACK_KEYS if task_type == "fe_analysis" else TO_TRACK_KEYS
     if tracks is None or len(tracks) == 0:
         req_tracks = list(
@@ -506,6 +513,24 @@ def run_studio_track_comparison(
     free_dofs = np.flatnonzero(free_mask)
     results: list[dict[str, Any]] = []
     t_total0 = time.perf_counter()
+    active_direct_backend = "pypardiso" if is_pardiso_available() else "scipy_splu"
+    fe_plan = resolve_smart_solver_plan(
+        solver_mode="hidenn_pcg",
+        preconditioner=preconditioner,
+        nx=mesh.nx,
+        ny=mesh.ny,
+        nz=mesh.nz,
+        dx=mesh.dx,
+        dy=mesh.dy,
+        dz=mesh.dz,
+        n_dof=mesh.n_dof,
+        n_loadcases=1,
+        is_cuda=False,
+        pardiso_available=(active_direct_backend == "pypardiso"),
+    )
+    fe_prec_eff: Literal["block_jacobi", "gmg"] = (
+        "gmg" if fe_plan.effective_preconditioner == "gmg" else "block_jacobi"
+    )
 
     if task_type == "fe_analysis":
         rho_one = np.ones((mesh.nx, mesh.ny, mesh.nz), dtype=np.float64)
@@ -529,13 +554,14 @@ def run_studio_track_comparison(
             pcg_iters = 0
             pgd_modes = 0
             k_mem_mb = 0.0
+            eff_prec_row = "none"
             if tk == "track_fem":
                 t0 = time.perf_counter()
                 k_mat = mesh.assemble_K(rho_one, penal=3.0)
                 k_ff = k_mat[free_dofs][:, free_dofs].tocsc()
-                lu_ff = splu(k_ff)
                 u_sol = np.zeros(mesh.n_dof, dtype=np.float64)
-                u_sol[free_dofs] = lu_ff.solve(f_glob[free_dofs])
+                with factorize_sparse(k_ff, matrix_type="spd") as lu_ff:
+                    u_sol[free_dofs] = lu_ff.solve(f_glob[free_dofs])
                 elapsed = float(time.perf_counter() - t0)
                 t_fem = elapsed
                 u_fem = u_sol
@@ -593,6 +619,7 @@ def run_studio_track_comparison(
                 elapsed = float(time.perf_counter() - t0)
                 pgd_modes = int(itd_pgd_sol.n_modes)
             elif tk == "track_a_pcg":
+                eff_prec_row = fe_prec_eff
                 t0 = time.perf_counter()
                 hyb_sol = td.solve_hybrid_pgd_pcg(
                     e_3d,
@@ -602,12 +629,14 @@ def run_studio_track_comparison(
                     pgd_als=0,
                     pcg_tol=1e-7,
                     max_pcg_iter=1000,
+                    preconditioner=fe_prec_eff,
                 )
                 u_sol = hyb_sol.reconstruct_u_glob()
                 elapsed = float(time.perf_counter() - t0)
                 pcg_iters = int(hyb_sol.pcg_iters)
                 pgd_modes = int(hyb_sol.n_modes)
             else:  # track_a_pcg_itd
+                eff_prec_row = fe_prec_eff
                 t0 = time.perf_counter()
                 blending = build_itd_blending_from_fixed_dofs(
                     fixed_dofs,
@@ -625,6 +654,7 @@ def run_studio_track_comparison(
                     blending,
                     pcg_tol=1e-7,
                     max_pcg_iter=1000,
+                    preconditioner=fe_prec_eff,
                 )
                 u_sol = itd_sol.reconstruct_u_glob()
                 elapsed = float(time.perf_counter() - t0)
@@ -663,12 +693,16 @@ def run_studio_track_comparison(
             )
             vp["solver_info"] = {
                 "effective_solver": TRACK_LABELS[tk],
+                "effective_preconditioner": eff_prec_row,
+                "direct_backend": active_direct_backend,
                 "optimizer": "linear_fe",
                 "elapsed_s": round(elapsed, 4),
             }
             results.append({
                 "track_key": tk,
                 "track_name": TRACK_LABELS[tk],
+                "effective_preconditioner": eff_prec_row,
+                "direct_backend": active_direct_backend,
                 "elapsed_s": round(elapsed, 5),
                 "elapsed_ms": round(elapsed * 1000.0, 2),
                 "speedup_vs_fem": round(speedup, 2),
@@ -737,11 +771,11 @@ def run_studio_track_comparison(
                     "fast_iter": False,
                 })
             elif tk == "track_a_pcg":
-                solve_kw.update({"solver_mode": "hidenn_pcg", "use_pc_rb": False, "use_itd_bc": False})
+                solve_kw.update({"solver_mode": "hidenn_pcg", "preconditioner": preconditioner, "use_pc_rb": False, "use_itd_bc": False})
             elif tk == "track_a_pc_rb":
-                solve_kw.update({"solver_mode": "hidenn_pcg", "use_pc_rb": True, "use_itd_bc": False})
+                solve_kw.update({"solver_mode": "hidenn_pcg", "preconditioner": preconditioner, "use_pc_rb": True, "use_itd_bc": False})
             else:  # track_a_pc_rb_itd
-                solve_kw.update({"solver_mode": "hidenn_pcg", "use_pc_rb": True, "use_itd_bc": True})
+                solve_kw.update({"solver_mode": "hidenn_pcg", "preconditioner": preconditioner, "use_pc_rb": True, "use_itd_bc": True})
 
             t0 = time.perf_counter()
             res_obj = p_run.solve(**solve_kw)
@@ -784,6 +818,8 @@ def run_studio_track_comparison(
             ]
             vp["solver_info"] = {
                 "effective_solver": TRACK_LABELS[tk],
+                "effective_preconditioner": res_obj.metadata.get("effective_preconditioner", "none"),
+                "direct_backend": res_obj.metadata.get("direct_backend", active_direct_backend),
                 "optimizer": "oc",
                 "elapsed_s": round(elapsed, 3),
                 "use_itd_bc": bool(res_obj.metadata.get("use_itd_bc", False)),
@@ -795,6 +831,8 @@ def run_studio_track_comparison(
             results.append({
                 "track_key": tk,
                 "track_name": TRACK_LABELS[tk],
+                "effective_preconditioner": res_obj.metadata.get("effective_preconditioner", "none"),
+                "direct_backend": res_obj.metadata.get("direct_backend", active_direct_backend),
                 "elapsed_s": round(elapsed, 4),
                 "elapsed_ms": round(elapsed * 1000.0, 1),
                 "speedup_vs_fem": round(speedup, 2),
@@ -816,6 +854,8 @@ def run_studio_track_comparison(
 
     return {
         "task_type": task_type,
+        "direct_backend": active_direct_backend,
+        "preconditioner": preconditioner,
         "meta": meta,
         "vol_frac": float(vol_frac),
         "n_iter": int(n_iter),

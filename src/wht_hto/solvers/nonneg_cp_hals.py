@@ -106,7 +106,7 @@ def nonneg_cp_hals_3d(
         B *= s / nb
         C *= s / nc
 
-        if tol > 0.0 and (it + 1) % 5 == 0:
+        if tol > 0.0 and (it + 1) % 5 == 0 and (it + 1) < n_iter:
             recon_cur = f0 + np.einsum("ir,jr,kr->ijk", A, B, C)
             cur_err = float(np.linalg.norm(T - recon_cur) / norm_T)
             if abs(prev_err - cur_err) < tol:
@@ -173,8 +173,16 @@ def adaptive_nonneg_cp_hals_3d(
             if r_cur <= r_init <= max_rank_eff:
                 r_cur = r_init
                 init_use = init_factors
-            elif r_init == r_cur:
-                init_use = init_factors
+            elif r_init > max_rank_eff:
+                A0, B0, C0 = init_factors
+                col_norms = (
+                    np.linalg.norm(A0, axis=0)
+                    * np.linalg.norm(B0, axis=0)
+                    * np.linalg.norm(C0, axis=0)
+                )
+                top_idx = np.argsort(col_norms)[::-1][:max_rank_eff]
+                r_cur = max_rank_eff
+                init_use = (A0[:, top_idx].copy(), B0[:, top_idx].copy(), C0[:, top_idx].copy())
 
     f0, A, B, C, rel_err = nonneg_cp_hals_3d(
         T,

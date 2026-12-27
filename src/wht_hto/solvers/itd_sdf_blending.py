@@ -150,6 +150,7 @@ def solve_itd_blended_pcg(
     preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
     gmg_config: Any | None = None,
     gmg_preconditioner: Any | None = None,
+    gmg_factory: Any | None = None,
 ) -> PGDSolution3D:
     """Solve Track A+ITD elasticity via Matrix-Free SDF-blended PCG (0 B 3D K on fine levels).
 
@@ -199,7 +200,6 @@ def solve_itd_blended_pcg(
     g = blending.lift_g_3d.ravel()
     f_vec = np.asarray(f_glob, dtype=np.float64).ravel()
     active = phi > 0.0
-    safe_phi = np.where(active, phi, 1.0)
 
     if np.any(g != 0.0):
         kg = solver.matvec(e_eff, g).ravel()
@@ -269,13 +269,18 @@ def solve_itd_blended_pcg(
 
     if not defl_active and u_init is not None:
         u_c = np.asarray(u_init, dtype=np.float64).ravel()
-        u_tilde = np.where(active, (u_c - g) / safe_phi, 0.0)
-        au = _matvec_itd(u_tilde)
-        denom = float(u_tilde @ au)
-        if denom > 1e-30:
-            alpha0 = float(u_tilde @ rhs_eff) / denom
-            if np.isfinite(alpha0) and alpha0 > 0.0:
-                u_tilde *= alpha0
+        phi_init_mask = phi > 1e-12
+        safe_phi_init = np.where(phi_init_mask, phi, 1.0)
+        u_tilde = np.where(phi_init_mask, (u_c - g) / safe_phi_init, 0.0)
+        if np.all(np.isfinite(u_tilde)):
+            au = _matvec_itd(u_tilde)
+            denom = float(u_tilde @ au)
+            if np.isfinite(denom) and denom > 1e-30:
+                alpha0 = float(u_tilde @ rhs_eff) / denom
+                if np.isfinite(alpha0) and alpha0 > 0.0:
+                    u_tilde *= alpha0
+                else:
+                    u_tilde[:] = 0.0
             else:
                 u_tilde[:] = 0.0
         else:
@@ -298,6 +303,8 @@ def solve_itd_blended_pcg(
         if preconditioner == "gmg":
             if gmg_preconditioner is not None:
                 gmg_prec = gmg_preconditioner
+            elif gmg_factory is not None:
+                gmg_prec = gmg_factory()
             else:
                 from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
 

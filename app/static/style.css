@@ -845,6 +845,26 @@ tr.esl-row.active { background: color-mix(in srgb, var(--accent) 20%, transparen
   gap: 4px;
 }
 
+.advisory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.advisory-list .audit-item {
+  border-left: 3px solid var(--accent);
+  padding-left: 7px;
+}
+
+.solver-sub-reason {
+  font-size: 9px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-top: 1px;
+  line-height: 1.25;
+}
+
 @media (max-width: 1200px) {
   body { grid-template-columns: 350px 1fr; }
   .bottom-grid { grid-template-columns: 220px 1fr 310px; }

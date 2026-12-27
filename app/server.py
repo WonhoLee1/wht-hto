@@ -164,6 +164,7 @@ class TrackCompareRequest(BaseModel):
     vol_frac: float = Field(default=0.35, ge=0.15, le=0.80)
     n_iter: int = Field(default=14, ge=2, le=60)
     tracks: list[str] | None = Field(default=None, max_length=16)
+    preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
 
 
 class SolverRecommendRequest(BaseModel):
@@ -928,7 +929,7 @@ def get_portal_summary() -> dict[str, Any]:
 @app.post("/api/parametric/sweep")
 def run_parametric_sweep(req: ParametricSweepRequest) -> dict[str, Any]:
     """Execute live Track E (Greedy RB) or Track D (Predict-and-Correct +ITD) inference."""
-    from scipy.sparse.linalg import spsolve
+    from wht_hto.solvers.direct_solver import factorize_sparse
 
     if req.nu_min >= req.nu_max:
         raise HTTPException(status_code=400, detail="nu_min must be strictly less than nu_max.")
@@ -951,7 +952,8 @@ def run_parametric_sweep(req: ParametricSweepRequest) -> dict[str, Any]:
         t0 = time.perf_counter()
         K_ff = mp.assemble_K(rho_3d, penal=3.0)[free_dofs][:, free_dofs].tocsc()
         u_out = np.zeros(mp.n_dof, dtype=np.float64)
-        u_out[free_dofs] = spsolve(K_ff, f_tip[free_dofs])
+        with factorize_sparse(K_ff, matrix_type="spd") as fac:
+            u_out[free_dofs] = fac.solve(f_tip[free_dofs])
         return u_out, float(time.perf_counter() - t0)
 
     # Exact 2-term Lamé Matrix-Free decomposition (pass E_3d=2.0 and 2.5 matching E0!)
@@ -1097,6 +1099,7 @@ def run_track_compare(req: TrackCompareRequest) -> dict[str, Any]:
             vol_frac=req.vol_frac,
             n_iter=req.n_iter,
             tracks=req.tracks,
+            preconditioner=req.preconditioner,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

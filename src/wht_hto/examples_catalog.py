@@ -1,4 +1,4 @@
-"""8 representative 3D static/dynamic TO model presets built on top of the core `DesignProblem` library API."""
+"""14 representative 3D static/dynamic TO model presets (M01~M14) built on top of `DesignProblem`."""
 from __future__ import annotations
 
 import threading
@@ -674,6 +674,7 @@ def run_interactive_to_job(
         "effective_solver": result.metadata.get("effective_solver", solver_mode),
         "effective_preconditioner": result.metadata.get("effective_preconditioner", "none"),
         "direct_backend": result.metadata.get("direct_backend", "scipy_splu"),
+        "auto_crossover_dof": (result.metadata.get("router_decision") or {}).get("auto_crossover_dof"),
         "router_decision": result.metadata.get("router_decision"),
         "smart_suggestions": list(result.metadata.get("smart_suggestions", [])),
         "solver_rankings": list(result.metadata.get("solver_rankings", [])),
