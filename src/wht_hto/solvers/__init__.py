@@ -63,6 +63,7 @@ from wht_hto.solvers.rom_inn_surrogate import (
 )
 from wht_hto.solvers.smart_router import (
     AUTO_HIDENN_PCG_MIN_DOF,
+    AUTO_HIDENN_PCG_MIN_DOF_PARDISO,
     SmartSolverPlan,
     resolve_smart_solver_plan,
 )
@@ -77,6 +78,7 @@ from wht_hto.solvers.solver_advisor import (
 
 __all__ = [
     "AUTO_HIDENN_PCG_MIN_DOF",
+    "AUTO_HIDENN_PCG_MIN_DOF_PARDISO",
     "PGD_PRESETS",
     "AffineLoadTerm4D",
     "AffineTerm4D",

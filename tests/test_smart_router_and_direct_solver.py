@@ -96,39 +96,50 @@ def test_factorize_sparse_spd_indefinite_nonsymmetric_and_multi_rhs() -> None:
 
 
 def test_smart_router_all_tiers_and_suggestions() -> None:
-    """Verify every branch of resolve_smart_solver_plan deterministically."""
-    # Small < 6k -> fem_3d
+    """Verify every branch of resolve_smart_solver_plan (SuperLU 6k & PyPARDISO 50k dual tiers)."""
+    # Small < 6k (SuperLU) -> fem_3d
     p_small = resolve_smart_solver_plan(n_dof=3_000, nx=8, ny=4, nz=4, pardiso_available=False)
     assert p_small.effective_solver == "fem_3d"
     assert p_small.effective_preconditioner == "none"
+    assert p_small.auto_crossover_dof == 6_000
     assert any(s["code"] == "S03_INSTALL_PARDISO" for s in p_small.smart_suggestions)
 
     # Multi-RHS (< 20k DoF, >= 6 loadcases) -> fem_3d
-    p_mrhs = resolve_smart_solver_plan(n_dof=10_000, n_loadcases=8, nx=20, ny=8, nz=8)
+    p_mrhs = resolve_smart_solver_plan(n_dof=10_000, n_loadcases=8, nx=20, ny=8, nz=8, pardiso_available=False)
     assert p_mrhs.effective_solver == "fem_3d"
 
-    # Medium 8k DoF -> hidenn_pcg + block_jacobi + +PC+RB
-    p_med = resolve_smart_solver_plan(n_dof=8_000, nx=24, ny=8, nz=10)
-    assert p_med.effective_solver == "hidenn_pcg"
-    assert p_med.effective_preconditioner == "block_jacobi"
-    assert p_med.use_pc_rb is True
-    assert p_med.use_itd_bc is False
+    # Medium 8k DoF: SuperLU -> hidenn_pcg (BJ +RB), PyPARDISO -> fem_3d (faster real TO!)
+    p_med_lu = resolve_smart_solver_plan(n_dof=8_000, nx=24, ny=8, nz=10, pardiso_available=False)
+    assert p_med_lu.effective_solver == "hidenn_pcg"
+    assert p_med_lu.effective_preconditioner == "block_jacobi"
+    assert p_med_lu.use_pc_rb is True
+    assert p_med_lu.use_itd_bc is False
+    p_med_pd = resolve_smart_solver_plan(n_dof=20_000, nx=32, ny=12, nz=12, pardiso_available=True)
+    assert p_med_pd.effective_solver == "fem_3d"
+    assert p_med_pd.auto_crossover_dof == 50_000
 
-    # Large 20k DoF even grid -> hidenn_pcg + gmg + +PC+RB
-    p_big = resolve_smart_solver_plan(n_dof=20_000, nx=32, ny=12, nz=12)
-    assert p_big.effective_solver == "hidenn_pcg"
-    assert p_big.effective_preconditioner == "gmg"
-    assert p_big.use_pc_rb is True
+    # Large 20k DoF even grid (SuperLU) -> hidenn_pcg + gmg + +PC+RB
+    p_big_lu = resolve_smart_solver_plan(n_dof=20_000, nx=32, ny=12, nz=12, pardiso_available=False)
+    assert p_big_lu.effective_solver == "hidenn_pcg"
+    assert p_big_lu.effective_preconditioner == "gmg"
+    assert p_big_lu.use_pc_rb is True
 
-    # Large 20k DoF odd grid -> block_jacobi fallback + S01_ODD_GRID_GMG
-    p_odd = resolve_smart_solver_plan(n_dof=20_000, nx=25, ny=9, nz=9)
+    # Very large 60k DoF even grid (PyPARDISO) -> hidenn_pcg + gmg + +PC+RB + S05_LARGE_SMOOTH_TD
+    p_big_pd = resolve_smart_solver_plan(n_dof=60_000, nx=48, ny=20, nz=20, pardiso_available=True)
+    assert p_big_pd.effective_solver == "hidenn_pcg"
+    assert p_big_pd.effective_preconditioner == "gmg"
+    assert p_big_pd.use_pc_rb is True
+    assert any(s["code"] == "S05_LARGE_SMOOTH_TD" for s in p_big_pd.smart_suggestions)
+
+    # Very large 60k DoF odd grid (PyPARDISO) -> block_jacobi fallback + S01_ODD_GRID_GMG
+    p_odd = resolve_smart_solver_plan(n_dof=60_000, nx=35, ny=13, nz=13, pardiso_available=True)
     assert p_odd.effective_solver == "hidenn_pcg"
     assert p_odd.effective_preconditioner == "block_jacobi"
     assert p_odd.gmg_eligible is False
     assert any(s["code"] == "S01_ODD_GRID_GMG" for s in p_odd.smart_suggestions)
 
     # Large thin plate (aspect ratio 20) -> block_jacobi fallback
-    p_thin = resolve_smart_solver_plan(n_dof=20_000, nx=32, ny=12, nz=12, dx=20.0, dy=20.0, dz=1.0)
+    p_thin = resolve_smart_solver_plan(n_dof=60_000, nx=48, ny=20, nz=20, dx=20.0, dy=20.0, dz=1.0, pardiso_available=True)
     assert p_thin.effective_preconditioner == "block_jacobi"
     assert p_thin.gmg_eligible is False
 
@@ -299,3 +310,43 @@ def test_studio_api_preconditioner_and_router_decision() -> None:
     assert isinstance(si["smart_suggestions"], list)
     assert res_obj.metadata["effective_preconditioner"] == "gmg"
     assert len(payload["audit_checks"]) == 5
+
+
+def test_matrix_free_zero_assemble_k_and_shared_gmg_multiload() -> None:
+    """hidenn_pcg never calls assemble_K (true 0 B 3D K) and reuses GMG across loadcases."""
+    from unittest.mock import patch
+
+    from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
+
+    def _make_prob(multi: bool = False) -> DesignProblem:
+        p = DesignProblem.from_box(nx=12, ny=4, nz=4, Lx=120.0, Ly=40.0, Lz=40.0)
+        p.add_loadcase(ForceLoadCase(name="LC1", force_N=(0.0, 0.0, -500.0)))
+        if multi:
+            p.add_loadcase(ForceLoadCase(name="LC2", force_N=(0.0, 300.0, -100.0)))
+            p.add_loadcase(ForceLoadCase(name="LC3", force_N=(200.0, 0.0, -250.0)))
+        return p
+
+    r_fem = _make_prob().solve(vol_frac=0.45, n_iter=3, optimizer="oc", solver_mode="fem_3d")
+
+    with patch.object(StructuredHexMesh3D, "assemble_K", side_effect=AssertionError("assemble_K must NOT be called")):
+        r_pcg = _make_prob().solve(
+            vol_frac=0.45, n_iter=3, optimizer="oc", solver_mode="hidenn_pcg", preconditioner="block_jacobi"
+        )
+    assert r_pcg.f1_hz > 0.0
+    rel_f1 = abs(r_pcg.f1_hz - r_fem.f1_hz) / max(abs(r_fem.f1_hz), 1e-12)
+    assert rel_f1 < 0.05, f"matrix-free f1_hz {r_pcg.f1_hz:.3f} vs fem {r_fem.f1_hz:.3f}"
+
+    init_count = 0
+    orig_init = GeometricMultigridPreconditioner3D.__init__
+
+    def _spy_init(self, *args, **kwargs):
+        nonlocal init_count
+        init_count += 1
+        return orig_init(self, *args, **kwargs)
+
+    with patch.object(GeometricMultigridPreconditioner3D, "__init__", _spy_init):
+        _make_prob(multi=True).solve(
+            vol_frac=0.45, n_iter=2, optimizer="oc", solver_mode="hidenn_pcg", preconditioner="gmg", use_pc_rb=False
+        )
+    # 2 TO evals + 1 post-step eval (it == n_inner - 1) + 1 matrix-free f1_hz = 4 total (not 3*3+1=10).
+    assert init_count == 4, f"expected shared GMG (4 inits), got {init_count}"

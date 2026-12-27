@@ -156,15 +156,21 @@ def _bilinear_form_stacked(
     Y2: np.ndarray,
     Z2: np.ndarray,
 ) -> float:
-    """Fast vectorized 1D bilinear form evaluation `a(u1, u2)` across all CP terms."""
+    """Fast vectorized 1D bilinear form evaluation `a(u1, u2)` across all CP terms (BLAS)."""
+    def _qf(v1: np.ndarray, M_s: np.ndarray, v2: np.ndarray) -> np.ndarray:
+        return np.sum((M_s @ v2) * v1[None, :], axis=1)
+
+    def _qft(v1: np.ndarray, M_s: np.ndarray, v2: np.ndarray) -> np.ndarray:
+        return np.sum((M_s @ v1) * v2[None, :], axis=1)
+
     total = 0.0
     for a in range(3):
-        mx = np.einsum("i,rij,j->r", X1[a], Mx_s, X2[a])
-        sx = np.einsum("i,rij,j->r", X1[a], Sx_s, X2[a])
-        my = np.einsum("i,rij,j->r", Y1[a], My_s, Y2[a])
-        sy = np.einsum("i,rij,j->r", Y1[a], Sy_s, Y2[a])
-        mz = np.einsum("i,rij,j->r", Z1[a], Mz_s, Z2[a])
-        sz = np.einsum("i,rij,j->r", Z1[a], Sz_s, Z2[a])
+        mx = _qf(X1[a], Mx_s, X2[a])
+        sx = _qf(X1[a], Sx_s, X2[a])
+        my = _qf(Y1[a], My_s, Y2[a])
+        sy = _qf(Y1[a], Sy_s, Y2[a])
+        mz = _qf(Z1[a], Mz_s, Z2[a])
+        sz = _qf(Z1[a], Sz_s, Z2[a])
         if a == 0:
             total += float(np.sum(c11 * sx * my * mz + mu * mx * sy * mz + mu * mx * my * sz))
         elif a == 1:
@@ -173,46 +179,46 @@ def _bilinear_form_stacked(
             total += float(np.sum(mu * sx * my * mz + mu * mx * sy * mz + c11 * mx * my * sz))
 
     # Cross terms (0,1), (0,2), (1,2)
-    dx_t_01 = np.einsum("i,rji,j->r", X1[0], Dx_s, X2[1])
-    dx_01 = np.einsum("i,rij,j->r", X1[0], Dx_s, X2[1])
-    dy_01 = np.einsum("i,rij,j->r", Y1[0], Dy_s, Y2[1])
-    dy_t_01 = np.einsum("i,rji,j->r", Y1[0], Dy_s, Y2[1])
-    mz_01 = np.einsum("i,rij,j->r", Z1[0], Mz_s, Z2[1])
+    dx_t_01 = _qft(X1[0], Dx_s, X2[1])
+    dx_01 = _qf(X1[0], Dx_s, X2[1])
+    dy_01 = _qf(Y1[0], Dy_s, Y2[1])
+    dy_t_01 = _qft(Y1[0], Dy_s, Y2[1])
+    mz_01 = _qf(Z1[0], Mz_s, Z2[1])
     total += float(np.sum((lam * dx_t_01 * dy_01 + mu * dx_01 * dy_t_01) * mz_01))
 
-    dx_10 = np.einsum("i,rij,j->r", X1[1], Dx_s, X2[0])
-    dx_t_10 = np.einsum("i,rji,j->r", X1[1], Dx_s, X2[0])
-    dy_t_10 = np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[0])
-    dy_10 = np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[0])
-    mz_10 = np.einsum("i,rij,j->r", Z1[1], Mz_s, Z2[0])
+    dx_10 = _qf(X1[1], Dx_s, X2[0])
+    dx_t_10 = _qft(X1[1], Dx_s, X2[0])
+    dy_t_10 = _qft(Y1[1], Dy_s, Y2[0])
+    dy_10 = _qf(Y1[1], Dy_s, Y2[0])
+    mz_10 = _qf(Z1[1], Mz_s, Z2[0])
     total += float(np.sum((lam * dx_10 * dy_t_10 + mu * dx_t_10 * dy_10) * mz_10))
 
-    dx_t_02 = np.einsum("i,rji,j->r", X1[0], Dx_s, X2[2])
-    dx_02 = np.einsum("i,rij,j->r", X1[0], Dx_s, X2[2])
-    my_02 = np.einsum("i,rij,j->r", Y1[0], My_s, Y2[2])
-    dz_02 = np.einsum("i,rij,j->r", Z1[0], Dz_s, Z2[2])
-    dz_t_02 = np.einsum("i,rji,j->r", Z1[0], Dz_s, Z2[2])
+    dx_t_02 = _qft(X1[0], Dx_s, X2[2])
+    dx_02 = _qf(X1[0], Dx_s, X2[2])
+    my_02 = _qf(Y1[0], My_s, Y2[2])
+    dz_02 = _qf(Z1[0], Dz_s, Z2[2])
+    dz_t_02 = _qft(Z1[0], Dz_s, Z2[2])
     total += float(np.sum((lam * dx_t_02 * dz_02 + mu * dx_02 * dz_t_02) * my_02))
 
-    dx_20 = np.einsum("i,rij,j->r", X1[2], Dx_s, X2[0])
-    dx_t_20 = np.einsum("i,rji,j->r", X1[2], Dx_s, X2[0])
-    my_20 = np.einsum("i,rij,j->r", Y1[2], My_s, Y2[0])
-    dz_t_20 = np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[0])
-    dz_20 = np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[0])
+    dx_20 = _qf(X1[2], Dx_s, X2[0])
+    dx_t_20 = _qft(X1[2], Dx_s, X2[0])
+    my_20 = _qf(Y1[2], My_s, Y2[0])
+    dz_t_20 = _qft(Z1[2], Dz_s, Z2[0])
+    dz_20 = _qf(Z1[2], Dz_s, Z2[0])
     total += float(np.sum((lam * dx_20 * dz_t_20 + mu * dx_t_20 * dz_20) * my_20))
 
-    mx_12 = np.einsum("i,rij,j->r", X1[1], Mx_s, X2[2])
-    dy_t_12 = np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[2])
-    dy_12 = np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[2])
-    dz_12 = np.einsum("i,rij,j->r", Z1[1], Dz_s, Z2[2])
-    dz_t_12 = np.einsum("i,rji,j->r", Z1[1], Dz_s, Z2[2])
+    mx_12 = _qf(X1[1], Mx_s, X2[2])
+    dy_t_12 = _qft(Y1[1], Dy_s, Y2[2])
+    dy_12 = _qf(Y1[1], Dy_s, Y2[2])
+    dz_12 = _qf(Z1[1], Dz_s, Z2[2])
+    dz_t_12 = _qft(Z1[1], Dz_s, Z2[2])
     total += float(np.sum((lam * dy_t_12 * dz_12 + mu * dy_12 * dz_t_12) * mx_12))
 
-    mx_21 = np.einsum("i,rij,j->r", X1[2], Mx_s, X2[1])
-    dy_21 = np.einsum("i,rij,j->r", Y1[2], Dy_s, Y2[1])
-    dy_t_21 = np.einsum("i,rji,j->r", Y1[2], Dy_s, Y2[1])
-    dz_t_21 = np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[1])
-    dz_21 = np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[1])
+    mx_21 = _qf(X1[2], Mx_s, X2[1])
+    dy_21 = _qf(Y1[2], Dy_s, Y2[1])
+    dy_t_21 = _qft(Y1[2], Dy_s, Y2[1])
+    dz_t_21 = _qft(Z1[2], Dz_s, Z2[1])
+    dz_21 = _qf(Z1[2], Dz_s, Z2[1])
     total += float(np.sum((lam * dy_21 * dz_t_21 + mu * dy_t_21 * dz_21) * mx_21))
     return total
 
@@ -700,15 +706,21 @@ def elastic_bilinear_3x3(
     Z2: np.ndarray,
     penalty_bcs: Sequence[SeparatedPenaltyBC] = (),
 ) -> np.ndarray:
-    """Evaluate exact `(3, 3)` component-separated elastic bilinear block ``B[a, b] = a(u1_a, u2_b)``."""
+    """Evaluate exact `(3, 3)` component-separated elastic bilinear block ``B[a, b] = a(u1_a, u2_b)`` (BLAS)."""
+    def _qf(v1: np.ndarray, M_s: np.ndarray, v2: np.ndarray) -> np.ndarray:
+        return np.sum((M_s @ v2) * v1[None, :], axis=1)
+
+    def _qft(v1: np.ndarray, M_s: np.ndarray, v2: np.ndarray) -> np.ndarray:
+        return np.sum((M_s @ v1) * v2[None, :], axis=1)
+
     B = np.zeros((3, 3), dtype=np.float64)
     for a in range(3):
-        mx = np.einsum("i,rij,j->r", X1[a], Mx_s, X2[a])
-        sx = np.einsum("i,rij,j->r", X1[a], Sx_s, X2[a])
-        my = np.einsum("i,rij,j->r", Y1[a], My_s, Y2[a])
-        sy = np.einsum("i,rij,j->r", Y1[a], Sy_s, Y2[a])
-        mz = np.einsum("i,rij,j->r", Z1[a], Mz_s, Z2[a])
-        sz = np.einsum("i,rij,j->r", Z1[a], Sz_s, Z2[a])
+        mx = _qf(X1[a], Mx_s, X2[a])
+        sx = _qf(X1[a], Sx_s, X2[a])
+        my = _qf(Y1[a], My_s, Y2[a])
+        sy = _qf(Y1[a], Sy_s, Y2[a])
+        mz = _qf(Z1[a], Mz_s, Z2[a])
+        sz = _qf(Z1[a], Sz_s, Z2[a])
         if a == 0:
             B[0, 0] = float(np.sum(c11 * sx * my * mz + mu * mx * sy * mz + mu * mx * my * sz))
         elif a == 1:
@@ -717,46 +729,46 @@ def elastic_bilinear_3x3(
             B[2, 2] = float(np.sum(mu * sx * my * mz + mu * mx * sy * mz + c11 * mx * my * sz))
 
     # Cross terms (0,1), (1,0), (0,2), (2,0), (1,2), (2,1)
-    dx_t_01 = np.einsum("i,rji,j->r", X1[0], Dx_s, X2[1])
-    dx_01 = np.einsum("i,rij,j->r", X1[0], Dx_s, X2[1])
-    dy_01 = np.einsum("i,rij,j->r", Y1[0], Dy_s, Y2[1])
-    dy_t_01 = np.einsum("i,rji,j->r", Y1[0], Dy_s, Y2[1])
-    mz_01 = np.einsum("i,rij,j->r", Z1[0], Mz_s, Z2[1])
+    dx_t_01 = _qft(X1[0], Dx_s, X2[1])
+    dx_01 = _qf(X1[0], Dx_s, X2[1])
+    dy_01 = _qf(Y1[0], Dy_s, Y2[1])
+    dy_t_01 = _qft(Y1[0], Dy_s, Y2[1])
+    mz_01 = _qf(Z1[0], Mz_s, Z2[1])
     B[0, 1] = float(np.sum((lam * dx_t_01 * dy_01 + mu * dx_01 * dy_t_01) * mz_01))
 
-    dx_10 = np.einsum("i,rij,j->r", X1[1], Dx_s, X2[0])
-    dx_t_10 = np.einsum("i,rji,j->r", X1[1], Dx_s, X2[0])
-    dy_t_10 = np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[0])
-    dy_10 = np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[0])
-    mz_10 = np.einsum("i,rij,j->r", Z1[1], Mz_s, Z2[0])
+    dx_10 = _qf(X1[1], Dx_s, X2[0])
+    dx_t_10 = _qft(X1[1], Dx_s, X2[0])
+    dy_t_10 = _qft(Y1[1], Dy_s, Y2[0])
+    dy_10 = _qf(Y1[1], Dy_s, Y2[0])
+    mz_10 = _qf(Z1[1], Mz_s, Z2[0])
     B[1, 0] = float(np.sum((lam * dx_10 * dy_t_10 + mu * dx_t_10 * dy_10) * mz_10))
 
-    dx_t_02 = np.einsum("i,rji,j->r", X1[0], Dx_s, X2[2])
-    dx_02 = np.einsum("i,rij,j->r", X1[0], Dx_s, X2[2])
-    my_02 = np.einsum("i,rij,j->r", Y1[0], My_s, Y2[2])
-    dz_02 = np.einsum("i,rij,j->r", Z1[0], Dz_s, Z2[2])
-    dz_t_02 = np.einsum("i,rji,j->r", Z1[0], Dz_s, Z2[2])
+    dx_t_02 = _qft(X1[0], Dx_s, X2[2])
+    dx_02 = _qf(X1[0], Dx_s, X2[2])
+    my_02 = _qf(Y1[0], My_s, Y2[2])
+    dz_02 = _qf(Z1[0], Dz_s, Z2[2])
+    dz_t_02 = _qft(Z1[0], Dz_s, Z2[2])
     B[0, 2] = float(np.sum((lam * dx_t_02 * dz_02 + mu * dx_02 * dz_t_02) * my_02))
 
-    dx_20 = np.einsum("i,rij,j->r", X1[2], Dx_s, X2[0])
-    dx_t_20 = np.einsum("i,rji,j->r", X1[2], Dx_s, X2[0])
-    my_20 = np.einsum("i,rij,j->r", Y1[2], My_s, Y2[0])
-    dz_t_20 = np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[0])
-    dz_20 = np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[0])
+    dx_20 = _qf(X1[2], Dx_s, X2[0])
+    dx_t_20 = _qft(X1[2], Dx_s, X2[0])
+    my_20 = _qf(Y1[2], My_s, Y2[0])
+    dz_t_20 = _qft(Z1[2], Dz_s, Z2[0])
+    dz_20 = _qf(Z1[2], Dz_s, Z2[0])
     B[2, 0] = float(np.sum((lam * dx_20 * dz_t_20 + mu * dx_t_20 * dz_20) * my_20))
 
-    mx_12 = np.einsum("i,rij,j->r", X1[1], Mx_s, X2[2])
-    dy_t_12 = np.einsum("i,rji,j->r", Y1[1], Dy_s, Y2[2])
-    dy_12 = np.einsum("i,rij,j->r", Y1[1], Dy_s, Y2[2])
-    dz_12 = np.einsum("i,rij,j->r", Z1[1], Dz_s, Z2[2])
-    dz_t_12 = np.einsum("i,rji,j->r", Z1[1], Dz_s, Z2[2])
+    mx_12 = _qf(X1[1], Mx_s, X2[2])
+    dy_t_12 = _qft(Y1[1], Dy_s, Y2[2])
+    dy_12 = _qf(Y1[1], Dy_s, Y2[2])
+    dz_12 = _qf(Z1[1], Dz_s, Z2[2])
+    dz_t_12 = _qft(Z1[1], Dz_s, Z2[2])
     B[1, 2] = float(np.sum((lam * dy_t_12 * dz_12 + mu * dy_12 * dz_t_12) * mx_12))
 
-    mx_21 = np.einsum("i,rij,j->r", X1[2], Mx_s, X2[1])
-    dy_21 = np.einsum("i,rij,j->r", Y1[2], Dy_s, Y2[1])
-    dy_t_21 = np.einsum("i,rji,j->r", Y1[2], Dy_s, Y2[1])
-    dz_t_21 = np.einsum("i,rji,j->r", Z1[2], Dz_s, Z2[1])
-    dz_21 = np.einsum("i,rij,j->r", Z1[2], Dz_s, Z2[1])
+    mx_21 = _qf(X1[2], Mx_s, X2[1])
+    dy_21 = _qf(Y1[2], Dy_s, Y2[1])
+    dy_t_21 = _qft(Y1[2], Dy_s, Y2[1])
+    dz_t_21 = _qft(Z1[2], Dz_s, Z2[1])
+    dz_21 = _qf(Z1[2], Dz_s, Z2[1])
     B[2, 1] = float(np.sum((lam * dy_21 * dz_t_21 + mu * dy_t_21 * dz_21) * mx_21))
 
     for p in penalty_bcs:
@@ -2059,6 +2071,7 @@ class CHiDeNNTDSolver3D:
         deflation_accept_tol: float | None = None,
         preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
         gmg_config: Any | None = None,
+        gmg_preconditioner: Any | None = None,
     ) -> PGDSolution3D:
         """Matrix-free hybrid solver: PGD-ALS warm-start followed by preconditioned PCG on exact ``K_td(E)``.
 
@@ -2193,14 +2206,20 @@ class CHiDeNNTDSolver3D:
         accept_tol = float(deflation_accept_tol) if (defl_active and deflation_accept_tol is not None) else float(pcg_tol)
         energy_hist: list[float] = [float(f_vec @ u)]
         iters = 0
-        if rel_res > accept_tol:
+        gmg_prec_owned: Any | None = None
+        try:
+          if rel_res > accept_tol:
             # Build preconditioner lazily so 0-iteration deflated +RB solves skip GMG setup.
             if preconditioner == "gmg":
-                from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
+                if gmg_preconditioner is not None:
+                    gmg_prec = gmg_preconditioner
+                else:
+                    from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
 
-                gmg_prec = GeometricMultigridPreconditioner3D(
-                    self, E_arr, fixed_mask=fixed_mask, config=gmg_config
-                )
+                    gmg_prec = GeometricMultigridPreconditioner3D(
+                        self, E_arr, fixed_mask=fixed_mask, config=gmg_config
+                    )
+                    gmg_prec_owned = gmg_prec
                 _apply_precond = gmg_prec.apply
             else:
                 blocks = self.block_diag_stiffness(E_arr)
@@ -2220,7 +2239,7 @@ class CHiDeNNTDSolver3D:
                 b_inv = np.linalg.inv(blocks)
 
                 def _apply_precond(vec: np.ndarray) -> np.ndarray:
-                    out_p = np.einsum("nij,nj->ni", b_inv, vec.reshape(self.n_nodes, 3)).ravel()
+                    out_p = np.matmul(b_inv, vec.reshape(self.n_nodes, 3, 1)).ravel()
                     out_p[fixed_mask] = 0.0
                     return out_p
 
@@ -2277,6 +2296,9 @@ class CHiDeNNTDSolver3D:
                 else:
                     p = z + beta * p
                 rz = rz_new
+        finally:
+            if gmg_prec_owned is not None and hasattr(gmg_prec_owned, "close"):
+                gmg_prec_owned.close()
 
         u_3d = u.reshape(self.nnx, self.nny, self.nnz, 3)
         c_val = float(f_vec @ u)
@@ -2352,6 +2374,7 @@ def solve_hybrid_pgd_pcg(
     deflation_accept_tol: float | None = None,
     preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
     gmg_config: Any | None = None,
+    gmg_preconditioner: Any | None = None,
 ) -> PGDSolution3D:
     """Functional entry point for matrix-free hybrid PGD-ALS + preconditioned PCG solve."""
     return solver.solve_hybrid_pgd_pcg(
@@ -2371,4 +2394,5 @@ def solve_hybrid_pgd_pcg(
         deflation_accept_tol=deflation_accept_tol,
         preconditioner=preconditioner,
         gmg_config=gmg_config,
+        gmg_preconditioner=gmg_preconditioner,
     )

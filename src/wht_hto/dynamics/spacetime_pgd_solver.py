@@ -356,12 +356,12 @@ def mass_bilinear_3x3(
     Y2: np.ndarray,
     Z2: np.ndarray,
 ) -> np.ndarray:
-    """Evaluate exact `(3, 3)` diagonal component-separated mass block ``M_blk[a, a] = m(u1_a, u2_a)``."""
+    """Evaluate exact `(3, 3)` diagonal component-separated mass block ``M_blk[a, a] = m(u1_a, u2_a)`` (BLAS)."""
     B = np.zeros((3, 3), dtype=np.float64)
     for a in range(3):
-        mx = np.einsum("i,rij,j->r", X1[a], Mx_s, X2[a])
-        my = np.einsum("i,rij,j->r", Y1[a], My_s, Y2[a])
-        mz = np.einsum("i,rij,j->r", Z1[a], Mz_s, Z2[a])
+        mx = np.sum((Mx_s @ X2[a]) * X1[a][None, :], axis=1)
+        my = np.sum((My_s @ Y2[a]) * Y1[a][None, :], axis=1)
+        mz = np.sum((Mz_s @ Z2[a]) * Z1[a][None, :], axis=1)
         B[a, a] = float(np.sum(mx * my * mz))
     return B
 
@@ -378,9 +378,9 @@ def _assemble_mass_block_X(
     nnx = Mx_s.shape[1]
     A = np.zeros((3 * nnx, 3 * nnx), dtype=np.float64)
     for a in range(3):
-        wyz = np.einsum("i,rij,j->r", Y1[a], My_s, Y2[a]) * np.einsum("i,rij,j->r", Z1[a], Mz_s, Z2[a])
+        wyz = np.sum((My_s @ Y2[a]) * Y1[a][None, :], axis=1) * np.sum((Mz_s @ Z2[a]) * Z1[a][None, :], axis=1)
         sl = slice(a * nnx, (a + 1) * nnx)
-        A[sl, sl] = np.einsum("r,rij->ij", wyz, Mx_s)
+        A[sl, sl] = np.tensordot(wyz, Mx_s, axes=(0, 0))
     return A
 
 
@@ -396,9 +396,9 @@ def _assemble_mass_block_Y(
     nny = My_s.shape[1]
     A = np.zeros((3 * nny, 3 * nny), dtype=np.float64)
     for a in range(3):
-        wxz = np.einsum("i,rij,j->r", X1[a], Mx_s, X2[a]) * np.einsum("i,rij,j->r", Z1[a], Mz_s, Z2[a])
+        wxz = np.sum((Mx_s @ X2[a]) * X1[a][None, :], axis=1) * np.sum((Mz_s @ Z2[a]) * Z1[a][None, :], axis=1)
         sl = slice(a * nny, (a + 1) * nny)
-        A[sl, sl] = np.einsum("r,rij->ij", wxz, My_s)
+        A[sl, sl] = np.tensordot(wxz, My_s, axes=(0, 0))
     return A
 
 
@@ -414,9 +414,9 @@ def _assemble_mass_block_Z(
     nnz = Mz_s.shape[1]
     A = np.zeros((3 * nnz, 3 * nnz), dtype=np.float64)
     for a in range(3):
-        wxy = np.einsum("i,rij,j->r", X1[a], Mx_s, X2[a]) * np.einsum("i,rij,j->r", Y1[a], My_s, Y2[a])
+        wxy = np.sum((Mx_s @ X2[a]) * X1[a][None, :], axis=1) * np.sum((My_s @ Y2[a]) * Y1[a][None, :], axis=1)
         sl = slice(a * nnz, (a + 1) * nnz)
-        A[sl, sl] = np.einsum("r,rij->ij", wxy, Mz_s)
+        A[sl, sl] = np.tensordot(wxy, Mz_s, axes=(0, 0))
     return A
 
 

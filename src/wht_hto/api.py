@@ -85,9 +85,9 @@ from wht_hto.optimization.responses import (
     evaluate_pnorm_stress_constraint,
     ks_aggregation_with_grad,
 )
-from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D, resolve_pgd_preset
+from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D, resolve_pgd_preset, solve_hybrid_pgd_pcg
 from wht_hto.solvers.direct_solver import factorize_sparse, is_pardiso_available
-from wht_hto.solvers.gmg_preconditioner import GMGConfig
+from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D, GMGConfig
 from wht_hto.solvers.greedy_rb_surrogate import OnTheFlyRBSpace
 from wht_hto.solvers.itd_sdf_blending import (
     ITDBlendingField,
@@ -95,7 +95,7 @@ from wht_hto.solvers.itd_sdf_blending import (
     solve_itd_blended_pcg,
     solve_itd_pure_pgd_als,
 )
-from wht_hto.solvers.smart_router import AUTO_HIDENN_PCG_MIN_DOF, resolve_smart_solver_plan
+from wht_hto.solvers.smart_router import resolve_smart_solver_plan
 from wht_hto.solvers.solver_advisor import SolverRecommendationReport, recommend_solvers
 from wht_hto.verification.connectivity_gate import ConnectivityReport, check_and_clean_connectivity
 from wht_hto.verification.surrogate_gap_check import SurrogateGapReport, evaluate_surrogate_gap
@@ -244,6 +244,80 @@ def _estimate_f1_hz_rayleigh(K_ff, m_diag_f: np.ndarray, lu_f, n_power: int = 8)
         v /= float(np.sqrt(max(float(v @ (m_safe * v)), 1e-30)))
     omega_sq = max(float(v @ (K_ff @ v)) / max(float(v @ (m_safe * v)), 1e-30), 0.0)
     return float(np.sqrt(omega_sq) / (2.0 * np.pi))
+
+
+def _estimate_f1_hz_matrix_free(
+    td_solver: CHiDeNNTDSolver3D,
+    E_3d: np.ndarray,
+    m_diag_full: np.ndarray,
+    fixed_dofs: np.ndarray,
+    *,
+    u_hint: np.ndarray | None = None,
+    preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
+    gmg_config: GMGConfig | None = None,
+    n_power: int = 8,
+    pcg_tol: float = 1e-4,
+) -> float:
+    """Estimate fundamental frequency ``f1`` (Hz) via matrix-free inverse iteration (0 B 3D K).
+
+    Always seeds from a full-support deterministic vector (never purely from a single-axis
+    load displacement ``u_hint``, which can be orthogonal to the softer fundamental mode).
+    """
+    del u_hint
+    n_dof = m_diag_full.size
+    if n_dof == 0:
+        return 0.0
+    fixed_mask = np.zeros(n_dof, dtype=bool)
+    if fixed_dofs.size > 0:
+        fixed_mask[np.asarray(fixed_dofs, dtype=np.int64)] = True
+    free_mask = ~fixed_mask
+    if not np.any(free_mask):
+        return 0.0
+
+    m_safe = np.where(free_mask, np.maximum(m_diag_full, 1e-18), 0.0)
+    rng = np.random.default_rng(7)
+    v = rng.standard_normal(n_dof)
+    v[fixed_mask] = 0.0
+    v_mn = float(np.sqrt(max(float(v @ (m_safe * v)), 1e-30)))
+    v /= v_mn
+
+    gmg_shared: GeometricMultigridPreconditioner3D | None = None
+    try:
+        if preconditioner == "gmg":
+            gmg_shared = GeometricMultigridPreconditioner3D(
+                td_solver, E_3d, fixed_mask=fixed_mask, config=gmg_config
+            )
+        for _ in range(max(1, int(n_power))):
+            rhs = m_safe * v
+            sol = solve_hybrid_pgd_pcg(
+                td_solver,
+                E_3d,
+                rhs,
+                fixed_dofs=fixed_dofs,
+                pgd_modes=0,
+                pcg_tol=pcg_tol,
+                max_pcg_iter=250,
+                u_init=v,
+                preconditioner=preconditioner,
+                gmg_config=gmg_config,
+                gmg_preconditioner=gmg_shared,
+            )
+            v_next = sol.reconstruct_u_glob().ravel()
+            v_next[fixed_mask] = 0.0
+            mn = float(np.sqrt(max(float(v_next @ (m_safe * v_next)), 0.0)))
+            if not np.isfinite(mn) or mn <= 1e-30:
+                break
+            v = v_next / mn
+        kv = td_solver.matvec(E_3d, v).ravel()
+        kv[fixed_mask] = 0.0
+        denom = float(v @ (m_safe * v))
+        if not np.isfinite(denom) or denom <= 1e-30:
+            return 0.0
+        omega_sq = max(float(v @ kv) / denom, 0.0)
+        return float(np.sqrt(omega_sq) / (2.0 * np.pi))
+    finally:
+        if gmg_shared is not None:
+            gmg_shared.close()
 
 
 @dataclass
@@ -1277,12 +1351,13 @@ class DesignProblem:
 
         Zero-Config Default (``solver_mode="auto"``, ``preconditioner="auto"``, ``use_itd_bc=None``):
             Delegates automatically to :func:`wht_hto.solvers.smart_router.resolve_smart_solver_plan`:
-            - Small grids (``< 6,000 DoF``), Multi-RHS (``>= 6`` cases & ``< 20,000 DoF``),
-              Beyond-ESL adjoints, Free-Free/Inertia Relief, NLopt stress/frequency constraints,
-              and non-ITD SPCD safely use ``"fem_3d"`` backed by ``PyPARDISO (mtype=2)``
-              (or ``scipy_splu`` when MKL/pypardiso is not installed).
-            - Medium/large grids (``>= 6,000 DoF``) use Matrix-Free ``"hidenn_pcg"`` with
-              ``+PC+RB`` (``0 B 3D K``, ``IoU 100%`` vs FEM).
+            - CPU ``PyPARDISO`` enabled: grids ``< 50,000 DoF`` (and Multi-RHS, Beyond-ESL,
+              Free-Free, NLopt stress/frequency constraints, non-ITD SPCD) use ``"fem_3d"``
+              (``PyPARDISO mtype=2``). Without ``PyPARDISO`` (``SuperLU``) or on CUDA, the
+              crossover is ``6,000 DoF``.
+            - Above crossover (or tight RAM / CAD sub-cell): true zero-assembly Matrix-Free
+              ``"hidenn_pcg"`` with ``+PC+RB`` (``0 B 3D K``, ``assemble_K`` called 0 times,
+              matrix-free ``f1_hz``, ``IoU 100%`` vs FEM).
             - Large even grids (``>= 16,000 DoF`` CPU / ``>= 10,000 DoF`` CUDA, aspect ``<= 8``,
               loadcases ``< 10``) automatically switch to ``"gmg"`` O(N) preconditioner.
             - CAD/STL sub-cell domains (``elem_vol_frac``), non-planar/roller BCs, and SPCD on
@@ -1291,8 +1366,11 @@ class DesignProblem:
         Key Parameters:
             vol_frac: Target solid volume fraction in ``(0, 1]``.
             n_iter: Total outer/design optimization iterations.
-            solver_mode: ``"auto"`` (recommended), ``"fem_3d"``, ``"hidenn_td"``, or ``"hidenn_pcg"``
-                (legacy aliases ``"c_hidenn_td"`` / ``"hybrid_pgd_pcg"`` are normalized automatically).
+            solver_mode: ``"auto"`` (recommended), ``"fem_3d"``, ``"hidenn_td"`` (1D mode-cached,
+                CP/PGD warm-started; fastest & ultra-low-memory for ``>=42k DoF`` smooth/cavity 3D
+                elasticity, while sharp ``0/1`` TO still requires Kratos verification), or
+                ``"hidenn_pcg"`` (legacy aliases ``"c_hidenn_td"`` / ``"hybrid_pgd_pcg"`` are
+                normalized automatically).
             preconditioner: PCG preconditioner for ``"hidenn_pcg"``: ``"auto"`` (recommended),
                 ``"block_jacobi"``, or ``"gmg"`` (Matrix-Free 3D Geometric Multigrid V-cycle).
             gmg_config: Optional :class:`~wht_hto.solvers.gmg_preconditioner.GMGConfig` tuning
@@ -1983,7 +2061,7 @@ class DesignProblem:
 
             op_td = None
             if (use_pgd_td or use_hybrid_td) and td_solver is not None:
-                op_needed = (use_pgd_td and not itd_active) or ((not itd_active) and (not prev_u_cache))
+                op_needed = bool(use_pgd_td and not itd_active)
                 if op_needed:
                     op_td = td_solver.build_separated_operator(
                         E_3d,
@@ -2006,7 +2084,43 @@ class DesignProblem:
             spcd_list_aux: list[np.ndarray | None] = []
             md = 0.0
             cc: dict[str, float] = {}
-            for cspec in solver_cases_cur:
+
+            # Reuse a single GMG hierarchy across all non-SPCD loadcases within this TO evaluation.
+            shared_gmg_std: GeometricMultigridPreconditioner3D | None = None
+            shared_gmg_itd: GeometricMultigridPreconditioner3D | None = None
+            n_non_spcd = sum(1 for _cs in solver_cases_cur if _cs["kind"] != "spcd")
+            if use_hybrid_td and eff_precond_pcg == "gmg" and td_solver is not None and n_non_spcd > 1:
+                if itd_active:
+                    bl_def = itd_blending_cache.get("__default_fixed__")
+                    if bl_def is None:
+                        bl_def = build_itd_blending_from_fixed_dofs(
+                            fixed_dofs,
+                            mesh.nnx,
+                            mesh.nny,
+                            mesh.nnz,
+                            mesh.coords,
+                            delta_mm=max(mesh.dx, mesh.dy, mesh.dz),
+                            profile="tanh",
+                            elem_vol_frac=self.elem_vol_frac,
+                        )
+                        itd_blending_cache["__default_fixed__"] = bl_def
+                    e_eff_gmg = (
+                        E_3d * np.asarray(bl_def.elem_vol_frac, dtype=np.float64).reshape(mesh.nx, mesh.ny, mesh.nz)
+                        if bl_def.elem_vol_frac is not None
+                        else E_3d
+                    )
+                    shared_gmg_itd = GeometricMultigridPreconditioner3D(
+                        td_solver, e_eff_gmg, phi_3d=bl_def.phi_3d, config=eff_gmg_config
+                    )
+                else:
+                    fx_mask_gmg = np.zeros(mesh.n_dof, dtype=bool)
+                    if fixed_dofs.size > 0:
+                        fx_mask_gmg[np.asarray(fixed_dofs, dtype=np.int64)] = True
+                    shared_gmg_std = GeometricMultigridPreconditioner3D(
+                        td_solver, E_3d, fixed_mask=fx_mask_gmg, config=eff_gmg_config
+                    )
+            try:
+              for cspec in solver_cases_cur:
                 kin = cspec.get("inertia_kinematics")
                 if kin is not None:
                     f_tot = cspec["f_base"] + compute_dalembert_nodal_forces(mesh, rho_field_3d, **kin)
@@ -2105,6 +2219,7 @@ class DesignProblem:
                             deflation_accept_tol=defl_acc_tol_itd,
                             preconditioner=eff_precond_pcg,
                             gmg_config=eff_gmg_config,
+                            gmg_preconditioner=(shared_gmg_itd if cspec["kind"] != "spcd" else None),
                         )
                         u = itd_sol.reconstruct_u_glob()
                         last_pcg_iters = int(itd_sol.pcg_iters)
@@ -2155,7 +2270,7 @@ class DesignProblem:
                     rb_obj_h: OnTheFlyRBSpace | None = None
                     defl_mat: np.ndarray | None = None
                     defl_acc_tol: float | None = None
-                    pgd_modes_eff = min(pgd_n_modes, 6)
+                    pgd_modes_eff = 0
                     if use_rb_recycle_eff:
                         rb_obj_h = rb_spaces.setdefault(cspec["name"], OnTheFlyRBSpace(max_basis=rb_max_basis))
                         rb_total_solves += 1
@@ -2163,7 +2278,6 @@ class DesignProblem:
                         if defl_mat is not None:
                             total_rb_matvecs += int(defl_mat.shape[0])
                             defl_acc_tol = min(rb_tol, 1e-5) if is_final_polish else rb_tol
-                            pgd_modes_eff = 0
                     hyb_sol = td_solver.solve_hybrid_pgd_pcg(
                         E_3d,
                         f_tot,
@@ -2179,6 +2293,7 @@ class DesignProblem:
                         deflation_accept_tol=defl_acc_tol,
                         preconditioner=eff_precond_pcg,
                         gmg_config=eff_gmg_config,
+                        gmg_preconditioner=shared_gmg_std,
                     )
                     u = hyb_sol.reconstruct_u_glob()
                     if hyb_sol.n_modes > 0:
@@ -2221,6 +2336,11 @@ class DesignProblem:
                 kin_list.append(kin)
                 spcd_list_aux.append(cspec["spcd_dofs"] if cspec["kind"] == "spcd" else None)
                 cc[cspec["name"]] = c_val
+            finally:
+                if shared_gmg_std is not None:
+                    shared_gmg_std.close()
+                if shared_gmg_itd is not None:
+                    shared_gmg_itd.close()
 
             field_aux["K_full"] = K_loc
             field_aux["spcd_dofs_list"] = spcd_list_aux
@@ -2873,10 +2993,33 @@ class DesignProblem:
                 cycle_f1 = float(esl_diag["modal_freqs_hz"][0])
             elif K_final is not None and lu_final is not None:
                 cycle_f1 = _estimate_f1_hz_rayleigh(K_final, mesh.lumped_mass_vector(rho_phys)[free_dofs], lu_final)
+            elif (effective_solver in ("hidenn_pcg", "hidenn_td")) and (not has_dynamic) and td_solver is not None:
+                E_3d_mf = (E_min + (rho_phys.ravel() ** penal) * (mesh.E0 - E_min)).reshape(mesh.nx, mesh.ny, mesh.nz)
+                if self.elem_vol_frac is not None and itd_active:
+                    E_3d_mf = E_3d_mf * np.asarray(self.elem_vol_frac, dtype=np.float64).reshape(mesh.nx, mesh.ny, mesh.nz)
+                u_hint_mf = next(iter(prev_u_cache.values()), None)
+                f1_prec_mf: Literal["block_jacobi", "gmg"] = (
+                    eff_precond_pcg if (use_hybrid_td and not itd_active) else "block_jacobi"
+                )
+                cycle_f1 = _estimate_f1_hz_matrix_free(
+                    td_solver,
+                    E_3d_mf,
+                    mesh.lumped_mass_vector(rho_phys),
+                    fixed_dofs,
+                    u_hint=u_hint_mf,
+                    preconditioner=f1_prec_mf,
+                    gmg_config=eff_gmg_config,
+                )
             else:
                 k_tmp_c = mesh.assemble_K(rho_phys, penal=penal)[free_dofs][:, free_dofs].tocsc()
                 lu_tmp_c = factorize_sparse(k_tmp_c, matrix_type="spd")
-                cycle_f1 = _estimate_f1_hz_rayleigh(k_tmp_c, mesh.lumped_mass_vector(rho_phys)[free_dofs], lu_tmp_c)
+                try:
+                    cycle_f1 = _estimate_f1_hz_rayleigh(k_tmp_c, mesh.lumped_mass_vector(rho_phys)[free_dofs], lu_tmp_c)
+                finally:
+                    if outer_m == len(cycle_counts) - 1:
+                        K_final, lu_final = k_tmp_c, lu_tmp_c
+                    else:
+                        lu_tmp_c.free_memory()
             outer_esl_history.append(
                 OuterESLCycleRecord(
                     outer_cycle=outer_m,
@@ -2916,18 +3059,55 @@ class DesignProblem:
             last_cp_rank = int(op.effective_rank or op.R)
 
         if K_final is None or lu_final is None:
-            K_tmp = mesh.assemble_K(rho_phys, penal=penal)
-            K_final = K_tmp[free_dofs][:, free_dofs].tocsc()
-            lu_final = factorize_sparse(K_final, matrix_type="spd")
-
-        m_vec = mesh.lumped_mass_vector(rho_phys)
-        if free_dofs.size > 4:
-            omegas_fin, _, _ = compute_structural_eigenmodes(
-                mesh, rho_phys, free_dofs, n_modes=2, penal=penal, K_ff=K_final, lu_ff=lu_final
-            )
-            f1_hz = float(omegas_fin[0] / (2.0 * np.pi))
+            if (effective_solver in ("hidenn_pcg", "hidenn_td")) and (not has_dynamic) and td_solver is not None:
+                if outer_esl_history and outer_esl_history[-1].f1_hz > 0.0 and not cancelled_flag:
+                    f1_hz = float(outer_esl_history[-1].f1_hz)
+                else:
+                    E_3d_mf = (E_min + (rho_phys.ravel() ** penal) * (mesh.E0 - E_min)).reshape(mesh.nx, mesh.ny, mesh.nz)
+                    if self.elem_vol_frac is not None and itd_active:
+                        E_3d_mf = E_3d_mf * np.asarray(self.elem_vol_frac, dtype=np.float64).reshape(mesh.nx, mesh.ny, mesh.nz)
+                    u_hint_mf = next(iter(prev_u_cache.values()), None)
+                    f1_prec_mf: Literal["block_jacobi", "gmg"] = (
+                        eff_precond_pcg if (use_hybrid_td and not itd_active) else "block_jacobi"
+                    )
+                    f1_hz = _estimate_f1_hz_matrix_free(
+                        td_solver,
+                        E_3d_mf,
+                        mesh.lumped_mass_vector(rho_phys),
+                        fixed_dofs,
+                        u_hint=u_hint_mf,
+                        preconditioner=f1_prec_mf,
+                        gmg_config=eff_gmg_config,
+                    )
+            else:
+                K_tmp = mesh.assemble_K(rho_phys, penal=penal)
+                K_final = K_tmp[free_dofs][:, free_dofs].tocsc()
+                lu_final = factorize_sparse(K_final, matrix_type="spd")
+                try:
+                    m_vec = mesh.lumped_mass_vector(rho_phys)
+                    if free_dofs.size > 4:
+                        omegas_fin, _, _ = compute_structural_eigenmodes(
+                            mesh, rho_phys, free_dofs, n_modes=2, penal=penal, K_ff=K_final, lu_ff=lu_final
+                        )
+                        f1_hz = float(omegas_fin[0] / (2.0 * np.pi))
+                    else:
+                        f1_hz = _estimate_f1_hz_rayleigh(K_final, m_vec[free_dofs], lu_final)
+                finally:
+                    lu_final.free_memory()
+                    lu_final = None
         else:
-            f1_hz = _estimate_f1_hz_rayleigh(K_final, m_vec[free_dofs], lu_final)
+            try:
+                m_vec = mesh.lumped_mass_vector(rho_phys)
+                if free_dofs.size > 4:
+                    omegas_fin, _, _ = compute_structural_eigenmodes(
+                        mesh, rho_phys, free_dofs, n_modes=2, penal=penal, K_ff=K_final, lu_ff=lu_final
+                    )
+                    f1_hz = float(omegas_fin[0] / (2.0 * np.pi))
+                else:
+                    f1_hz = _estimate_f1_hz_rayleigh(K_final, m_vec[free_dofs], lu_final)
+            finally:
+                lu_final.free_memory()
+                lu_final = None
         hub_a_mask = np.any(np.isin(mesh.conn, self.fixed_nodes), axis=1).reshape(mesh.nx, mesh.ny, mesh.nz)
         hub_b_mask = np.any(np.isin(mesh.conn, self.load_nodes), axis=1).reshape(mesh.nx, mesh.ny, mesh.nz)
         conn_rep = check_and_clean_connectivity(
@@ -3037,7 +3217,7 @@ class DesignProblem:
                 "pgd_pcg_iters": last_pcg_iters,
                 "use_pc_rb": bool(use_rb_recycle_eff),
                 "use_rb_recycle": bool(use_rb_recycle_eff),
-                "auto_crossover_dof": int(AUTO_HIDENN_PCG_MIN_DOF),
+                "auto_crossover_dof": int(solver_plan.auto_crossover_dof),
                 "total_pcg_iters": int(total_pcg_iters),
                 "total_rb_matvecs": int(total_rb_matvecs),
                 "rb_fast_accepts": int(rb_fast_accepts),

@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 # Empirical crossover thresholds (calibrated against Kratos 10.4.4 & CPU benchmarks).
+# - SuperLU / CUDA fallback crossover: 6,000 DoF
+# - Intel MKL PyPARDISO (mtype=2) CPU crossover: 50,000 DoF (PyPARDISO beats PCG/GMG on 4k~42k real TO;
+#   GMG-PCG overtakes at >=50k DoF in both speed and memory)
 AUTO_HIDENN_PCG_MIN_DOF: int = 6_000
+AUTO_HIDENN_PCG_MIN_DOF_PARDISO: int = 50_000
+AUTO_TD_SMOOTH_SUGGEST_MIN_DOF: int = 42_000
 AUTO_GMG_MIN_DOF_CPU: int = 16_000
 AUTO_GMG_MIN_DOF_CUDA: int = 10_000
 AUTO_MULTI_RHS_DIRECT_MAX_DOF: int = 20_000
@@ -53,6 +58,7 @@ class SmartSolverPlan:
     use_pc_rb: bool
     use_itd_bc: bool
     direct_backend: Literal["pypardiso", "scipy_splu"]
+    auto_crossover_dof: int
     gmg_eligible: bool
     gmg_rejection_reason: str | None
     itd_auto_reason: str | None
@@ -68,6 +74,7 @@ class SmartSolverPlan:
             "use_pc_rb": self.use_pc_rb,
             "use_itd_bc": self.use_itd_bc,
             "direct_backend": self.direct_backend,
+            "auto_crossover_dof": int(self.auto_crossover_dof),
             "gmg_eligible": self.gmg_eligible,
             "gmg_rejection_reason": self.gmg_rejection_reason,
             "itd_auto_reason": self.itd_auto_reason,
@@ -138,6 +145,9 @@ def resolve_smart_solver_plan(
         raise ValueError(f"Unsupported solver_mode={solver_mode!r}")
 
     direct_backend: Literal["pypardiso", "scipy_splu"] = "pypardiso" if pardiso_available else "scipy_splu"
+    eff_pcg_min_dof = (
+        AUTO_HIDENN_PCG_MIN_DOF_PARDISO if (pardiso_available and not is_cuda) else AUTO_HIDENN_PCG_MIN_DOF
+    )
 
     # Determine whether +ITD SDF blending should trigger automatically.
     itd_reasons: list[str] = []
@@ -147,7 +157,7 @@ def resolve_smart_solver_plan(
     if has_nonplanar_bc and not is_explicit_td:
         itd_reasons.append("비평면/롤러 혼합 구속 BC")
     explicit_iterative = solver_mode in ("hidenn_pcg", "hidenn_td", "c_hidenn_td", "hybrid_pgd_pcg")
-    if has_spcd_lc and (explicit_iterative or (solver_mode == "auto" and n_dof >= AUTO_HIDENN_PCG_MIN_DOF)):
+    if has_spcd_lc and (explicit_iterative or (solver_mode == "auto" and n_dof >= eff_pcg_min_dof)):
         itd_reasons.append("SPCD 강제변위")
     itd_auto_trigger = bool(itd_reasons)
     itd_auto_reason = ", ".join(itd_reasons) if itd_reasons else None
@@ -170,7 +180,7 @@ def resolve_smart_solver_plan(
             effective_solver = "hidenn_pcg"
         elif multi_rhs_direct:
             effective_solver = "fem_3d"
-        elif n_dof >= AUTO_HIDENN_PCG_MIN_DOF:
+        elif n_dof >= eff_pcg_min_dof:
             effective_solver = "hidenn_pcg"
         else:
             effective_solver = "fem_3d"
@@ -244,7 +254,8 @@ def resolve_smart_solver_plan(
         elif solver_mode != "auto":
             reason = f"사용자 지정 Track FEM ({direct_backend}) 직접해 ({n_dof:,} DoF)"
         else:
-            reason = f"소형 격자({n_dof:,} DoF < {AUTO_HIDENN_PCG_MIN_DOF:,}) → Track FEM ({direct_backend}) 직접해 선택"
+            tier_lbl = "PyPARDISO 직접해 우위 구간" if (pardiso_available and not is_cuda) else "소형 격자"
+            reason = f"{tier_lbl}({n_dof:,} DoF < {eff_pcg_min_dof:,}) → Track FEM ({direct_backend}) 직접해 선택"
     elif effective_solver == "hidenn_td":
         itd_tag = "+ITD" if use_itd_bc_eff else ""
         if has_spcd_lc and not use_itd_bc_eff:
@@ -306,6 +317,13 @@ def resolve_smart_solver_plan(
             "title": "10회+ 반복 파라메트릭 탐색 시 Track B 결합 팁",
             "message": "동일 형상에서 하중각/크기(1~2변수)를 10회 이상 반복 탐색할 계획이면 ParametricTOSurrogate(Track B+PC+RB+ITD)로 온라인 2.5~4.7× 추가 가속이 가능합니다.",
         })
+    if n_dof >= AUTO_TD_SMOOTH_SUGGEST_MIN_DOF and not is_free_free and not use_beyond_esl:
+        suggestions.append({
+            "code": "S05_LARGE_SMOOTH_TD",
+            "severity": "info",
+            "title": "대형(≥42k DoF) 단일 탄성 해석 시 hidenn_td 초저메모리 팁",
+            "message": f"현재 격자({n_dof:,} DoF)에서 부드러운/공동 단일 탄성 해석만 수행한다면 solver_mode='hidenn_td', pgd_preset='balanced'가 O(N^1/3) 고속·초저메모리(121k: 0.40s/1.5 MB)로 우위입니다. 급경계 0/1 TO는 hidenn_pcg+GMG 및 Kratos 검증을 유지하세요.",
+        })
 
     return SmartSolverPlan(
         requested_solver_mode=str(solver_mode),
@@ -314,6 +332,7 @@ def resolve_smart_solver_plan(
         use_pc_rb=use_pc_rb_eff,
         use_itd_bc=use_itd_bc_eff,
         direct_backend=direct_backend,
+        auto_crossover_dof=int(eff_pcg_min_dof),
         gmg_eligible=gmg_eligible,
         gmg_rejection_reason=gmg_rejection_reason,
         itd_auto_reason=itd_auto_reason,

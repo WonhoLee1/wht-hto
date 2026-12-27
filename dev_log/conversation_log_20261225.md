@@ -503,3 +503,33 @@
   - `64×24×24 (121,875 DoF)`: **`TD-Bal 0.403s / 1.5 MB (4.54× vs GMG, 12.9× vs BJ, ΔC -0.10%)`**, cavity **`0.555s / 8.0 MB (3.06× vs GMG, ΔC -0.44%)`**.
   - `24×8×10` 15it TO: `FEM 3.04s(100%)` · `A+PC+RB 3.97s(100%)` · `TD-Bal 7.93s(72.5%, cp_err=0.132)` · `TD-Ref 14.28s(81.0%)` · `TD-Bal+ITD 11.47s(90.1%, cp_err=0.0)`.
 - **문서 동기화**: `solver_advisor.py`, `docs/MASTER_PLAN_PRD_TDD.md` (`v3.29.0`), `AGENTS.md`, `README.md`.
+
+---
+
+### Turn 74 — `2026-12-27` (`v3.29.1`: 전 기술문서 · `ADR-002` · `api.py` docstring · `60 HTML` 포털 일괄 동기화)
+- **사용자 요청**: `v3.29.0` 공정 재벤치마크(`hidenn_td` 2-Regime 결론)를 바탕으로 전체 기술 문서 일괄 업데이트 요청.
+- **갱신 파일**:
+  1. `docs/MASTER_PLAN_PRD_TDD.md` (`v3.29.1`): 헤더·`§4.5.3 ①/③/⑤/⑥/⑦/⑧` 취소선 개정 주석 및 중복 `Glossary` 헤딩 제거·`§8.1/8.2` 기록.
+  2. `docs/ADR/ADR-002-hidenn-kratos-hybrid-and-solver-naming.md`: 구 `n_dof < 25_000` 폐기 → `Smart Auto-Router`(`6k/16k/10k`) 및 `v3.29.0 hidenn_td` 역할 명시.
+  3. `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` (`v3.29.1`): `§2` 근거 갱신 및 `§6` `Hybrid-GMG vs v3.29.0 hidenn_td` 2-Regime 비교표 신설.
+  4. `docs/GPU_GMG_PORTING_GUIDE.md` (`v3.29.1`): `§1` Phase W1 완료 현행화 + `§2` 2-Regime 비교 정직 기술.
+  5. `README.md` (`v3.29.1`) · `AGENTS.md` (`v3.29.1`) · `src/wht_hto/api.py` docstring 동기화.
+  6. `examples/benchmark_guides.py`: `cold_rb_to_vs_fem_guide.html`에 **`Table 6`** (`v3.29.0` `4k~121k DoF` & `24×8×10` TO 재벤치마크) 추가 및 `60 HTML` 재생성.
+- **검증**: `60 HTML` 무결성·링크 깨짐 `0`, `ruff 0`, `BOM_FILES: 0`, `test_visualization_dashboards.py` · `test_solver_advisor.py` 통과 (`Kratos 10.4.4` 게이트 불변).
+
+---
+
+### Turn 75 — `2026-12-27` (`v3.30.0`: 전 알고리즘 재감사 · 진성 `0 B 3D K` 복원 · 이원 Smart Auto-Router · 플로우차트/문서/`60 HTML` 전면 개정)
+- **사용자 지시**: `v3.29.0` 교훈에 따라 전 알고리즘·규칙·플로우차트를 재감사하고 오류 부분을 전면 개정 수정.
+- **실제 발견·수정 결함**:
+  1. `api.py`: `hidenn_pcg` 종료부 `f1_hz` 계산 시 숨은 `assemble_K` 2회 호출(`48×16×16`: **`377.6 MB`**!) 제거 → `_estimate_f1_hz_matrix_free`(전방향 결정적 시드 역반복, `assemble_K 0회`), `lu_tmp_c`/`lu_final` 명시 `free_memory()`, 미사용 CP+`pgd_modes=6` 제거, 멀티로드 공유 `GMG` 캐싱.
+  2. `gmg_preconditioner.py` / `chidenn_td_solver.py` / `itd_sdf_blending.py` / `spacetime_pgd_solver.py`: `np.einsum`→BLAS(`_qft` 전치 즉시 교정), 증분 Gram `G_inc`, `gmg_preconditioner` 주입 + `try/finally: close()`.
+  3. `smart_router.py` / `solver_advisor.py`: **이원 크로스오버**(`PyPARDISO` ON CPU **`50,000 DoF`** / `SuperLU`·CUDA **`6,000 DoF`**, `auto_crossover_dof`, `S05_LARGE_SMOOTH_TD`), Advisor `PyPARDISO` vs `SuperLU` 분리 근거.
+- **사후 실측**:
+  - `24×8×10` 1LC: `FEM 2.82s(58.4 MB)` | `BJ noRB 5.20s(3.4 MB)` | `BJ+PC+RB 4.57s(6.0 MB)` | `GMG+PC+RB 5.84s(12.0 MB)` (`f1 +0.00%`).
+  - `24×8×10` 3LC: `FEM 1.19s` | `GMG+PC+RB 6.80s(11.7 MB, 2.0× vs BJ noRB)` (`f1 +0.25%`).
+  - `48×16×16` 1LC: `FEM 6.50s(370.8 MB)` | `BJ noRB 31.88s(20.2 MB)` | `BJ+PC+RB 26.47s(28.4 MB)` | `GMG+PC+RB 17.23s(58.4 MB)` (`6.3~18.4×` 메모리↓, `f1 +0.98~+1.06%`).
+  - 비버그 확정: `Track B beta_init` (`3.0/1.5/1.0` 동일), `GMG +PC+RB` (`3~5%` 단축 유지).
+- **문서·포털**: `MASTER_PLAN_PRD_TDD.md`(`§2.2, §4.5.3 ⑥/⑧/⑩, §8.1/8.2`), `ADR-002`, `WARP_PYFANTOM_MEMORY_STRATEGY.md`, `GPU_GMG_PORTING_GUIDE.md`, `README.md`, `AGENTS.md`, `60 HTML`.
+
+

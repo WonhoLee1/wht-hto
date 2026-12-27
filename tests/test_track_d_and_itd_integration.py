@@ -10,7 +10,7 @@ import numpy as np
 from scipy.sparse.linalg import spsolve
 
 from wht_hto import (
-    AUTO_HIDENN_PCG_MIN_DOF,
+    AUTO_HIDENN_PCG_MIN_DOF_PARDISO,
     AffineLoadTerm4D,
     AffineTerm4D,
     CHiDeNNTDSolver3D,
@@ -403,8 +403,14 @@ def test_itd_blended_pcg_true_deflation_reduces_iters_and_zero_leakage() -> None
 
 
 def test_solver_mode_auto_crossover_6000_dof_and_guards() -> None:
-    """solver_mode='auto' switches to hidenn_pcg + RB recycling at >= 6,000 DoF with direct-LU guards."""
-    assert AUTO_HIDENN_PCG_MIN_DOF == 6_000
+    """Dual-tier auto crossover: 6,000 DoF (SuperLU/CUDA) vs 50,000 DoF (PyPARDISO CPU)."""
+    from unittest.mock import patch
+
+    import wht_hto.api as api_mod
+    from wht_hto.solvers.smart_router import AUTO_HIDENN_PCG_MIN_DOF as _BASE_MIN_DOF
+
+    assert _BASE_MIN_DOF == 6_000
+    assert AUTO_HIDENN_PCG_MIN_DOF_PARDISO == 50_000
 
     # Small mesh (432 DoF) stays on fem_3d with RB recycling off.
     p_small = DesignProblem.from_box(nx=8, ny=3, nz=3, Lx=80.0, Ly=30.0, Lz=30.0).add_loadcase(
@@ -413,37 +419,44 @@ def test_solver_mode_auto_crossover_6000_dof_and_guards() -> None:
     r_small = p_small.solve(vol_frac=0.45, n_iter=2, solver_mode="auto", optimizer="oc")
     assert r_small.metadata["effective_solver"] == "fem_3d"
     assert r_small.metadata["use_rb_recycle"] is False
-    assert r_small.metadata["auto_crossover_dof"] == 6_000
 
-    # Medium mesh (20x10x10 => 7,623 DoF) switches to hidenn_pcg + RB recycling automatically.
+    # Medium mesh (20x10x10 => 7,623 DoF):
+    # - With PyPARDISO available (CPU), auto stays on faster fem_3d (crossover = 50,000).
+    # - Without PyPARDISO (SuperLU fallback), auto switches to hidenn_pcg + RB (crossover = 6,000).
     def _make_med() -> DesignProblem:
         return DesignProblem.from_box(nx=20, ny=10, nz=10, Lx=200.0, Ly=100.0, Lz=100.0).add_loadcase(
             ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -1000.0))
         )
 
-    r_auto = _make_med().solve(vol_frac=0.45, n_iter=2, solver_mode="auto", optimizer="oc")
     r_fem = _make_med().solve(vol_frac=0.45, n_iter=2, solver_mode="fem_3d", optimizer="oc")
-    assert r_auto.metadata["effective_solver"] == "hidenn_pcg"
-    assert r_auto.metadata["use_rb_recycle"] is True
-    assert r_auto.metadata["auto_crossover_dof"] == 6_000
-    c_auto = float(r_auto.compliance_history[0])
-    c_fem = float(r_fem.compliance_history[0])
-    assert abs(c_auto - c_fem) / max(abs(c_fem), 1e-12) < 1e-4
+    if api_mod.is_pardiso_available():
+        r_pd = _make_med().solve(vol_frac=0.45, n_iter=2, solver_mode="auto", optimizer="oc")
+        assert r_pd.metadata["effective_solver"] == "fem_3d"
+        assert r_pd.metadata["auto_crossover_dof"] == 50_000
 
-    # Direct-LU guard: NLopt with stress constraint keeps fem_3d (avoids duplicate LU + PCG).
-    r_guard = _make_med().solve(
-        vol_frac=0.45, n_iter=1, solver_mode="auto", optimizer="nlopt_mma", max_stress_mpa=250.0
-    )
-    assert r_guard.metadata["effective_solver"] == "fem_3d"
-    assert r_guard.metadata["use_rb_recycle"] is False
+    with patch.object(api_mod, "is_pardiso_available", return_value=False):
+        r_auto = _make_med().solve(vol_frac=0.45, n_iter=2, solver_mode="auto", optimizer="oc")
+        assert r_auto.metadata["effective_solver"] == "hidenn_pcg"
+        assert r_auto.metadata["use_rb_recycle"] is True
+        assert r_auto.metadata["auto_crossover_dof"] == 6_000
+        c_auto = float(r_auto.compliance_history[0])
+        c_fem = float(r_fem.compliance_history[0])
+        assert abs(c_auto - c_fem) / max(abs(c_fem), 1e-12) < 1e-4
 
-    # Explicit use_rb_recycle=False is strictly respected even when auto chooses hidenn_pcg.
-    r_explicit_off = _make_med().solve(
-        vol_frac=0.45, n_iter=2, solver_mode="auto", optimizer="oc", use_rb_recycle=False
-    )
-    assert r_explicit_off.metadata["effective_solver"] == "hidenn_pcg"
-    assert r_explicit_off.metadata["use_rb_recycle"] is False
-    assert r_explicit_off.metadata["use_pc_rb"] is False
+        # Direct-LU guard: NLopt with stress constraint keeps fem_3d even under SuperLU.
+        r_guard = _make_med().solve(
+            vol_frac=0.45, n_iter=1, solver_mode="auto", optimizer="nlopt_mma", max_stress_mpa=250.0
+        )
+        assert r_guard.metadata["effective_solver"] == "fem_3d"
+        assert r_guard.metadata["use_rb_recycle"] is False
+
+        # Explicit use_rb_recycle=False is strictly respected even when auto chooses hidenn_pcg.
+        r_explicit_off = _make_med().solve(
+            vol_frac=0.45, n_iter=2, solver_mode="auto", optimizer="oc", use_rb_recycle=False
+        )
+        assert r_explicit_off.metadata["effective_solver"] == "hidenn_pcg"
+        assert r_explicit_off.metadata["use_rb_recycle"] is False
+        assert r_explicit_off.metadata["use_pc_rb"] is False
 
     # Conflicting canonical use_pc_rb and legacy use_rb_recycle alias raises ValueError.
     import pytest

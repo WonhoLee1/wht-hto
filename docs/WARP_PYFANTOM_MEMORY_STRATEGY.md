@@ -1,4 +1,4 @@
-# Warp + `pyFANTOM` 초저메모리 통합 전략 및 Adaptive Solver Advisor (`v3.28.0`)
+# Warp + `pyFANTOM` 초저메모리 통합 전략 및 Adaptive Solver Advisor (`v3.30.0`)
 
 본 문서는 `WHT-HTO`에서 **NVIDIA Warp (`warp-lang 1.20.1`)**의 고속 GPU/CPU 커널·비정형 `warp.fem` 역량과 **`pyFANTOM` (`ahnobari/pyFANTOM`, Nobari et al.)**의 초저메모리(Matrix-Free Level 0 + Level 1+ Galerkin $P^T K P$ + W-Cycle) 철학을 충돌 없이 흡수하기 위한 **아키텍처·사용·지원 전략 및 `Phase W1~W4` 로드맵**을 정의합니다.
 
@@ -25,7 +25,7 @@
 - **가중 점수 (`0~100`)**: `0.40 × 속도 + 0.25 × 메모리 + 0.25 × 정확도 + 0.10 × 즉시 실행 가능성`
 - **Hard Eligibility Gate**: 비정형 `Tet4/Hex8` 메쉬에 직교 전용 솔버(`GMG`, `TD`, `pyFANTOM`) 제외; `Free-Free`/비-SPD/`Beyond-ESL`에 `GMG`/`TD` 제외; GMG 부적합(홀수 축·종횡비 `>8`·하중 `≥10`) 자동 강등.
 - **OOM 메모리 예산 가드**: `estimate_solver_memory_mb()`로 추정 피크 RAM/VRAM을 산출해 가용 예산(`memory_budget_mb` 또는 가용 RAM/VRAM)의 **75% 초과** 시 `oom_risk=True` 및 `-45점` 자동 강등.
-- **정직한 벤치마크 근거**: 로컬 `WHT-HTO` 실측값(`PyPARDISO`, `Block-Jacobi +PC+RB`, `3D GMG`, `Track B`, `Track A TD`, `Kratos`)만 근거로 표기하고, 미구현/미설치 후보(`warp_fem_bsr`, `pyfantom_external`)는 **`ROADMAP` / `INSTALLABLE` 및 "로컬 미실측"**으로 명확히 표시합니다.
+- **정직한 벤치마크 근거**: 로컬 `WHT-HTO` 실측값(`PyPARDISO`, `Block-Jacobi +PC+RB`, `3D GMG`, `Track B`, `Track A TD` [`v3.29.0` 1D 캐시·Warm-Start 및 `4k~121k DoF` 재벤치마크 반영], `Kratos`)만 근거로 표기하고, 미구현/미설치 후보(`warp_fem_bsr`, `pyfantom_external`)는 **`ROADMAP` / `INSTALLABLE` 및 "로컬 미실측"**으로 명확히 표시합니다.
 - **API & Studio 연동**:
   - Python: `advice = prob.recommend_solvers(n_parametric_queries=1)` → `print(advice.format_table())` → `prob.solve(vol_frac=0.35, **advice.top_ready.solve_kwargs)`
   - Studio: `POST /api/solver/recommend` · `[추천 솔버 순위 보기]` 버튼 · 하단 `[추천 솔버 순위]` 탭 + 행별 **`[적용]`** 원클릭 버튼.
@@ -77,3 +77,32 @@
 > - `Warp Node-Centric Gather`는 `edofs` 배열과 `wp.atomic_add`를 0으로 만들면서 **`1.88e-16`~`1.93e-16`** 기계 정밀도로 `matvec`와 일치합니다.
 > - **`32×12×12 sharp01` (`16,731 DoF`)**에서 기본값 **`GMG-Gal-V`**가 `BJ`(`6.314s → 4.918s`, `1.28×`)와 `GMG-Arith-V`(`6.101s → 4.918s`, `1.24×`) 모두를 반복수·시간에서 앞섰으며, 최하위 직접해는 **`PyPARDISO (mtype=2)`**가 자동 선택되었습니다.
 > - `GMG-Gal-W`는 반복수를 추가로 줄이지만(`1,928→239`, uniform `185→10`), CPU에서는 조대 격자 재스윕 오버헤드로 `Gal-V`보다 느리고 Level 1+ 명시 CSR 때문에 피크 메모리가 `4.85 → 15.18 MB`로 상승합니다(단 Level 0 `K_0`는 여전히 `0 B`).
+
+---
+
+## 6. 메모리·속도 2-Regime 보완: Hybrid-GMG vs `v3.29.0 hidenn_td`
+
+`v3.29.0`에서 `hidenn_td`의 구현 병목(1D 모드 캐시 `O(M²Rn²)→O(MRn)` · BLAS 조립 · CP/PGD Warm-Start)을 제거해 재벤치마크한 결과(`24×8×10` 16모드 `PGD-ALS` **`0.875s → 0.180s [4.86× cold] / 0.068s [12.8× warm]`**, `C=11.1219` 일치), **Hybrid-GMG**와 **`hidenn_td`**의 실측 우위 영역이 명확히 구분되었습니다.
+
+### 6.1 대형 정형 3D 단일 탄성 스케일링 (`pcg_tol=1e-7`, `tracemalloc`)
+
+| 격자 (`DoF`) | 조건 | `PyPARDISO (m2)` | `GMG-Gal-V` | `BJ-PCG` | **`TD-Bal (v3.29.0)`** | `TD` 비고 (`ΔC` / `peak`) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `16×8×8` (`4,131`) | uniform | `0.131s` (`29.4 MB`) | `0.150s` (`3.9 MB`) | **`0.062s`** (`1.0 MB`) | `0.696s`* (`0.2 MB`) | `-0.05%` / `19×` 메모리↓ vs `GMG` |
+| `32×12×12` (`16,731`) | uniform | `0.424s` (`131.8 MB`) | `0.290s` (`14.7 MB`) | **`0.285s`** (`4.1 MB`) | `0.398s` (**`0.5 MB`**) | `-0.06%` / `29×` 메모리↓ vs `GMG` |
+| `48×16×16` (`42,483`) | uniform | `1.277s` (`350.8 MB`) | `0.698s` (`38.5 MB`) | `1.479s` (`10.7 MB`) | **`0.420s` (`0.9 MB`)** | `-0.07%` / **`3.04× vs PARDISO`, `1.66× vs GMG`, `390×`↓** |
+| `48×16×16` (`42,483`) | cavity (`1e-6`) | `0.608s` (`162.9 MB`) | `0.934s` (`38.5 MB`) | `3.371s` (`10.7 MB`) | **`0.479s` (`4.3 MB`)** | `-0.40%` / **`1.27× vs PARDISO`, `1.95× vs GMG`, `7.04× vs BJ`** |
+| `64×24×24` (`121,875`) | uniform | *(생략)* | `1.830s` (`113.1 MB`) | `5.190s` (`31.7 MB`) | **`0.403s` (`1.5 MB`)** | `-0.10%` / **`4.54× vs GMG`, `12.9× vs BJ`, `75×` 메모리↓** |
+| `64×24×24` (`121,875`) | cavity (`1e-6`) | *(생략)* | `1.699s` (`113.1 MB`) | `5.051s` (`31.7 MB`) | **`0.555s` (`8.0 MB`)** | `-0.44%` / **`3.06× vs GMG`, `9.10× vs BJ`, `14×` 메모리↓** |
+
+### 6.2 중형 급경계 `0/1` 위상최적화 (`24×8×10`, `7,425 DoF`, 15 iters, `vf=0.38`)
+
+| 솔버 | 시간 (`s`) | `C_fem` (`ΔC%`) | `IoU vs FEM` | `peak (MB)` | `cp_err` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`FEM (PyPARDISO)`** | **`3.04s`** | `29.762` (`+0.00%`) | **`100.0%`** | `55.6 MB` | `—` |
+| **`A+PC+RB (BJ)`** | **`3.97s`** | `29.762` (`-0.00%`) | **`100.0%`** | `39.6 MB` | `0.0004` |
+| **`TD-Balanced (warm)`** | `7.93s` | `42.681` (`+43.41%`) | `72.5%` | `38.4 MB` | `0.132` |
+| **`TD-Refined (warm)`** | `14.28s` | `31.939` (`+7.31%`) | `81.0%` | `38.4 MB` | `0.131` |
+| **`TD-Bal+ITD (warm)`** | `11.47s` | `27.850` (`-6.43%`) | **`90.1%`** | `38.5 MB` | **`0.0`** |
+
+> **선택 경계 결론 (`v3.30.0` 재감사 반영)**: ① **`≥42k DoF` 대형 정형 3D의 부드러운/공동 단일 탄성 해석**은 `TD-Bal`이 속도(`0.40s~0.56s`)·메모리(`1.5~8.0 MB`) 모두에서 최강입니다. ② **실제 3D TO (`PyPARDISO` 활성 시)**: **`<50k DoF`는 `FEM (PyPARDISO)` 최속**(`48×16×16`: `6.50s / 370.8 MB`), **RAM 제약 환경 또는 `≥50k DoF`**는 진성 `0 B 3D K` **`Hybrid-GMG` / `A+PC+RB`**(`48×16×16`: **`20.2~58.4 MB` [`6.3~18.4×`↓]**, `121k 단일 1.83~3.07s vs PyPARDISO 5.28s`, `IoU 100.0%`) + `Kratos 10.4.4` 게이트가 주력입니다.

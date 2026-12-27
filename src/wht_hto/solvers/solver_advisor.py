@@ -35,6 +35,7 @@ from wht_hto.solvers.smart_router import (
     AUTO_GMG_MIN_DOF_CPU,
     AUTO_GMG_MIN_DOF_CUDA,
     AUTO_HIDENN_PCG_MIN_DOF,
+    AUTO_HIDENN_PCG_MIN_DOF_PARDISO,
     AUTO_MULTI_RHS_DIRECT_MAX_DOF,
     AUTO_MULTI_RHS_THRESHOLD,
     resolve_smart_solver_plan,
@@ -388,28 +389,28 @@ def _benchmark_evidence(pardiso_available: bool) -> dict[str, tuple[str, str, st
     """Return strictly verified WHT-HTO benchmark evidence tuples ``(speed, accuracy, source)``."""
     fem_ev = (
         (
-            "16×8×8 0.025s (4.9×) · 24×8×10 0.047s (5.8×) · 32×12×12 0.117s (17.5× vs LU)",
+            "실제 TO: 16×8×8 1.03s · 24×8×10 3.77s · 32×12×12 3.17s · 48×16×16 7.57s (단일 121k 5.28s)",
             "IoU 100.0% · ΔC 0.00% (err 4.7e-14~3.0e-13)",
-            "v3.26.0 실측 (MKL 2026.3, Kratos 10.4.4 정합)",
+            "v3.30.0 실측 (MKL 2026.3, Kratos 10.4.4 정합)",
         )
         if pardiso_available
         else (
-            "16×8×8 0.121s · 24×8×10 0.273s · 32×12×12 2.039s (1.0× 기준선)",
+            "실제 TO: 16×8×8 4.33s · 24×8×10 6.23s · 32×12×12 30.99s (SuperLU 기준선)",
             "IoU 100.0% · ΔC 0.00% (정확 직접해)",
-            "v3.26.0 실측 (SciPy SuperLU, --extra pardiso 미설치)",
+            "v3.30.0 실측 (SciPy SuperLU, --extra pardiso 미설치)",
         )
     )
     return {
         "track_fem_pardiso": fem_ev,
         "track_a_pc_rb_bj": (
-            "H17 PCG -48.0%(1.46×) · T06 2.73~3.09× · S10~S15 1.33~4.30× vs LU",
+            "TO 24×8×10 4.59s · 32×12×12 8.14s (vs SuperLU 1.33~4.30×, vs PyPARDISO 중형 열세)",
             "IoU 100.0% · ΔC 0.00% (Kratos 1.19e-12, +ITD leak=0.0)",
-            "v3.21~v3.24 실측 (13-Track · S10~S15)",
+            "v3.30.0 / S10~S15 분리 실측 (0 B 3D K)",
         ),
         "track_a_pc_rb_gmg": (
-            "16×8×8 237→16it(-93.2%) · 32×12×12 sharp01 BJ 1,928→Gal-V 252it(4.92s, 1.28×)/Gal-W 239it · uniform 14it(14.1× vs LU)",
+            "121k 단일 1.83s(균일)/3.07s(sharp01) vs PyPARDISO 5.28s · TO 48×16×16 13.06s(216it)",
             "IoU 100.0% · ΔC <1e-4% (Gather 1.9e-16, Galerkin P^T K P <1e-13, +ITD leak=0.0)",
-            "v3.25~v3.28 실측 (Hybrid-GMG + Warp Gather + PyPARDISO 최하위)",
+            "v3.28~v3.30 실측 (Hybrid-GMG + PyPARDISO 최하위, 0 B Fine K)",
         ),
         "track_b_pc_rb": (
             "ID 온라인 1.74~4.68× (N_be=5~10회, 오프라인 19~33s)",
@@ -525,6 +526,9 @@ def recommend_solvers(
     )
     auto_itd = bool(has_subcell_vol_frac or has_nonplanar_bc or (has_spcd_lc and is_structured))
     min_gmg_dof = AUTO_GMG_MIN_DOF_CUDA if cuda_eff else AUTO_GMG_MIN_DOF_CPU
+    eff_pcg_min_dof = (
+        AUTO_HIDENN_PCG_MIN_DOF_PARDISO if (pardiso_eff and not cuda_eff) else AUTO_HIDENN_PCG_MIN_DOF
+    )
 
     # Cross-check Smart Auto-Router so #1 READY stays aligned for standard auto calls.
     smart_plan = (
@@ -624,19 +628,27 @@ def recommend_solvers(
         if pardiso_eff
         else "Track FEM (SciPy SuperLU)"
     )
-    if need_direct_guard or (not has_subcell_vol_frac and (dof_eff < AUTO_HIDENN_PCG_MIN_DOF or multi_rhs_direct)):
+    if need_direct_guard or (not has_subcell_vol_frac and (dof_eff < eff_pcg_min_dof or multi_rhs_direct)):
         fem_spd = 96.0 if pardiso_eff else 82.0
         fem_why = (
             "보호 가드(Beyond-ESL/Free-Free/응력·고유치/비-SPD/비정형)"
             if need_direct_guard
-            else ("다중 하중 Multi-RHS 직접해 유리" if multi_rhs_direct else f"소형 격자({dof_eff:,} DoF < 6k) 직접해 최속")
+            else (
+                "다중 하중 Multi-RHS 직접해 유리"
+                if multi_rhs_direct
+                else (
+                    f"PyPARDISO 직접해 우위 구간({dof_eff:,} DoF < {eff_pcg_min_dof:,})"
+                    if (pardiso_eff and not cuda_eff)
+                    else f"소형 격자({dof_eff:,} DoF < {eff_pcg_min_dof:,}) 직접해 최속"
+                )
+            )
         )
-    elif dof_eff < 20_000:
-        fem_spd = 78.0 if pardiso_eff else 45.0
-        fem_why = "중형 격자 직접해(정확하지만 대격자 시 Fill-in 증가)"
+    elif dof_eff < 65_000:
+        fem_spd = 72.0 if pardiso_eff else 38.0
+        fem_why = "대형 구간 진입 — Fill-in 메모리·시간 증가"
     else:
-        fem_spd = 52.0 if pardiso_eff else 22.0
-        fem_why = "대격자 3D Fill-in으로 메모리·시간 급증"
+        fem_spd = 48.0 if pardiso_eff else 20.0
+        fem_why = "초대형 3D Fill-in으로 메모리·시간 급증"
     _add(
         "track_fem_pardiso",
         fem_lbl,
@@ -645,7 +657,7 @@ def recommend_solvers(
         fem_spd,
         100.0,
         fem_why,
-        None if pardiso_eff else "`uv sync --extra pardiso` 설치 시 4.9~17.5× 가속",
+        None if pardiso_eff else "`uv sync --extra pardiso` 설치 시 4~10× 직접해 가속",
         {"solver_mode": "fem_3d", "preconditioner": "block_jacobi", "use_itd_bc": False, "use_pc_rb": False},
     )
 
@@ -658,15 +670,15 @@ def recommend_solvers(
         elif has_subcell_vol_frac:
             bj_spd = 92.0
             bj_why = "외부 CAD/STL 서브셀 +ITD 자동 강제 (누설 0.0)"
-        elif dof_eff >= min_gmg_dof and gmg_ok:
+        elif dof_eff >= eff_pcg_min_dof and dof_eff >= min_gmg_dof and gmg_ok:
             bj_spd = 74.0
             bj_why = "셋업 0초, 단 대형 격자에서 GMG 대비 PCG 반복수 증가"
-        elif dof_eff >= AUTO_HIDENN_PCG_MIN_DOF and not multi_rhs_direct:
+        elif dof_eff >= eff_pcg_min_dof and not multi_rhs_direct:
             bj_spd = 92.0
-            bj_why = f"중형 격자({dof_eff:,} DoF) 최적 균형 + 0 B 3D K"
+            bj_why = f"중·대형 격자({dof_eff:,} DoF) 최적 균형 + 0 B 3D K"
         else:
             bj_spd = 66.0
-            bj_why = "0 B 3D K 초저메모리 (소형/Multi-RHS에서는 직접해가 더 빠름)"
+            bj_why = "0 B 3D K 초저메모리 (현재 구간은 직접해가 더 빠름)"
         bj_cav = "낮은 채움률(<45%) — Kratos 체적적합 재검증 권장" if low_fill else None
     else:
         bj_spd = 0.0
@@ -690,15 +702,19 @@ def recommend_solvers(
         if need_direct_guard:
             gmg_spd = 52.0
             gmg_why = "응력/고유치 NLopt 제약 시 직접해 보호 가드 권장"
-        elif dof_eff >= min_gmg_dof:
+        elif dof_eff >= eff_pcg_min_dof and dof_eff >= min_gmg_dof:
             gmg_spd = 98.0
-            gmg_why = f"대형/GPU({dof_eff:,} DoF ≥ {min_gmg_dof:,}) O(N) V-cycle 최속"
+            gmg_why = f"대형/GPU({dof_eff:,} DoF ≥ {max(eff_pcg_min_dof, min_gmg_dof):,}) O(N) V-cycle 최속"
         else:
             gmg_spd = 62.0
-            gmg_why = "소·중형 격자에서는 V-cycle 셋업 비용으로 BJ/직접해가 유리"
+            gmg_why = (
+                f"PyPARDISO 우위 구간({dof_eff:,} < {eff_pcg_min_dof:,})에서는 직접해가 유리 (RAM 부족 시 GMG)"
+                if (pardiso_eff and not cuda_eff and dof_eff >= min_gmg_dof)
+                else "소·중형 격자에서는 V-cycle 셋업 비용으로 BJ/직접해가 유리"
+            )
         gmg_cav = (
             "Level 1+ Galerkin CSR 메모리 증가(0 B Level 0 유지) · W-Cycle은 GPU/고대비 특화"
-            if dof_eff >= min_gmg_dof
+            if dof_eff >= max(eff_pcg_min_dof, min_gmg_dof)
             else None
         )
     else:

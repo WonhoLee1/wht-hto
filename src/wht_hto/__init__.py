@@ -43,7 +43,7 @@ Quickstart Cheat-Sheet:
        >>> plan = resolve_smart_solver_plan(n_dof=18_000, nx=32, ny=12, nz=12, pardiso_available=True)
        >>> cfg = GMGConfig(device="auto", n_pre_smooth=2, n_post_smooth=2)
 """
-from wht_hto.api import AUTO_HIDENN_PCG_MIN_DOF, DesignProblem, KratosVerificationReport, OptimizationResult
+from wht_hto.api import DesignProblem, KratosVerificationReport, OptimizationResult
 from wht_hto.config import (
     ComputeConfig,
     FrameworkConfig,
@@ -211,7 +211,12 @@ from wht_hto.solvers.rom_inn_surrogate import (
     compute_break_even_calls,
     compute_relative_residual,
 )
-from wht_hto.solvers.smart_router import SmartSolverPlan, resolve_smart_solver_plan
+from wht_hto.solvers.smart_router import (
+    AUTO_HIDENN_PCG_MIN_DOF,
+    AUTO_HIDENN_PCG_MIN_DOF_PARDISO,
+    SmartSolverPlan,
+    resolve_smart_solver_plan,
+)
 from wht_hto.solvers.solver_advisor import (
     HardwareProfile,
     SolverCandidate,
@@ -255,6 +260,7 @@ __version__ = "3.0.0"
 
 __all__ = [
     "AUTO_HIDENN_PCG_MIN_DOF",
+    "AUTO_HIDENN_PCG_MIN_DOF_PARDISO",
     "DEFAULT_CMAP_NAME",
     "HAS_IPOPT",
     "MODEL_CATALOG",

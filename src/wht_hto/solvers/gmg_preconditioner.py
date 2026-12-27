@@ -863,7 +863,7 @@ class GeometricMultigridPreconditioner3D:
             return damped_block_jacobi_step_warp(
                 u, r, lvl.b_inv, lvl.active_mask, lvl.omega_eff, device=self.active_device
             )
-        z = np.einsum("nij,nj->ni", lvl.b_inv, r.reshape(lvl.solver.n_nodes, 3)).ravel()
+        z = np.matmul(lvl.b_inv, r.reshape(lvl.solver.n_nodes, 3, 1)).ravel()
         out = u + lvl.omega_eff * z
         out[~lvl.active_mask] = 0.0
         return out
@@ -890,7 +890,7 @@ class GeometricMultigridPreconditioner3D:
         lam_max = 0.0
         for _ in range(12):
             av = self._matvec_level(lvl, v)
-            w = np.einsum("nij,nj->ni", lvl.b_inv, av.reshape(lvl.solver.n_nodes, 3)).ravel()
+            w = np.matmul(lvl.b_inv, av.reshape(lvl.solver.n_nodes, 3, 1)).ravel()
             w[~lvl.active_mask] = 0.0
             va = float(v @ av)
             aw = float(av @ w)

@@ -2,7 +2,7 @@
 
 > **문서 성격**: 본 문서는 다물체 동역학(MBD) 기반 로봇 프레임의 초고속 동적 위상최적화(Dynamic Topology Optimization) 프레임워크 `WHT-HTO`의 마스터플랜(Master Plan), 제품 요구사항 정의서(PRD), 기술 설계서(TDD), 문헌 자기검증표, 그리고 기능 구현·변경·개선 이력 관리 대장(Living Document)을 통합한 단일 기준 문서(Single Source of Truth)입니다.
 >
-> **문서 버전**: ~~`v3.28.2 (Docs-Only: 전체 솔버 옵션 5계층 구조도 · 직교 결합 플로우차트 · Track 명칭 및 용어 주석 반영; 설계 기준선 v1.5.0)`~~ → **`v3.29.0 (hidenn_td 공정 재벤치마크: PGD-ALS 1D 모드 캐시 12.8×↑ · CP/PGD Warm-Start · 4k~121k DoF 스케일 크로스오버 실측; 설계 기준선 v1.5.0)`** | **기준일**: ~~`2026-12-26`~~ → **`2026-12-27`** | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
+> **문서 버전**: ~~`v3.29.0 (hidenn_td 공정 재벤치마크)`~~ → ~~`v3.29.1 (Docs-Only)`~~ → **`v3.30.0 (전 알고리즘 재감사 · 진성 0 B 3D K 복원 · 이원 Smart Auto-Router [PyPARDISO 50k / SuperLU 6k] · 플로우차트/문서/60 HTML 전면 개정; 설계 기준선 v1.5.0)`** | **기준일**: ~~`2026-12-26`~~ → **`2026-12-27`** | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
 
 ## 1. 배경, 개발 필요성 및 개발 원칙
 
@@ -97,7 +97,7 @@
 | **FR-04** | **동적 관성력 & Inertia Relief** | 강체 모션으로부터 요소별 D'Alembert 관성력(병진·원심·오일러·중력)을 체적력으로 인가하고, Free-Free 프레임에는 **관성 완화(Inertia Relief)** 지원. | P0 | 자유낙하/순수회전 해석해 및 Kratos 기준해 대비 평형 오차 `< 1e-10`. | 
 | **FR-05** | **시변 하중 추출 & 멀티로드 TO** | 시계열 동적 응답에서 동적 변형에너지 피크·방향 엔벨로프·클러스터링으로 핵심 시점 $\{t_1^*, \dots, t_S^*\}$의 ESL을 추출해 **멀티로드 컨디션 TO** 수행. | P0 | 다중 ESL 가중/KS Min-Max 목적함수 단조 수렴 확인. | 
 | **FR-06** | **다중 동작(Multi-Motion) 통합 TO** | 여러 로봇 동작 시나리오 $\{ \mathcal{M}_1, \dots, \mathcal{M}_K \}$ 동시 입력 시 전 동작을 만족하는 **단일 통합 최적 구조** 도출. | P1 | 단일 동작 특화 형상 대비 전 동작 Worst-case 응력/처짐 개선 입증. | 
-| **FR-07** | **선택형 솔버 & 하이브리드 모드** | `solver_mode` 표준명 **`auto`** (`resolve_smart_solver_plan` Smart Auto-Router: `n_dof >= 6,000` & 직접해 비필수 시 `hidenn_pcg` + `use_pc_rb=True` 자동 선택, Multi-RHS/Free-Free/Beyond-ESL/NLopt/소형은 `fem_3d` + `PyPARDISO mtype=2`), **`preconditioner="auto"\|"block_jacobi"\|"gmg"`** (`16k` CPU / `10k` CUDA 짝수 격자·종횡비 `≤8`·하중 `<10` 시 `GMG` 자동 활성화), **`use_itd_bc: bool \| None = None`** (CAD 서브셀·비평면 롤러·SPCD 자동 감지), `fem_3d`, `hidenn_td` (`pgd_preset` 3단 / ~~`inn_enhanced`~~ → 하위호환), `hidenn_pcg` (`use_chidenn`, `use_pc_rb` / ~~`use_rb_recycle`~~ → 하위호환), 구 별칭(`c_hidenn_td`/`hybrid_pgd_pcg`) 자동 매핑(`metadata["effective_solver"]`, `metadata["router_decision"]`, `metadata["smart_suggestions"]`), **`kratos_only`**, **`hidenn_kratos_hybrid`** 지원. | P0 | 동일 벤치마크에서 모드별 `C_final`, `C_Kratos` 오차, `IoU`, 소요 시간, `direct_backend` 자동 비교 리포트 출력. | 
+| **FR-07** | **선택형 솔버 & 하이브리드 모드** | `solver_mode` 표준명 **`auto`** (`resolve_smart_solver_plan` **이원 Smart Auto-Router (`v3.30.0`)**: CPU `PyPARDISO` 활성 시 **`< 50,000 DoF`**, `SuperLU`/CUDA 시 **`< 6,000 DoF`**에서 `fem_3d`, 이상에서 **`hidenn_pcg` + `use_pc_rb=True`** [진성 `0 B 3D K`, `assemble_K` 0회]; Multi-RHS/Free-Free/Beyond-ESL/NLopt은 `fem_3d` + `PyPARDISO mtype=2`), **`preconditioner="auto"\|"block_jacobi"\|"gmg"`** (`16k` CPU / `10k` CUDA 짝수 격자·종횡비 `≤8`·하중 `<10` 시 `GMG` 자동 활성화, 멀티로드 공유), **`use_itd_bc: bool \| None = None`** (CAD 서브셀·비평면 롤러·SPCD 자동 감지), `fem_3d`, `hidenn_td` (`pgd_preset` 3단 · `v3.29.0` 캐시/Warm-Start · `S05 ≥42k` 안내), `hidenn_pcg` (`use_chidenn`, `use_pc_rb`, 진성 행렬-프리 `f1_hz` 역반복), 구 별칭 자동 매핑, **`kratos_only`**, **`hidenn_kratos_hybrid`** 지원. | P0 | 동일 벤치마크에서 모드별 `C_final`, `C_Kratos` 오차, `IoU`, 소요 시간, `direct_backend`, `auto_crossover_dof` 자동 비교 리포트 출력. | 
 | **FR-08** | **동적 ESL 재추출 루프** | 설계 $\rho^{(k)}$ 변동에 따라 고유모드($f_1 \dots f_m$) 및 과도 동적 응답을 재계산해 $\mathbf{f}_{\text{ESL}}(\rho^{(k)})$를 주기적으로 갱신. | P0 | Outer ESL 루프 2회 이상 갱신 시 ESL 수렴 오차 `< 5%` 및 Kratos 검증 $f_1 \ge f_{\min}$. | 
 | **FR-09** | **모션·하중 변경 시 초고속 재최적화** | 고정 모델에서 새 모션·하중 입력 시 Warm-Start + Warp/JAX `C-HiDeNN-TD`/`INN-TD`로 Cold Kratos FEM 대비 수십 배 빠르게 새 위상 도출(타당성 범위 내). | P1 | Cold Kratos 대비 `>= 10×` 가속 + Kratos 독립 검증 오차 `< 10%`. | 
 | **FR-10** | **성능 재검토 & 정적 vs 동적 실증** | 초기 vs 최적 형상의 전 모션 구간 응력($\sigma_{\text{vM}}$ P99/Max), 변형률($\varepsilon_{\text{eq}}$), 변위, $f_1$, 체적 변화를 리포트하고, **단일 정적 피크 TO vs 동적 ESL TO**의 실 모션 성능 비교 실증 제공. | P0 | Kratos Implicit Dynamic 기준 동적 ESL TO의 피크 동적 응력·에너지 우월성 정량 입증. | 
@@ -494,9 +494,9 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | :--- | :---: | :---: | :---: | :--- | :--- |
 | **`Track FEM`** *(Cold fem_3d)* | 0회 | 미사용 | Sparse LU | 3D 전역 행렬 조립 직접해 | 기준 정답선 / 대격자 $O(N^2)$ 병목 |
 | **`Track A (TD-Base)`** *(구 `INN=OFF`)* | 0회 | 미사용 | `0 B` | `pgd_preset="base"` ($M\le 12$, $M\times M$, BF 0, `tol=1e-3`) | 원 논문 기본 / CPU 고대비 오차 큼 |
-| **`Track A (TD-Balanced)`** *(신규 권장)* | 0회 | 미사용 | `0 B` | `pgd_preset="balanced"` ($M\le 16$, $3M\times 3M$, `1×Top-3`, `tol=2e-3`) | **`Refined` 대비 `2.4~2.9×` 단축** |
-| **`Track A (TD-Refined)`** *(구 `INN=ON`)* | 0회 | 미사용 | `0 B` | `pgd_preset="refined"` ($M\le 24$, $3M\times 3M$, `2×Top-6`, `tol=1e-4`) | TD 최고 정밀 / CPU 느림 |
-| **`Track A (TD-Bal)+ITD`** *(`v3.24.0`)* | 0회 | 사용 | `0 B` | 정확 그래프 컬러링 `+ITD` 순수 PGD-ALS ($M\le 16$, CP 오차 `0`, `0.0` 누설) | `TD-Bal` 대비 오차↓ (`T06 97.1%`) / CPU `0.21~0.27×` |
+| **`Track A (TD-Balanced)`** *(신규 권장)* | 0회 | 미사용 | `0 B` | `pgd_preset="balanced"` ($M\le 16$, $3M\times 3M$, `1×Top-3`, `tol=2e-3`, `v3.29.0` 1D 캐시·Warm-Start) | **`Refined` 대비 `2.4~2.9×` 단축 · `≥42k DoF` 단일 탄성 최속(`121k: 0.40s/1.5 MB`)** (`0/1` TO는 Kratos 필수) |
+| **`Track A (TD-Refined)`** *(구 `INN=ON`)* | 0회 | 미사용 | `0 B` | `pgd_preset="refined"` ($M\le 24$, $3M\times 3M$, `2×Top-6`, `tol=1e-4`, `v3.29.0` 1D 캐시·Warm-Start) | TD 최고 정밀 (`24×8×10` 15it TO `IoU 81.0%`) · `0/1` TO는 Kratos 필수 |
+| **`Track A (TD-Bal)+ITD`** *(`v3.24.0`)* | 0회 | 사용 | `0 B` | 정확 그래프 컬러링 `+ITD` 순수 PGD-ALS ($M\le 16$, CP 오차 `0`, `0.0` 누설, `v3.29.0` `init_modes` Warm-Start) | `TD-Bal` 대비 오차↓ (`T06 97.1%`, `24×8×10` TO **`90.1%`**) / `0/1` TO는 `A+PC+RB`가 우위 |
 | **`Track A (TD-High48)+ITD`** *(`v3.24.0`)* | 0회 | 사용 | `0 B` | 정확 그래프 컬러링 `+ITD` 순수 PGD-ALS ($M\le 48$, `2×Top-6`, `tol=1e-4`) | `T06 99.6%/+0.00%` 실증 / CPU `0.08~0.10×` |
 | **`Track A (PCG)`** | 0회 | 미사용 | `0 B` | 1D 비조립 `matvec` + 3×3 Jacobi PCG | `IoU 100%` / 단일 초기해 |
 | **`Track A (PCG)+ITD`** | 0회 | 사용 | `0 B` | `Track A (PCG)` + SDF 블렌딩 강제 BC | 곡면/비평면 BC 누설 `0.0` |
@@ -540,7 +540,9 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **`Track B+PC+RB`** (`8`) | `2.83s / 1.74× / -1.87% / 93.2%` | `2.31s / 2.21× / +37.56% / 43.6%` | `2.06s / 3.61× / +2.20% / 93.2%` | `1.86s / 4.27× / +51.22% / 69.8%` |
 | **`Track B+PC+RB+ITD`** (`8`) | `1.97s / 2.49× / -1.87% / 93.2%` | `1.90s / 2.68× / +37.56% / 43.6%` | `1.59s / 4.68× / +2.20% / 93.2%` | `1.77s / 4.51× / +51.22% / 69.8%` |
 
-> **핵심 실측 인사이트 (`v3.24.0` 갱신)**: ① **`+ITD` 진성 A-직교 Deflated PCG 연결 완료 (표준 5노트 `T01` 무누수 재측정)**: `Track A+PC+RB+ITD`가 기존 대비 **`5.0~46.2%` 단축**되어 `T01 ID 1.38× / OOD 2.21×`, `T06 ID 2.99× / OOD 2.76×` (`IoU 100.0% / ΔC 0.00%`, `0.0` BC 누설)를 달성하며 직교 `Track A+PC+RB`와 동등 이상의 성능을 기록. ② **정확 그래프 컬러링 순수 `-TD` + `+ITD` (`v3.24.0`, CP 오차 `0.0`)**: `Track A (TD-High48)+ITD`($M\le 48$)는 **`T06 ID/OOD IoU 99.6% / ΔC +0.00%·+0.08%`**, `T01 ID 90.2% / +2.64%`, `T01 OOD 89.8% / +6.51%`(`leak=0.0`)로 순수 `-TD` 정확도 격차를 크게 해소했으나, CPU 실행 시간이 **`62.19~78.87s (0.08~0.10×)`**로 `Track A+PC+RB+ITD`(`2.31~3.57s`) 대비 **`17.6~30.8×` 느림**. ③ **`solver_mode="auto"` 실측 크로스오버(`6,000 DoF`)**: `T06 (7,425 DoF)` 기본값 호출만으로 `fem_3d 11.48s → auto(hidenn_pcg, use_pc_rb=True) 3.86s (2.97×)`, `ΔC=-0.0000%`, `IoU=100.00%` 자동 달성(`use_beyond_esl`·응력/고유진동수 NLopt·비-ITD SPCD는 직접 LU 보호 가드로 `fem_3d` 유지). ④ **원 논문 `Track A (TD-Base→Balanced→Refined)`** 3단 파레토 및 `Track B` OOD 주의(`T01 OOD +37.56% / 43.6%`, `T06 OOD +51.22% / 69.8%`) 유지. ⑤ **고해상도 `S10~S15` (`13k~17k DoF`)** `Track A+PC+RB+ITD` `1.33~4.30×` (`IoU 100% / 0.00%`).
+> **핵심 실측 인사이트 (`v3.24.0` 갱신)**: ① **`+ITD` 진성 A-직교 Deflated PCG 연결 완료 (표준 5노트 `T01` 무누수 재측정)**: `Track A+PC+RB+ITD`가 기존 대비 **`5.0~46.2%` 단축**되어 `T01 ID 1.38× / OOD 2.21×`, `T06 ID 2.99× / OOD 2.76×` (`IoU 100.0% / ΔC 0.00%`, `0.0` BC 누설)를 달성하며 직교 `Track A+PC+RB`와 동등 이상의 성능을 기록. ② **정확 그래프 컬러링 순수 `-TD` + `+ITD` (`v3.24.0`, CP 오차 `0.0`)**: `Track A (TD-High48)+ITD`($M\le 48$)는 **`T06 ID/OOD IoU 99.6% / ΔC +0.00%·+0.08%`**, `T01 ID 90.2% / +2.64%`, `T01 OOD 89.8% / +6.51%`(`leak=0.0`)로 순수 `-TD` 정확도 격차를 크게 해소했으나, ~~CPU 실행 시간이 **`62.19~78.87s (0.08~0.10×)`**로 `Track A+PC+RB+ITD`(`2.31~3.57s`) 대비 **`17.6~30.8×` 느림**~~ *(※ 소·중형 `5.7k~7.4k DoF` · 캐시/Warm-Start 도입 전 `v3.24.0` 수치)*. ③ **`solver_mode="auto"` 실측 크로스오버(`6,000 DoF`)**: `T06 (7,425 DoF)` 기본값 호출만으로 `fem_3d 11.48s → auto(hidenn_pcg, use_pc_rb=True) 3.86s (2.97×)`, `ΔC=-0.0000%`, `IoU=100.00%` 자동 달성(`use_beyond_esl`·응력/고유진동수 NLopt·비-ITD SPCD는 직접 LU 보호 가드로 `fem_3d` 유지). ④ **원 논문 `Track A (TD-Base→Balanced→Refined)`** 3단 파레토 및 `Track B` OOD 주의(`T01 OOD +37.56% / 43.6%`, `T06 OOD +51.22% / 69.8%`) 유지. ⑤ **고해상도 `S10~S15` (`13k~17k DoF`)** `Track A+PC+RB+ITD` `1.33~4.30×` (`IoU 100% / 0.00%`).
+>
+> **v3.29.0 개정 주석 (공정 보강 및 대형 스케일 재측정 → `§4.5.3 ⑨` 참조)**: 위 `v3.24.0`의 `17.6~30.8×` 열세 결론은 **1D 모드 캐시·BLAS·CP/PGD Warm-Start 도입 이전의 소·중형(`5.7k~7.4k DoF`) 급경계 `0/1` 위상 측정치**였습니다. `v3.29.0` 최적화 후 단일 `PGD-ALS`는 **`4.86×` cold / `12.8×` warm** 가속되었고, **`≥42k DoF` 대형 정형 3D(균일/공동) 단일 탄성 해석에서는 CPU에서도 `TD-Bal`이 `PyPARDISO`·`GMG-Gal-V`·`BJ-PCG`를 모두 역전**합니다(`121,875 DoF` 균일 **`0.403s / 1.5 MB`**, `GMG` 대비 `4.54×` 빠르고 메모리 `75×` 절감). 다만 소·중형 급경계 `0/1` TO(`24×8×10`, 15it)에서는 CP 오차(`0.132`)로 인해 여전히 `FEM (PyPARDISO)` `3.04s (100%)` · `A+PC+RB` `3.97s (100%)`가 우위이며, `TD-Bal+ITD`는 `cp_err=0.0`으로 `IoU 90.1%` (`11.47s`)까지 회복합니다.
 
 **④ 실무 운영 가이드: ID 학습 범위 설계(OOD 방지) vs 비아핀 경계조건(`+ITD`) 처리 기준 (`v3.22.1`)**
 
@@ -556,32 +558,34 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 
 | 주제 | 핵심 내용 · 문헌 근거 | `WHT-HTO` 설계 반영 & 실무 원칙 |
 | :--- | :--- | :--- |
-| **두 학파 통합 배경**<br>*(왜 C-HiDeNN 논문에 `A+PC+RB+ITD + GMG`가 함께 안 나오나?)* | • **전통 대형 TopOpt 수치해석 학파**: *Aage, Andreassen, Lazarov, Sigmund (2017, Nature)* Matrix-Free 3D GMG-PCG (11억 복셀 보잉 777 주익), *Wu et al. (2016, IEEE TVCG)* 단일 GPU GMG-TO, *Wang, de Sturler, Paulino (2007, IJNME)* Recycled/Deflated Krylov PCG (`+RB`, *Saad 2000* / *Tang 2009*).<br>• **C-HiDeNN / INN 학파**: *Li et al. (2023)* 순수 1D `-TD` (3D 벡터조차 메모리에 올리지 않는 억~조 DoF·고차원 타깃), *Zhang et al. (2026)* `+ITD` SDF 침지 경계 (`0.0` 누설), *Park et al. (2025, Nature Commun.)* / *Guo et al. (2025, ICML)* `INN-TD`.<br>• **분리된 이유**: C-HiDeNN-TD 논문은 *"순수 1D 텐서곱만으로 3D 벡터 없이 풀이"*라는 기여(Novelty)를 지키려 하므로 3D Matrix-Free PCG·GMG·RB와 결합하지 않음. | **실무 로봇·기계 부품 TO (`5천~수백만 DoF`, Kratos 인증 필수)**에서는 두 학파의 최강 기술을 통합한 **`Matrix-Free PCG + GMG + +PC + +RB + +ITD`**가 정확도(`IoU 100% / ΔC 0.00%`)와 속도 모두에서 최적. *(GPU로 가도 `~수백만 DoF`까지 동일 순위 유지, 억 DoF급 초대형 직교 격자에서만 CP 순수 `Track A (TD)`가 3D 벡터 VRAM 한계를 넘어 역전.)* |
+| **두 학파 통합 배경**<br>*(왜 C-HiDeNN 논문에 `A+PC+RB+ITD + GMG`가 함께 안 나오나?)* | • **전통 대형 TopOpt 수치해석 학파**: *Aage, Andreassen, Lazarov, Sigmund (2017, Nature)* Matrix-Free 3D GMG-PCG (11억 복셀 보잉 777 주익), *Wu et al. (2016, IEEE TVCG)* 단일 GPU GMG-TO, *Wang, de Sturler, Paulino (2007, IJNME)* Recycled/Deflated Krylov PCG (`+RB`, *Saad 2000* / *Tang 2009*).<br>• **C-HiDeNN / INN 학파**: *Li et al. (2023)* 순수 1D `-TD` (3D 벡터조차 메모리에 올리지 않는 억~조 DoF·고차원 타깃), *Zhang et al. (2026)* `+ITD` SDF 침지 경계 (`0.0` 누설), *Park et al. (2025, Nature Commun.)* / *Guo et al. (2025, ICML)* `INN-TD`.<br>• **분리된 이유**: C-HiDeNN-TD 논문은 *"순수 1D 텐서곱만으로 3D 벡터 없이 풀이"*라는 기여(Novelty)를 지키려 하므로 3D Matrix-Free PCG·GMG·RB와 결합하지 않음. | **실무 로봇·기계 부품 TO (`5천~수백만 DoF`, 급경계 `0/1` 위상, Kratos 인증 필수)**에서는 두 학파의 최강 기술을 통합한 **`Matrix-Free PCG + GMG + +PC + +RB + +ITD`**가 정확도(`IoU 100% / ΔC 0.00%`)와 속도 모두에서 주력 기본값. ~~*(GPU로 가도 `~수백만 DoF`까지 동일 순위 유지, 억 DoF급 초대형 직교 격자에서만 CP 순수 `Track A (TD)`가 3D 벡터 VRAM 한계를 넘어 역전.)*~~ → **(`v3.29.0` 실측 개정)** **CPU에서도 `≥42k DoF` 대형 정형 3D의 단일 탄성 해석(균일/공동 구조)에서는 개선된 `hidenn_td`가 이미 `PyPARDISO`·`GMG-Gal-V`·`BJ-PCG`를 역전**합니다(`121,875 DoF`: `0.403s / 1.5 MB`, `GMG` 대비 `4.54×` 빠르고 메모리 `75×` 절감). 즉 **단일 대형 부드러운/공동 탄성 = `hidenn_td`**, **급경계 `0/1` TO·최종 인증 = `Matrix-Free PCG + GMG + +PC + +RB + +ITD` + `Kratos 10.4.4`**의 2-Regime 분업이 실측 사실입니다. |
 | **`INN`**<br>*(`Interpolating Neural Network`)* | *Park, Saha, Guo, Liu et al. (2025, Nature Communications)* — FEM/C-HiDeNN 국부 형상함수(보간 기저)를 신경망 구조로 정식화. 일반 MLP/PINN과 달리 **학습 샘플 노드를 정확히 통과(Kronecker-delta)**하며 패치 차수($p$)·확장 반경($a$)으로 매끄럽게 보간. | `WHT-HTO`에서는 오직 **`Track B (INN-TD)`** ([`rom_inn_surrogate.py`](../src/wht_hto/solvers/rom_inn_surrogate.py), [`parametric_to_surrogate.py`](../src/wht_hto/optimization/parametric_to_surrogate.py))에만 사용 (`1~3 ms` 시드 생성 전용). `Track A (TD)`의 모드 정밀도는 `pgd_preset="base"\|"balanced"\|"refined"`로 명확히 분리. |
 | **`ID` vs `OOD`**<br>*(`ODD` → `OOD`)* | • **`ID` (In-Distribution)**: 학습 범위 **안쪽**(내삽). 예: `T01` `[-60°..+60°]` 학습 후 **`+15°`**, `T06` `[-45°..+45°], [0.15..0.35]` 학습 후 **`(+20°, 0.22)`**.<br>• **`OOD` (Out-of-Distribution)**: 학습 범위 **바깥**(외삽) 또는 미경험 구속 전환. 예: `T01` **`+75°`**, `T06` **`(+60°, 0.40)`**, **`Fixed→Roller`**. | **`Track B`**: `ID`에서 매우 빠름(`2.5~4.7×, IoU 93.2%`), **`OOD`에서 급락**(`T01 OOD IoU 43.6% / +37.56%`, `T06 OOD 69.8% / +51.22%`).<br>**`Track A+PC+RB(+ITD)`**: 사전학습 `0초` 물리 솔버라 **`ID`/`OOD` 전 구간 `IoU 100.0% / ΔC 0.00%`** (`1.25~3.09×`). |
 | **전 Track 기록 원칙** | 벤치마크·마스터플랜·요약 리포트 작성 시 주요 항목만 임의로 추리거나 생략하지 않음. | `Track A+PC+RB` (no-ITD) 등 포함 **전체 `13-Track`**(`Track FEM` · `TD 5종` · `PCG 2종` · `A+PC+RB 2종` · `B 3종`)을 항상 누락 없이 전체 기록. |
 | **`GMG` 적용·비적용 기준 & 실측 한계**<br>*(`v3.25.1~v3.26.0`, [`GPU_GMG_PORTING_GUIDE.md`](GPU_GMG_PORTING_GUIDE.md))* | • **루프 역할 구분**: 바깥 루프(`n_iter`, TO 형상 반복 → `Track B` 단축) vs 안쪽 루프(`pcg_iters`, 매 스텝 정적 $K\mathbf{u}=\mathbf{f}$ 선형 풀이 → **`GMG`·`+RB`** 단축). V-사이클은 미세 격자 잔주름 2회 다림질 + 거친 격자 큰 굽힘 1회 직접해 + 확대 보간·2회 마무리로 저주파 오차를 제거.<br>• **CPU 실측(`tol=1e-7`, `LU` 대비 `4.9e-11~5.4e-10`)**: 균일 `16×8×8` `102→12it (0.033→0.036s, 4.95× vs LU)` · `24×8×10` `132→14it (0.071→0.060s, 6.30×)` · `32×12×12` `185→14it (0.230→0.134s, 1.72× vs BJ / 15.66× vs LU)`; 실제 `0/1 TO` `24×8×10` `303→41it (std 0.135s / +ITD 0.147s, 0.90~0.97× vs BJ)`. | • ~~기본값 `preconditioner="block_jacobi"` 유지, 대형에서만 수동 `"gmg"`~~ → **저수준 솔버 기본 `"block_jacobi"` / 고수준 `DesignProblem.solve()` 기본 `preconditioner="auto"` (`Smart Auto-Router`, 대형 `≥16k` CPU · `≥10k` CUDA 짝수 격자 자동 `"gmg"` 전환)**.<br>• **비적용/불리 6대 조건**: ① 비정형 CAD Tet4/Tet10 메쉬(→ AMG/PyPARDISO), ② 고주파 FRF($K-\omega^2 M$)·접촉·u-p 안장점 등 비-SPD(→ PyPARDISO `mtype=-2/11`), ③ 극단적 종횡비·강한 이방성(→ 방향성 코서닝/BJ 폴백), ④ 1복셀 초고대비 미로형 `0/1` 위상(→ Galerkin $P^T K P$/AMG), ⑤ 소형 격자(`< 1만 DoF`) & 다중 하중(`Multi-RHS`, 수십 개 동시 해석 → PyPARDISO), ⑥ Free-Free/점 구속 누락 경계(→ PyPARDISO 직접해 가드). |
 
-**⑥ 문제 종류·상태별 Smart Auto-Router 자동 세팅 매트릭스 & 누적 교훈 개정 기록 (`v3.26.0`)**
+**⑥ 문제 종류·상태별 이원 Smart Auto-Router 자동 세팅 매트릭스 & 누적 교훈 개정 기록 (`v3.30.0`)**
 
-`DesignProblem.solve()`의 무설정 기본값(`solver_mode="auto"`, `preconditioner="auto"`, `use_itd_bc=None`, `use_pc_rb=None`)이 [`resolve_smart_solver_plan()`](../src/wht_hto/solvers/smart_router.py)을 통해 선택하는 **전 케이스 자동 결정표**입니다. (원칙: `auto`는 오차 없는 엄밀 물리 솔버 **`Track FEM`** 또는 **`Track A+PC+RB(+ITD)`**만 선택하며 저랭크 `TD-Base`/`Zero-Shot`은 절대 자동 선택하지 않습니다.)
+`DesignProblem.solve()`의 무설정 기본값(`solver_mode="auto"`, `preconditioner="auto"`, `use_itd_bc=None`, `use_pc_rb=None`)이 [`resolve_smart_solver_plan()`](../src/wht_hto/solvers/smart_router.py)을 통해 선택하는 **전 케이스 자동 결정표**입니다. *(원칙: `auto`는 오차 없는 엄밀 물리 솔버 **`Track FEM`** 또는 **`Track A+PC+RB(+ITD)`**만 선택하며 저랭크 `TD-Base`/`Zero-Shot`은 절대 자동 선택하지 않습니다. `v3.30.0`에서 **`PyPARDISO` 활성 시 `50,000 DoF` / `SuperLU`·CUDA 시 `6,000 DoF` 이원 크로스오버**로 재보정했습니다.)*
 
 | # | 문제 종류 / 상태 조건 | `effective_solver` | `preconditioner` | `+PC+RB` | `+ITD` | `direct_backend` (`mtype`) | 자동 팁 / 보호 근거 |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **1** | 소형 직교 격자 (`< 6,000 DoF`, 일반 정적/ESL) | **`fem_3d`** | `none` | OFF | OFF | `pypardiso (2)` → `splu` | 작은 행렬은 직접해가 최속 (`S03` 미설치 시 안내) |
-| **2** | 다중 하중 Multi-RHS (`≥ 6`개 & `< 20,000 DoF`) | **`fem_3d`** | `none` | OFF | OFF | `pypardiso (2)` → `splu` | 분해 1회로 다수 RHS 일괄 풀이 유리 |
-| **3** | 중형 직교 격자 (`6,000 ~ 15,999 DoF`, CPU) | **`hidenn_pcg`** | `block_jacobi` | **ON** | OFF | `—` (`0 B 3D K`) | `IoU 100.0% / ΔC 0.00%`, `S04` 10회+ 탐색 팁 |
-| **4** | 대형 짝수 격자 (`≥ 16k` CPU / `≥ 10k` CUDA, 종횡비 `≤ 8`, 하중 `< 10`) | **`hidenn_pcg`** | **`gmg`** | **ON** | OFF | `—` (`0 B 3D K`) | $O(N)$ V-cycle 자동 활성화 |
-| **5** | 대형이지만 GMG 불리 (홀수 축만 존재 / 종횡비 `> 8` / 하중 `≥ 10`) | **`hidenn_pcg`** | `block_jacobi` | **ON** | OFF | `—` (`0 B 3D K`) | 안전 폴백 + 홀수 격자 시 `S01_ODD_GRID_GMG` 팁 |
-| **6** | 비평면 · 롤러 혼합 구속 (`fixed_dofs` 일부 성분 구속 / 비평면 노드셋) | `hidenn_pcg` (`≥6k`)* | `auto` (`BJ/GMG`) | **ON** | **ON** | `—` (`leak=0.0`) | `itd_auto_reason`: 비평면/롤러 자동 감지 |
+| **1a** | 소·중·준대형 격자 (CPU `PyPARDISO` ON, **`< 50,000 DoF`**) | **`fem_3d`** | `none` | OFF | OFF | **`pypardiso (2)`** | 실측 실제 TO 최속 (`24×8×10 2.82s`, `32×12×12 3.17s`, `48×16×16 6.50s`) |
+| **1b** | 소형 격자 (`SuperLU` / CUDA, **`< 6,000 DoF`**) | **`fem_3d`** | `none` | OFF | OFF | `scipy_splu` | 작은 행렬은 직접해가 최속 (`S03` `PyPARDISO` 설치 안내) |
+| **2** | 다중 하중 Multi-RHS (`≥ 6`개 & `< 20,000 DoF`) | **`fem_3d`** | `none` | OFF | OFF | `pypardiso (2)` → `splu` | 분해 1회로 다수 RHS 일괄 풀이 (`3LC 24×8×10`: `1.19s vs 6.80s`) |
+| **3** | 중형 직교 격자 (`SuperLU` / CUDA, `6,000 ~ 15,999 DoF`) | **`hidenn_pcg`** | `block_jacobi` | **ON** | OFF | `—` (**진성 `0 B 3D K`**) | `assemble_K` `0회`, `IoU 100.0% / ΔC 0.00%`, `S04` 팁 |
+| **4** | 대형 짝수 격자 (`PyPARDISO` **`≥ 50k`** / `SuperLU` `≥ 16k` / CUDA `≥ 10k`, 종횡비 `≤ 8`, 하중 `< 10`) | **`hidenn_pcg`** | **`gmg`** *(멀티로드 공유)* | **ON** | OFF | `—` (**진성 `0 B Fine K`**) | $O(N)$ V-cycle + `6~18×` 메모리 절감 |
+| **5** | 대형이지만 GMG 불리 (홀수 축만 존재 / 종횡비 `> 8` / 하중 `≥ 10`) | **`hidenn_pcg`** | `block_jacobi` | **ON** | OFF | `—` (**진성 `0 B 3D K`**) | 안전 폴백 + 홀수 격자 시 `S01_ODD_GRID_GMG` 팁 |
+| **6** | 비평면 · 롤러 혼합 구속 (`fixed_dofs` 일부 성분 구속 / 비평면 노드셋) | `hidenn_pcg` *(auto 임계 이상)* | `auto` (`BJ/GMG`) | **ON** | **ON** | `—` (`leak=0.0`) | `itd_auto_reason`: 비평면/롤러 자동 감지 |
 | **7** | 외부 CAD / STL / OBJ 서브-셀 (`elem_vol_frac` 보유) | **`hidenn_pcg`** | `auto` (`BJ/GMG`) | **ON** | **ON** | `—` (`leak=0.0`) | `fill < 45%` 시 `S02_LOW_FILL_UNSTRUCTURED` 경고 |
-| **8** | `SPCD` 강제 변위 (`EnforcedMotionLoadCase`, `auto ≥ 6k` 또는 명시적 `hidenn_*`) | **`hidenn_pcg`** | `auto` (`BJ/GMG`) | **ON** | **ON** | `—` (`leak=0.0`) | `use_itd_bc=False` 명시 시 직접 3D K 폴백 표시 |
+| **8** | `SPCD` 강제 변위 (`EnforcedMotionLoadCase`, `auto` 임계 이상 또는 명시적 `hidenn_*`) | **`hidenn_pcg`** | `auto` (`BJ/GMG`) | **ON** | **ON** | `—` (`leak=0.0`) | `use_itd_bc=False` 명시 시 직접 3D K 폴백 표시 |
 | **9** | 응력(`max_stress_mpa`) / 고유진동수(`min_freq_hz`) NLopt 제약 | **`fem_3d`** | `none` | OFF | OFF | `pypardiso (2)` → `splu` | 전방·수반 강성 일치 보호 가드 (`auto` 시 `+ITD` 덮어쓰기 차단) |
 | **10** | Beyond-ESL (`modal_adjoint` / `direct_adjoint`) | **`fem_3d`** | `none` | OFF | OFF | `pypardiso (2)` → `splu` | 정확 과도 수반 직접해 보호 가드 |
 | **11** | Free-Free / 관성 완화 (`fixed_dofs.size == 0`) | **`fem_3d`** | `none` | OFF | OFF | `pypardiso (2)` → `splu` | 강체 모드 보호 (`use_itd_bc=True` 승격 차단) |
 | **12** | 비정형 `Tet4` / `Hex8` 메쉬 (`HiDeNNFEMSolver3D`) | `hidenn_fem` | `none` | — | 불필요 | `pypardiso (2)` → `splu` | 체적적합 메쉬는 침지 `+ITD` 불필요 |
 | **13** | 고주파 FRF(`K-ω²M`) · Shift-Invert · 안장점(`u-p`) · 비대칭 접촉 | `factorize_sparse` | — | — | — | `pypardiso (-2→11)` | 영대각 빈 행 감지 시 `mtype=11` 자동 무중단 승격 |
 | **14** | 동일 형상 1~2변수 `10회+` 반복 탐색 | `ParametricTOSurrogate` | `auto` | **ON** | 선택 | — | **`S04` 추천 팁** (`Track B+PC+RB+ITD`, `2.5~4.7×`) |
+| **15** | 대형 정형 3D(`≥ 42k DoF`) **단일 부드러운/공동 탄성** | `hidenn_td` *(수동 추천)* | `none` | OFF | 선택 | `—` (`0 B 3D 벡터`) | **`S05_LARGE_SMOOTH_TD` 팁** (`121k: 0.40s / 1.5 MB`, `0/1` TO는 Kratos 필수) |
 
 **실측 `PyPARDISO` (mkl_rt 1회 캐싱 적용 후 warm, Windows 11, MKL `2026.3.0`) vs `SuperLU` vs `GMG` (`tol=1e-7`)**
 
@@ -601,6 +605,10 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 > | **저랭크 TD 인증** | ~~저랭크(`R=7, M=6`) 단독 결과 수용~~ (`C01` 힌지 누락) | **고랭크 기본 + `Kratos 10.4.4` 독립 검증 게이트 의무화** | 가짜 강성 브리지 차단 |
 > | **`PyPARDISO` 통합** | ~~매 호출 `PyPardisoSolver()` 재-glob (`126.5 ms/회`) & `PyPardisoError` 미포착 & `free_memory(everything=False)` 누수~~ | **`mkl_rt` 1회 캐싱 (`0.05 ms/회`, `2,500×`↑) · `PyPardisoError` 동적 포착 · `free_memory(everything=True)` · 실패 시 내부 해제** | `PyPARDISO` `17.5× vs SuperLU` 실효성 회복 |
 > | **`mma_obj_scale` 안내** | ~~`10~100` 일괄 권장 문구~~ | **`C/C₀`로 이미 정규화됨 (`v3.7.9` 실측)** | 멀티하중 10배+ 차이 시 `normalize_loadcases=True` 권장 |
+| **`hidenn_td` 포지션 평가** | ~~`CPU에서 항상 느린 억 DoF 연구 전용` (`17.6~30.8×` 느림, `v3.24.0` 캐시 미적용·소형 격자)~~ | **2-Regime 정직 평가 (`v3.29.0`)**: `≥42k DoF` 정형 3D 탄성 **`0.40s / 1.5 MB` (`4.54× vs GMG`)**, 급경계 `0/1` TO는 `FEM/PCG` 주력 (`Kratos` 게이트 유지) | 구현 최적화 누락(Warm-Start·1D 캐시·BLAS)과 소형 격자 편향을 제거해야 공정한 비교가 성립 |
+| **`Smart Auto-Router` 임계치** | ~~`PyPARDISO` 도입 후에도 단일 `6,000 DoF` 고정 (`v3.26.0`)~~ | **이원 임계치 (`v3.30.0`)**: CPU `PyPARDISO` ON **`50,000 DoF`** / `SuperLU`·CUDA **`6,000 DoF`** (`S05 ≥42k` 추가) | 직접해 백엔드가 `17.5×` 빨라지면 반복 솔버 전환점도 반드시 재보정해야 함 |
+| **`hidenn_pcg` 진성 `0 B 3D K`** | ~~최종 `f1_hz` 계산 때 `api.py`가 몰래 3D `K`를 2회 조립·`PyPARDISO` 분해 (`48×16×16` **`377.6 MB`**) & 미사용 `pgd_modes=6` 실행~~ | **`_estimate_f1_hz_matrix_free` (`assemble_K` `0회`, `48×16×16` `20.2~58.4 MB`, `6~18×`↓)** + `pgd_modes_eff=0` + 멀티로드 공유 `GMG` | "메모리 0 B" 주장은 반드시 `mock/spy` + `tracemalloc`으로 검증해야 함 |
+| **`GMG + +RB` / `Track B beta_init` 가설 검증** | *(`v3.30.0` 재점검 의심 항목)* | **비버그 확정**: `+PC+RB`는 `GMG`에서도 전 격자 `3~5%` 단축; `Track B` `beta_init` `3.0/1.5/1.0`은 `ID 85% / OOD 45%` 동일 | 구현 버그와 수학적 한계를 실측으로 엄격히 분리 |
 
 **⑦ 사용자용 솔버 선택 빠른 치트시트 (`auto` 기본 + 수동 3축, `v3.28.1`)**
 
@@ -615,7 +623,7 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 | **극고대비·GPU용 `W-Cycle` + Warp Gather** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", use_pc_rb=True, gmg_config=GMGConfig(coarse_operator="galerkin", cycle="w", use_warp_kernels=True, device="auto"))` |
 | **극저메모리 GMG (Level 1+ CSR 제거)** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", gmg_config=GMGConfig(coarse_operator="arithmetic", cycle="v"))` |
 | **외부 CAD/롤러 `+ITD` (`0.0` 누설) 강제** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="auto", use_itd_bc=True, use_pc_rb=True)` |
-| **순수 1D 텐서 분해 연구 (`0 B 3D 벡터`)** | `prob.solve(..., solver_mode="hidenn_td", pgd_preset="balanced")` *(최종 `verify_with_kratos()` 필수)* |
+| **대형 정형 3D(`≥42k DoF`) 고속·초저메모리 탄성 / 순수 1D 분리 연구** | `prob.solve(..., solver_mode="hidenn_td", pgd_preset="balanced")` *(급경계 `0/1` TO는 최종 `verify_with_kratos()` 필수)* |
 
 > **Studio UI 단순화 원칙**: UI에는 `솔버 모드` · `전처리기` · `+ITD` · `+PC/+RB` 4개만 노출하며, `gmg` 선택 시 기본 `galerkin + v + PyPARDISO`로 자동 동작합니다. (`cycle="w"` / `arithmetic` 세부 전환은 Python `GMGConfig` 전용.)
 
@@ -625,7 +633,7 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 
 ```mermaid
 flowchart TD
-    L0["Level 0: 진단 · 자동 라우팅\nrecommend_solvers (Advisor 8종 순위표)\nresolve_smart_solver_plan (auto 라우터)"]
+    L0["Level 0: 진단 · 이원 자동 라우팅 (v3.30.0)\nrecommend_solvers (Advisor 8종, PyPARDISO/SuperLU 분리)\nresolve_smart_solver_plan (PyPARDISO <50k | SuperLU/CUDA <6k | S05 ≥42k TD)"]
 
     subgraph L1["Level 1: 연구 · 해석 워크플로우 (무엇을 푸는가?)"]
         W1["W1. 단일 정적 FE / TO\nDesignProblem.solve()"]
@@ -636,9 +644,9 @@ flowchart TD
     end
 
     subgraph L2["Level 2: 메인 솔버 트랙 (Core Solver Engines)"]
-        TF["Track FEM (fem_3d / HiDeNNFEMSolver3D)\n의미: 전통 3D 유한요소 희소 직접해 기준선\n(정형 H8 · 비정형 Tet4/Hex8)"]
-        TATD["Track A (TD: hidenn_td)\n의미: Data-Free 순수 1D 텐서 분리 솔버\n(C-HiDeNN-TD + PGD-ALS, 0 B 3D K/벡터)"]
-        TAPCG["Track A (PCG: hidenn_pcg)\n의미: Data-Free 3D 행렬-프리 반복 솔버\n(0 B 3D K, FEM 대비 IoU 100% 정확해)"]
+        TF["Track FEM (fem_3d / HiDeNNFEMSolver3D)\n의미: PyPARDISO 직접해 (<50k CPU 실측 최속)\n(정형 H8 · 비정형 Tet4/Hex8 · Multi-RHS)"]
+        TATD["Track A (TD: hidenn_td)\n의미: Data-Free 순수 1D 텐서 분리 솔버\n(≥42k 정형 3D 탄성 0.40s/1.5 MB · 0/1 TO는 Kratos 필수)"]
+        TAPCG["Track A (PCG: hidenn_pcg)\n의미: 진성 0 B 3D K 행렬-프리 반복 솔버\n(≥50k CPU / RAM 제약 / CUDA · IoU 100% 정확해)"]
         TB["Track B (INN-TD / Greedy RB)\n의미: 소수 스냅샷 기반 보간 추론 서로게이트\n(POD + 1D C-HiDeNN / Greedy RB / ParamTO)"]
         TC["Track C (4D/5D A Priori C-HiDeNN-TD)\n의미: 스냅샷 0회 Data-Free 파라메트릭 추론\n(공간 x,y,z + 설계변수를 1D 텐서로 사전 분해)"]
         DYN["Dynamic Engines (dynamic_method)\n의미: 동적·과도 응답 및 민감도 엔진\n(esl / modal_adjoint / direct_adjoint / SpaceTimePGD)"]
@@ -744,14 +752,12 @@ flowchart LR
 
 | 편의 프로파일 (제안) | 선택되는 메인 트랙 | `matrix_type` | `pgd_preset` / `use_chidenn` | `+ITD` (`use_itd_bc`) | `+PC` / `+RB` (`use_pc_rb`) | `preconditioner` (`GMGConfig`) | 폴백 / 비고 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`auto`** *(현재 기본 동작)* | Smart Auto-Router가 **`Track FEM`** 또는 **`Track A (PCG)`** 선택 | `spd(2)` *(필요 시 `-2/11`)* | `OFF` | `auto` *(CAD/롤러/SPCD 시 ON)* | `PCG` 시 **ON** | `auto` *(≥16k CPU / ≥10k CUDA 짝수 격자 → `gmg`)* | 저정밀(`TD-Base`, `Zero-Shot`) 절대 자동 선택 안 함 |
+| **`auto`** *(현재 기본 동작, `v3.30.0`)* | CPU `PyPARDISO` `<50k` / `SuperLU`·CUDA `<6k` → **`Track FEM`**, 이상 → **`Track A (PCG)`** (진성 `0 B 3D K`) | `spd(2)` *(필요 시 `-2/11`)* | `OFF` | `auto` *(CAD/롤러/SPCD 시 ON)* | `PCG` 시 **ON** | `auto` *(≥16k CPU / ≥10k CUDA 짝수 격자 → `gmg`, 멀티로드 공유)* | 저정밀(`TD-Base`, `Zero-Shot`) 절대 자동 선택 안 함; `≥42k` 시 `S05` 팁 안내 |
 | **`exact_direct`** | **`Track FEM`** (`fem_3d`) | `spd(2)` *(FRF/비대칭은 `-2/11`)* | `-` | `-` *(직접 소거)* | `-` | `-` | 기준선 · 소형 · Multi-RHS · Beyond-ESL · Free-Free · NLopt 응력/고유치 |
 | **`fast_large`** | **`Track A (PCG)`** (`hidenn_pcg`) | 최하위 `spd(2)` | `OFF` | `auto` | **ON** | **`gmg`** (`galerkin`, `v`, CUDA 시 Warp Gather ON) | 홀수 축/고종횡비/다중하중 시 `block_jacobi`, 보호 가드 시 `fem_3d` 안전 폴백 |
 | **`low_memory`** | **`Track A (PCG)`** (`hidenn_pcg`) | `-` | `OFF` | `auto` | **ON** | **`block_jacobi`** *(또는 `gmg(arithmetic, v)`)* | Level 0 `K_0 = 0 B`, Level 1+ CSR도 제거해 RAM/VRAM 최우선 절약 |
-| **`research_1d`** *(고급/연구용)* | **`Track A (TD)`** (`hidenn_td`) | `-` | **`balanced`** *(또는 `base`/`refined`)* | 선택 *(OFF=페널티 / ON=컬러링)* | `-` | `-` | 극저메모리(`0 B 3D 벡터`) 연구 전용 — **최종 `Kratos 10.4.4` 검증 필수** |
+| **`research_1d`** *(고급/대형 3D 1D 분리)* | **`Track A (TD)`** (`hidenn_td`) | `-` | **`balanced`** *(또는 `base`/`refined`)* | 선택 *(OFF=페널티 / ON=컬러링)* | `-` | `-` | 대형 정형 3D(`≥42k DoF`) 초저메모리·고속 탄성 (`121k: 0.40s/1.5 MB`) / 연구 — **급경계 `0/1` TO는 최종 `Kratos 10.4.4` 검증 필수** |
 | *(별도 워크플로우)* **DOE / 파라메트릭 추론** | **`Track B`** *(소수 스냅샷)* 또는 **`Track C`** *(0 스냅샷)* | `-` | `1D C-HiDeNN` (`p=2`) | 선택 *(`4D ITD` 등)* | **`+PC` 필수** *(+`Track B`는 `fit_greedy_rb`)* | 보정 시 `PCG` 경유 | 단일 `solve()`가 아닌 `INNTDParametricSurrogate` / `solve_parametric_*` / `ParametricTOSurrogate` 전용 (`10회+` 탐색 시 Advisor 추천) |
-
-#### 주요 용어 주석 (Glossary)
 
 **⑨ `hidenn_td` 공정 보강 및 대형 스케일 재벤치마크 (`v3.29.0`, 정직 실측)**
 
@@ -777,6 +783,20 @@ flowchart LR
 | **`TD-Bal+ITD (warm)`** | `11.47s` | `27.850` (`-6.43%`) | **`90.1%`** | `38.5 MB` | **`0.0`** |
 
 > **정직한 결론 (`v3.29.0`)**: ① **`≥ 42k DoF` 대형 정형 3D의 단일 탄성 해석(부드러운/공동 구조)**에서는 개선된 `hidenn_td`가 `O(N^{1/3})` 상수 시간·초저메모리(`1.5~8.0 MB`)로 **실제로 `PyPARDISO`·`GMG`·`BJ`를 압도**합니다. ② 반면 **소·중형 급경계 `0/1` 위상최적화(`24×8×10`)**에서는 CP 압축 오차(`cp_err≈0.13`) 때문에 여전히 `FEM (PyPARDISO)`와 `A+PC+RB`가 정확도·속도 우위이며, `TD-Bal+ITD`는 CP 오차 없이 `IoU 90.1%`까지 회복합니다. *(따라서 `hidenn_td` 단독 최종 인증 금지는 그대로 유지하며, `Kratos 10.4.4` 검증 게이트를 병행합니다.)*
+
+**⑩ 전 알고리즘 재감사 · 진성 `0 B 3D K` 복원 · 사후 실측 (`v3.30.0`, 정직 실측)**
+
+`v3.29.0` 교훈을 바탕으로 전 솔버와 `Smart Auto-Router`를 재감사해 **4대 실제 결함**(① `api.py` `hidenn_pcg` 종료부 숨은 3D `K` 이중 조립, ② `PyPARDISO` 도입 후에도 `6,000 DoF` 고정 임계치, ③ `hidenn_pcg` 미사용 `pgd_modes=6` 및 멀티로드 `GMG` 재조립, ④ `_qft`·`np.einsum` 핫루프 및 `f1_hz` `u_hint` 편향)을 수정하고 동일 조건에서 다시 계측했습니다.
+
+| 실제 3D TO (`vf=0.38`, 전수 `IoU 100.0% / ΔC 0.000%`) | `FEM (SuperLU)` | `FEM (PyPARDISO)` | `BJ (noRB)` *(수정 후)* | `BJ (+PC+RB)` *(수정 후)* | `GMG (+PC+RB)` *(수정 후)* | `f1_hz` 오차 (`vs FEM`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`24×8×10`** (`7,425 DoF`, 12it 1LC) | `6.23s` (`58.2 MB`) | **`2.82s`** (`58.4 MB`) | `5.20s` (**`3.4 MB`**) | `4.57s` (**`6.0 MB`**) | `5.84s` (**`12.0 MB`**) | **`+0.00%`** (`581.21 Hz`) |
+| **`24×8×10`** (`7,425 DoF`, 6it 3LC Multi-RHS) | — | **`1.19s`** (`58.4 MB`) | `13.65s` (**`3.8 MB`**) | `11.23s` (**`7.2 MB`**) | `6.80s` (**`11.7 MB`**, 공유 GMG) | **`+0.25~+0.59%`** (`429.9 Hz`) |
+| **`48×16×16`** (`42,483 DoF`, 6it 1LC) | — | **`6.50s`** (`370.8 MB`) | `31.88s` (**`20.2 MB`**, **`18.4×`↓**) | `26.47s` (**`28.4 MB`**, **`13.1×`↓**) | `17.23s` (**`58.4 MB`**, **`6.35×`↓**) | **`+0.98~+1.06%`** (`404.7 Hz`) |
+
+* **대형 단일 해석 (`PyPARDISO` vs `GMG-Gal-V` vs `TD-Bal`)**: `42k` (`1.471s` / `0.698~1.150s` / **`0.420s`**) → `75k` (`2.852s`) → **`121,875 DoF`** (`5.279s` / **`1.830s uniform · 3.065s sharp01`** / **`0.403s uniform · 0.555s cavity`**).
+* **수정 전후 메모리 개선 (`48×16×16` `hidenn_pcg`)**: `251.5~377.6 MB` → **`20.2~58.4 MB`** (`assemble_K` 호출 **`0회`** 회귀 테스트 잠금).
+* **비버그 확정**: `Track B beta_init` (`3.0 / 1.5 / 1.0` → `ID 85.6/84.9/84.9%`, `OOD 45.0/46.5/46.2%`), `GMG (+PC+RB)` (`3~5%` 단축 유지), `Space-Time PGD` (`24×8×10` `0.626s→0.591s`), `TD-Bal+ITD` (`6it 6.66s / 20.8 MB`, `f1=476.47 Hz`).
 
 #### 주요 용어 주석 (Glossary)
 
@@ -1122,7 +1142,7 @@ wht-hto/
 | **F-23** | Intel MKL `PyPARDISO (mtype=2/-2/11)` 통합 직접해 & Smart Auto-Router | v3.26.0~1 | `Done` | `solvers/direct_solver.py`, `solvers/smart_router.py`, `api.py`, `app/` | `mkl_rt` 1회 캐싱(`126.5→0.05 ms`), `PyPardisoError` 안전 폴백, `free_memory(everything=True)`, `32×12×12` warm `17.5× vs SuperLU`, 무설정 `auto` 라우터 + Studio `#preconditioner`/`#itdBcMode` + `[AUTO ROUTER]` 배너 (`4 passed`). |
 | **F-24** | Adaptive Solver Advisor (속도·정확도·메모리 벤치마크 기반 추천 순위표) | v3.27.0 | `Done` | `solvers/solver_advisor.py`, `api.py`, `app/`, `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` | 8종 후보(`PyPARDISO`, `Track A+PC+RB BJ/GMG`, `Track B`, `Track A TD`, `warp.fem`, `pyFANTOM`, `Kratos`) 점수화·OOM 가드·`format_table()`·`DesignProblem.recommend_solvers()`·`POST /api/solver/recommend` & Studio `[추천 솔버 순위]` 탭 원클릭 `[적용]`. |
 
-> **상태 요약 (`v3.29.0`)**: ~~`v3.28.0`, `243 passed`~~ → 핵심 기능 **23/24 `Done`**(`F-17` Phase K 구현 보류), **`hidenn_td` 공정 보강 & `121k DoF` 크로스오버 실측 (`F-05`, `v3.29.0`) + Phase W1 Hybrid-GMG (`F-22`) + Adaptive Solver Advisor (`F-24`) + Smart Auto-Router + `PyPARDISO (mtype=2/-2/11)` + `+PC/+RB/+ITD` + `13-Track` + `Stage 0/P/1/2/T` + `Studio v4.0 All-in-One` (`60 HTML`, 프리셋 `14종 M01~M14`, `246 passed, 4 CUDA deselected`)** 완료. 잔여 하드웨어 항목은 NVIDIA CUDA GPU 장비 확보 시 `@pytest.mark.cuda` (4건) 및 CPU↔CUDA `< 1e-5` 패리티 실측입니다.
+> **상태 요약 (`v3.30.0`)**: ~~`v3.29.0`, `246 passed`~~ → 핵심 기능 **23/24 `Done`**(`F-17` Phase K 구현 보류), **`v3.30.0` 전 알고리즘 재감사 · 진성 `0 B 3D K` 복원 (`assemble_K 0회`, `6~18×` 메모리 절감) · 이원 Smart Auto-Router (`PyPARDISO 50k` / `SuperLU 6k` / `S05 ≥42k TD`) · 플로우차트/문서/`60 HTML` 전면 개정 + `hidenn_td` 공정 보강 (`F-05`) + Phase W1 Hybrid-GMG (`F-22`) + Adaptive Solver Advisor (`F-24`) + `PyPARDISO (mtype=2/-2/11)` + `+PC/+RB/+ITD` + `13-Track` + `Stage 0/P/1/2/T` + `Studio v4.0 All-in-One` (`60 HTML`, 프리셋 `14종 M01~M14`)** 완료. 잔여 하드웨어 항목은 NVIDIA CUDA GPU 장비 확보 시 `@pytest.mark.cuda` (4건) 및 CPU↔CUDA `< 1e-5` 패리티 실측입니다.
 
 ### 8.2 변경 및 개선 이력 로그 (Change & Improvement Log)
 
@@ -1213,3 +1233,4 @@ wht-hto/
 | `v3.28.1` | 2026-12-27 | **사용자용 솔버 선택 빠른 치트시트 (`auto` 기본 + 수동 3축) 반영 (Docs-Only)** | `README.md` (`§2.1`) 및 `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ⑦`)에 무설정 `auto` 1줄 사용법, 수동 선택 3축, 상황별 복붙 예시 8종, Studio UI 단순화 원칙 추가 및 `README.md` `§5` 문서 버전 동기화. | 코드 변경 없는 문서 가독성 보강 (`BOM_FILES: 0`, 기존 `243 passed, 4 CUDA deselected` 기준선 유지). |
 | `v3.28.2` | 2026-12-27 | **전체 솔버 옵션 5계층 구조도 · 직교 결합 플로우차트 · Track 명칭/용어 주석 추가 (Docs-Only)** | `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ⑧`)에 5계층 Mermaid `flowchart TD`, 직교 옵션 결합 `flowchart LR`(모든 `Track FEM/A(TD)/A(PCG)/B/C` 노드 하단에 의미·풀네임 병기), 호환 매트릭스, 하단 18항목 주요 용어 주석(Glossary) 반영. | 코드 변경 없는 아키텍처 가시화 (`BOM_FILES: 0`, HTML 태그 없는 Mermaid 문법 준수, 기존 `243 passed, 4 CUDA deselected` 기준선 유지). |
 | `v3.29.0` | 2026-12-27 | **`hidenn_td` 공정 보강 (1D 모드 캐시 `12.8×↑` · BLAS · CP/PGD Warm-Start) 및 `4k~121k DoF` 스케일 크로스오버 재벤치마크** | ① `src/wht_hto/solvers/nonneg_cp_hals.py`: `adaptive_nonneg_cp_hals_3d` warm-start 시 승격 랭크 보존. ② `src/wht_hto/solvers/chidenn_td_solver.py`: `_assemble_1d` 벡터화, `_assemble_block_X/Y/Z` BLAS 전환(핫루프 `np.einsum` 제거), 1D 모드 캐시(`O(M²Rn²)→O(MRn)`), `scipy_solve(assume_a='sym')`, `cp_factors`/`init_modes` warm-start. ③ `src/wht_hto/solvers/itd_sdf_blending.py`: `solve_itd_pure_pgd_als(..., init_modes=...)`. ④ `src/wht_hto/api.py`: TO 루프 CP+PGD warm-start & `adaptive_tol=0.02, max_rank=32`, `p1_switched` 초기화. ⑤ `solver_advisor.py` 실측 근거·`≥42k` 점수 갱신. ⑥ 테스트 +3건(`test_pgd_matrix_free_solver.py` +2, `test_track_d_and_itd_integration.py` +1). | **`24×8×10` 16모드 `PGD-ALS`**: `0.875s → 0.180s(4.86×) / warm 0.068s(12.8×)`, `C=11.1219` 일치; **`64×24×24` (`121,875 DoF`)**: `TD-Bal` **`0.403s / 1.5 MB` (`4.54× vs GMG`, `12.9× vs BJ`, `ΔC -0.10%`)** / cavity **`0.555s / 8.0 MB` (`3.06× vs GMG`, `ΔC -0.44%`)**; `24×8×10` 15it TO: `TD-Bal 7.93s(72.5%)` / `TD-Bal+ITD 11.47s(90.1%, cp_err=0)` vs `FEM 3.04s(100%)`; `246 passed, 4 CUDA deselected` (`38`개 모듈), `ruff 0`, `BOM_FILES: 0`. |
+| `v3.30.0` | 2026-12-27 | **전 알고리즘 재감사 · 진성 `0 B 3D K` 복원 · 이원 Smart Auto-Router (`PyPARDISO 50k` / `SuperLU 6k`) · 플로우차트/전 문서/`60 HTML` 전면 개정** | ① **`api.py` 핵심 수정**: `_estimate_f1_hz_matrix_free`(전방향 결정적 시드 역반복, `assemble_K` `0회` 진성 `0 B 3D K`), `lu_tmp_c`/`lu_final` 명시 해제(`free_memory`), `hidenn_pcg` 불필요 CP+`pgd_modes=6` 제거, 멀티로드 공유 `GMG` 캐싱. ② **솔버 BLAS & 수명주기**: `gmg_preconditioner.py` / `chidenn_td_solver.py` (`_qf`/`_qft` BLAS, `gmg_preconditioner` 주입+`close`) / `itd_sdf_blending.py` (BLAS `axis==1`, 증분 Gram `G_inc`, `gmg_preconditioner`) / `spacetime_pgd_solver.py` (BLAS `tensordot`). ③ **이원 라우터 & Advisor**: `smart_router.py`(`AUTO_HIDENN_PCG_MIN_DOF_PARDISO = 50_000`, `AUTO_TD_SMOOTH_SUGGEST_MIN_DOF = 42_000`, `auto_crossover_dof`, `S05_LARGE_SMOOTH_TD`), `solver_advisor.py`(`PyPARDISO` vs `SuperLU` 실측 분리 근거). ④ 플로우차트(`§4.5.3 ⑧`), 매트릭스(`§4.5.3 ⑥`), 재감사 실측표(`§4.5.3 ⑩`), `ADR-002`, `WARP_PYFANTOM_MEMORY_STRATEGY`, `GPU_GMG_PORTING_GUIDE`, `README`, `AGENTS`, `60 HTML` 전면 개정. | `48×16×16` `hidenn_pcg` 피크 **`377.6 MB → 20.2~58.4 MB` (`6.3~18.4×`↓, `assemble_K 0회`, `f1_hz +0.98~+1.06%`)**; `24×8×10` 1LC **`3.4~12.0 MB` (`f1 +0.00%`)**, 3LC 공유 GMG **`6.80s` (`2.0×` vs BJ)**; `PyPARDISO` vs `GMG-Gal-V` `121k`: `5.28s vs 1.83~3.07s`; `Track B beta_init`·`GMG +RB` 비버그 확정; `Space-Time PGD` `0.591s`; `TD-Bal+ITD 6it 6.66s/20.8 MB`. |

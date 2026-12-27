@@ -31,37 +31,39 @@ def _cpu_hw(*, pardiso: bool = True, ram_mb: float = 16_000.0) -> HardwareProfil
 
 
 def test_advisor_matches_smart_router_across_standard_regimes() -> None:
-    """#1 READY recommendation must agree with resolve_smart_solver_plan for all standard auto cases."""
-    hw = _cpu_hw(pardiso=True)
+    """#1 READY recommendation must agree with resolve_smart_solver_plan for both PyPARDISO and SuperLU."""
     cases = [
         {"nx": 8, "ny": 4, "nz": 4, "n_dof": 1_800, "n_loadcases": 1},
         {"nx": 20, "ny": 8, "nz": 8, "n_dof": 10_000, "n_loadcases": 8},
         {"nx": 24, "ny": 8, "nz": 10, "n_dof": 7_425, "n_loadcases": 1},
         {"nx": 32, "ny": 12, "nz": 12, "n_dof": 20_000, "n_loadcases": 1},
-        {"nx": 25, "ny": 9, "nz": 9, "n_dof": 20_000, "n_loadcases": 1},
-        {"nx": 32, "ny": 12, "nz": 12, "dx": 20.0, "dy": 20.0, "dz": 1.0, "n_dof": 20_000, "n_loadcases": 1},
+        {"nx": 48, "ny": 20, "nz": 20, "n_dof": 60_000, "n_loadcases": 1},
+        {"nx": 35, "ny": 13, "nz": 13, "n_dof": 60_000, "n_loadcases": 1},
+        {"nx": 48, "ny": 20, "nz": 20, "dx": 20.0, "dy": 20.0, "dz": 1.0, "n_dof": 60_000, "n_loadcases": 1},
         {"nx": 12, "ny": 6, "nz": 6, "n_dof": 4_500, "has_subcell_vol_frac": True, "fill_ratio": 0.35},
-        {"nx": 32, "ny": 12, "nz": 12, "n_dof": 20_000, "is_free_free": True},
-        {"nx": 32, "ny": 12, "nz": 12, "n_dof": 20_000, "use_beyond_esl": True},
-        {"nx": 32, "ny": 12, "nz": 12, "n_dof": 20_000, "use_nlopt": True, "max_stress_mpa": 250.0},
+        {"nx": 48, "ny": 20, "nz": 20, "n_dof": 60_000, "is_free_free": True},
+        {"nx": 48, "ny": 20, "nz": 20, "n_dof": 60_000, "use_beyond_esl": True},
+        {"nx": 48, "ny": 20, "nz": 20, "n_dof": 60_000, "use_nlopt": True, "max_stress_mpa": 250.0},
     ]
-    for kw in cases:
-        plan = resolve_smart_solver_plan(
-            solver_mode="auto",
-            preconditioner="auto",
-            use_itd_bc=None,
-            is_cuda=False,
-            pardiso_available=True,
-            **kw,
-        )
-        rep = recommend_solvers(hardware=hw, **kw)
-        assert rep.top_ready is not None
-        expected_id = (
-            "track_fem_pardiso"
-            if plan.effective_solver == "fem_3d"
-            else ("track_a_pc_rb_gmg" if plan.effective_preconditioner == "gmg" else "track_a_pc_rb_bj")
-        )
-        assert rep.top_ready.solver_id == expected_id, (kw, rep.top_ready.solver_id, expected_id)
+    for pardiso_ok in (True, False):
+        hw = _cpu_hw(pardiso=pardiso_ok)
+        for kw in cases:
+            plan = resolve_smart_solver_plan(
+                solver_mode="auto",
+                preconditioner="auto",
+                use_itd_bc=None,
+                is_cuda=False,
+                pardiso_available=pardiso_ok,
+                **kw,
+            )
+            rep = recommend_solvers(hardware=hw, **kw)
+            assert rep.top_ready is not None
+            expected_id = (
+                "track_fem_pardiso"
+                if plan.effective_solver == "fem_3d"
+                else ("track_a_pc_rb_gmg" if plan.effective_preconditioner == "gmg" else "track_a_pc_rb_bj")
+            )
+            assert rep.top_ready.solver_id == expected_id, (pardiso_ok, kw, rep.top_ready.solver_id, expected_id)
 
 
 def test_advisor_unstructured_memory_oom_and_parametric_queries() -> None:
@@ -132,7 +134,7 @@ def test_design_problem_and_studio_advisor_endpoints() -> None:
     from app.server import SolverRecommendRequest, recommend_solvers_endpoint
 
     payload = recommend_solvers_endpoint(
-        SolverRecommendRequest(model_id="M01", nx=32, ny=12, nz=12, analysis_type="static", optimizer="oc")
+        SolverRecommendRequest(model_id="M01", nx=48, ny=20, nz=20, analysis_type="static", optimizer="oc")
     )
     assert payload["top_ready_id"] == "track_a_pc_rb_gmg"
     assert isinstance(payload["hardware"], dict)

@@ -1,4 +1,4 @@
-# WHT-HTO (`v3.0.0` · 문서 기준 `v3.29.0`)
+# WHT-HTO (`v3.0.0` · 문서 기준 `v3.30.0`)
 
 다물체 동역학(MBD: MuJoCo 등) 기반 로봇 프레임의 **초고속 3D 정적·동적 위상최적화(Static & Dynamic Topology Optimization)** 프레임워크 및 경량 3D CAE 웹 워크벤치입니다.
 무설정 **Smart Auto-Router (`solver_mode="auto"`, `preconditioner="auto"`, `use_itd_bc=None`)**, **Intel MKL `PyPARDISO (mtype=2/-2/11)` 통합 직접해 래퍼(`factorize_sparse` → `SciPy splu` 자동 폴백)**, **Matrix-Free 3D GMG V-cycle + NVIDIA Warp CPU/CUDA 커널(`GMGConfig`)**, **옵션 레이어 `+PC` / `+RB` (`use_pc_rb=True`, 구 `use_rb_recycle` 하위 호환) / `+ITD` (`0.0` BC 누설)**, **정확 그래프 컬러링 `+ITD` 순수 PGD-ALS (`solve_itd_pure_pgd_als`)**, **외부 CAD/STL/OBJ 업로드 → 서브-셀 자동 복셀화 (`DesignProblem.from_surface_mesh`, Studio `POST /api/cad/upload`)**, **Stage 0 6대 안전 라우터 (`R01~R06`)**, **3축 C-HiDeNN 합성곱 패치 민감도(`use_chidenn=True`, `< 1e-12`)**, **실시간 Kratos Multiphysics `10.4.4` 단독 최적화·과도 감사**, **Free-Free Inertia Relief**, **확장 제조 공정 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/`MINDIM`/`MAXDIM`)**, **비정형 Tet4/Hex8 메시 로더**, **이중 원통 허브 로봇 링크 빌더(`DesignProblem.from_robot_hub_link`)**, **전역 `pasteljet` 컬러맵**, 그리고 **59종 예제(`QS` + `H01~H17` + `P01~P12` + `S01~S15` + `D01~D07` + `T01~T06` + `RB_TO`) 오프라인 HTML 해설 포털(총 60개 HTML)**을 통합합니다.
@@ -73,10 +73,10 @@ problem = (
     .add_loadcase(dyn_case)
 )
 
-# (B) 무설정 Smart Auto-Router 최적화 (권장 기본: solver_mode="auto", preconditioner="auto", use_itd_bc=None)
-#     → <6k DoF / Multi-RHS / NLopt 응력·고유치 / Beyond-ESL / Free-Free: fem_3d (PyPARDISO mtype=2 → SuperLU)
-#     → ≥6k DoF: hidenn_pcg + +PC+RB (0 B 3D K, IoU 100%)
-#     → ≥16k CPU / ≥10k CUDA 짝수 격자: GMG O(N) 자동 활성화
+# (B) 무설정 이원 Smart Auto-Router 최적화 (권장 기본: solver_mode="auto", preconditioner="auto", use_itd_bc=None)
+#     → CPU PyPARDISO ON <50k DoF / SuperLU·CUDA <6k DoF / Multi-RHS / NLopt / Beyond-ESL / Free-Free: fem_3d (PyPARDISO mtype=2 → SuperLU)
+#     → 이상 구간: hidenn_pcg + +PC+RB (진성 0 B 3D K, assemble_K 0회, 6~18× 메모리 절감, IoU 100%)
+#     → ≥16k CPU / ≥10k CUDA 짝수 격자: 공유 GMG O(N) 자동 활성화; ≥42k DoF 시 S05 hidenn_td 단일 탄성 팁 제공
 #     → CAD 서브셀 / 비평면 롤러 / SPCD: +ITD SDF 블렌딩 자동 활성화 (0.0 BC 누설)
 res = problem.solve(vol_frac=0.35, n_iter=10, aggregation="ks_minmax")
 print(res.summary(), res.metadata["effective_solver"], res.metadata["direct_backend"])
@@ -133,7 +133,7 @@ res = prob.solve(vol_frac=0.35, n_iter=20, **advice.top_ready.solve_kwargs)
 ```
 
 수동 선택이 꼭 필요할 때만 **3개 축**을 순서대로 고르면 됩니다.
-- **축 ① 엔진 (`solver_mode`)**: `"auto"`(기본) · `"fem_3d"`(직접해 기준선) · `"hidenn_pcg"`(대형 주력, `0 B 3D K`) · `"hidenn_td"`(극저메모리 연구용, 단독 인증 금지)
+- **축 ① 엔진 (`solver_mode`)**: `"auto"`(기본) · `"fem_3d"`(직접해 기준선) · `"hidenn_pcg"`(대형 급경계 `0/1` TO 주력, `0 B 3D K`, `IoU 100%`) · `"hidenn_td"`(`≥42k` 대형 정형 3D 초저메모리·고속 탄성 `0.40s/1.5 MB` / 연구, 급경계 `0/1` TO는 Kratos 검증 필수)
 - **축 ② 전처리기 (`preconditioner`)** *(`hidenn_pcg` 전용)*: `"auto"`(기본) · `"block_jacobi"`(중형/홀수축/최소 메모리) · `"gmg"`(`pyFANTOM` 흡수 Hybrid-GMG: 기본 `galerkin + v + PyPARDISO`)
 - **축 ③ 옵션 레이어 (`use_pc_rb`, `use_itd_bc`)**: `use_pc_rb`(PCG 가속, `auto` 시 자동 ON) · `use_itd_bc`(`None`=CAD/롤러/SPCD 자동, `True`=`0.0` 누설 강제)
 
@@ -146,7 +146,7 @@ res = prob.solve(vol_frac=0.35, n_iter=20, **advice.top_ready.solve_kwargs)
 | **극고대비·GPU용 `W-Cycle` + Warp Gather** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", use_pc_rb=True, gmg_config=GMGConfig(coarse_operator="galerkin", cycle="w", use_warp_kernels=True, device="auto"))` |
 | **극저메모리 GMG (Level 1+ CSR 제거)** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", gmg_config=GMGConfig(coarse_operator="arithmetic", cycle="v"))` |
 | **외부 CAD/롤러 `+ITD` (`0.0` 누설) 강제** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="auto", use_itd_bc=True, use_pc_rb=True)` |
-| **순수 1D 텐서 분해 연구 (`0 B 3D 벡터`)** | `prob.solve(..., solver_mode="hidenn_td", pgd_preset="balanced")` *(최종 Kratos 검증 필수)* |
+| **대형 정형 3D(`≥42k DoF`) 고속·초저메모리 탄성 / 순수 1D 분리 연구** | `prob.solve(..., solver_mode="hidenn_td", pgd_preset="balanced")` *(급경계 `0/1` TO는 최종 Kratos 검증 필수)* |
 
 > **Studio UI**에는 `솔버 모드` · `전처리기` · `+ITD` · `+PC/+RB` 4개만 노출되어 있으며, `gmg`를 선택하면 기본 `galerkin + v + PyPARDISO`로 자동 동작합니다.
 
@@ -175,7 +175,7 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 
 ---
 
-## 4. 전 계층 검증 벤치마크 & 오프라인 HTML 포털 (`v3.28.1`)
+## 4. 전 계층 검증 벤치마크 & 오프라인 HTML 포털 (`v3.30.0`)
 
 `outputs/index.html`에서 **`QS` + Stage 0(`H01~H17`) + Stage P(`P01~P12`) + Stage 1(`S01~S15`) + Stage 2(`D01~D07`) + Stage T(`T01~T06`) + 통일 13-Track 종합 비교(`RB_TO`)** 전 **59종 예제**의 3D 솔리드 대시보드 PNG(`pasteljet`, 3D 실제 축 길이비)와 한국어 해설 HTML(**총 60개 HTML**)을 오프라인으로 열람할 수 있습니다.
 
@@ -183,14 +183,14 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 - **Stage P 기구설계 파라메트릭 DOE·최적화 (`examples/stage_p_mechanical_doe_opt/`)**: `P01~P12` (치수·모핑·하중·재료 4대 축, `12/12` 최종 FEM 제약 `PASS`).
 - **Stage 1 정적 벤치마크 (`examples/stage1_static/`)**: `S01~S05`, 6종 솔버 비교 `S06~S08`, 이중 원통 허브 `S09`, 고해상도 3-Way `S10~S15` (`M09~M14`, `13k~17k DoF`, `Track A+PC+RB+ITD` `1.33~4.30×`, `IoU 100.0%`).
 - **Stage 2 동적 벤치마크 (`examples/stage2_dynamic/`)**: `D01` 고유진동수/FRF, `D02` 충격파 Outer ESL, `D03` 70 kgf 5종(`10/10 OK`), `D04` 다중 동작 Warm-Start(`2.88×`), `D05` Beyond-ESL Modal Adjoint(`4/4 OK`), `D06` Space-Time PGD/CMS(`64.2×` 압축), `D07` 허브 3-Way(`3/3 OK`).
-- **Stage T & 통일 13-Track 종합 (`examples/stage_t_parametric_to_transfer/`)**: `T01~T06` 하중·고정부 변화 전이(`Warm+PC+RB+ITD` `Go 2 · Cond 3 · No-Go 1`), `cold_rb_to_vs_fem_guide.html` (`13-Track × 4쿼리` 원 논문 매핑 & `TD-Bal/High48+ITD` 실측 비교).
+- **Stage T & 통일 13-Track 종합 (`examples/stage_t_parametric_to_transfer/`)**: `T01~T06` 하중·고정부 변화 전이(`Warm+PC+RB+ITD` `Go 2 · Cond 3 · No-Go 1`), `cold_rb_to_vs_fem_guide.html` (`13-Track × 4쿼리` 원 논문 매핑 · `TD-Bal/High48+ITD` · **`v3.29.0 hidenn_td` `4k~121k DoF` & `24×8×10` TO 공정 재벤치마크 Table 6**).
 
 ---
 
 ## 5. 핵심 문서
-- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · Smart Auto-Router 매트릭스 · 사용자 치트시트 · 변경이력 대장 (`v3.28.1`)
-- `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` — Warp + `pyFANTOM` 초저메모리 통합 전략 & Phase W1 실측 (`v3.28.0`, `Phase W1 Done / W2~W4`)
-- `docs/GPU_GMG_PORTING_GUIDE.md` — Hybrid Matrix-Free 3D GMG + NVIDIA Warp CUDA 포팅 가이드 (`v3.28.0`)
+- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · 이원 Smart Auto-Router 매트릭스 · 플로우차트 · 사용자 치트시트 · 변경이력 대장 (`v3.30.0`)
+- `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` — Warp + `pyFANTOM` 초저메모리 통합 전략 · Phase W1 실측 · `v3.29.0/v3.30.0` 2-Regime 비교 (`v3.30.0`, `Phase W1 Done / W2~W4`)
+- `docs/GPU_GMG_PORTING_GUIDE.md` — Hybrid Matrix-Free 3D GMG + NVIDIA Warp CUDA 포팅 가이드 (`v3.30.0`)
 - `docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` — Beyond-ESL 차세대 동적 수반 최적화 이론적 배경 및 Phase 5A~5C 코드 개발 상세 계획
 - `dev_log/plan_kratos_dynamic_option_20261223.md` — Kratos-native 동적 옵션(`solver_mode="kratos_only"`, `dynamic_method="kratos_implicit"`) Phase K 상세 계획
 - `docs/ADR/` — 핵심 아키텍처 결정 기록 (`ADR-001` 이중 백엔드/FP64/단위계, `ADR-002` 하이브리드/솔버 표준명, `ADR-003` 2-Stage Beyond-ESL)

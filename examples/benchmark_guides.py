@@ -2042,10 +2042,23 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
                 ["ID (Regime)", "쿼리", "Track FEM (C_Kr / t)", "Track A+PC+RB+ITD (C_Kr / t)", "가속비", "IoU", "ΔC%", "Conn"],
                 t_all_rows,
             ),
+            (
+                "Table 6. v3.29.0 hidenn_td 공정 보강 후 대형 스케일(4k~121k DoF) 및 급경계 TO(24×8×10) 재벤치마크",
+                ["구분 / 격자 (DoF)", "조건", "PyPARDISO / FEM", "GMG-Gal-V / A+PC+RB", "BJ-PCG", "TD-Bal (v3.29.0)", "TD-Ref / +ITD", "TD 비고"],
+                [
+                    ["16×8×8 (4,131)", "uniform (1e-7)", "0.131s (29.4 MB)", "0.150s (3.9 MB)", "0.062s (1.0 MB)", "0.696s* (0.2 MB)", "—", "ΔC -0.05%, M=7, cp_err=0.000"],
+                    ["32×12×12 (16,731)", "uniform (1e-7)", "0.424s (131.8 MB)", "0.290s (14.7 MB)", "0.285s (4.1 MB)", "0.398s (0.5 MB)", "—", "ΔC -0.06%, 29× mem↓ vs GMG"],
+                    ["48×16×16 (42,483)", "uniform (1e-7)", "1.277s (350.8 MB)", "0.698s (38.5 MB)", "1.479s (10.7 MB)", "0.420s (0.9 MB)", "—", "3.04× vs PARDISO · 1.66× vs GMG"],
+                    ["48×16×16 (42,483)", "cavity (1e-6)", "0.608s (162.9 MB)", "0.934s (38.5 MB)", "3.371s (10.7 MB)", "0.479s (4.3 MB)", "—", "1.27× vs PARDISO · 1.95× vs GMG"],
+                    ["64×24×24 (121,875)", "uniform (1e-7)", "(생략)", "1.830s (113.1 MB)", "5.190s (31.7 MB)", "0.403s (1.5 MB)", "—", "4.54× vs GMG · 75× mem↓"],
+                    ["64×24×24 (121,875)", "cavity (1e-6)", "(생략)", "1.699s (113.1 MB)", "5.051s (31.7 MB)", "0.555s (8.0 MB)", "—", "3.06× vs GMG · 14× mem↓"],
+                    ["24×8×10 (7,425)", "15it TO (vf=0.38)", "3.04s / 100.0%", "3.97s / 100.0%", "—", "7.93s / 72.5% (cp=0.132)", "Ref 14.28s / 81.0% · +ITD 11.47s / 90.1%", "Kratos 검증 게이트 필수"],
+                ],
+            ),
         ],
         how_to_read=[
             "Table 1과 Table 2에서 주 엔진(Track FEM / A / B / C)과 3대 옵션 레이어(+PC · +RB · +ITD), `use_pc_rb`(구 `use_rb_recycle`) 매핑을 먼저 확인하세요.",
-            "Table 3(13-Track 실측, 진성 Deflated PCG · 정확 그래프 컬러링 `+ITD` 순수 PGD-ALS 적용)에서 **`Track A (TD-High48)+ITD`**(CP 근사 오차 0, `M≤48`, `BC 누설 0.0`)는 `T06 ID` **`IoU 99.6% / ΔC +0.00%`**, `T06 OOD` **`99.6% / +0.08%`**, `T01 ID` **`90.2% / +2.64%`**, `T01 OOD` **`89.8% / +6.51%`**로 순수 `-TD` 정확도 격차를 크게 해소했습니다. 그러나 CPU 실행 시간이 **`62.19~78.87s (0.08~0.10×)`**로 `Track A+PC+RB+ITD`(`2.31~3.57s`, **`1.38~2.99×`**, **`IoU 100.0% / ΔC 0.00%`**) 대비 **`17.6~30.8×` 느립니다**.",
+            "Table 3(v3.24.0, 5.7k~7.4k DoF 급경계 TO · 캐시/Warm-Start 도입 전 수치)에서 `Track A (TD-High48)+ITD`(CP 오차 0, `M≤48`, `BC 누설 0.0`)는 `T06 ID` `IoU 99.6% / ΔC +0.00%`, `T01 ID` `90.2% / +2.64%`까지 회복했으나 CPU `62.19~78.87s (0.08~0.10×)`로 `Track A+PC+RB+ITD`(`2.31~3.57s`) 대비 `17.6~30.8×` 느렸습니다. 단, **Table 6(v3.29.0 공정 보강: 1D 모드 캐시·BLAS·CP/PGD Warm-Start, 4.86× cold / 12.8× warm)** 결과에 따르면 **`≥42k DoF` 대형 정형 3D의 부드러운/공동 단일 탄성에서는 `TD-Bal`이 CPU에서도 `PyPARDISO`/`GMG`/`BJ`를 역전(`121,875 DoF: 0.403s / 1.5 MB`, `4.54× vs GMG`)**합니다.",
             "Table 3에서 **`Track A+PC+RB+ITD`**는 직교 `Track A+PC+RB`(`T06 ID 2.73×, OOD 3.09×`)와 동등 수준 속도를 내며, 기본값 `solver_mode='auto'`도 `>= 6,000 DoF`에서 `hidenn_pcg + use_pc_rb=True`를 자동 선택합니다(T06 7,425 DoF: 11.48s → 3.86s, 2.97×, IoU 100.00%).",
             "Table 3에서 원 논문 `Track A (TD-Base)` → 보강형 `Track A (TD-Refined)` → 정확 비조립 `Track A (TD-High48)+ITD` 개선 폭(`T01 ID +63.70%→+4.01%→+2.64%`, `T06 ID IoU 92.0%→97.5%→99.6%`)을 직접 비교하세요.",
         ],
@@ -2056,7 +2069,7 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
             ),
             QaItem(
                 "순수 -TD에 +ITD를 결합하고 모드를 M=48로 늘리면 Track A+PC+RB+ITD를 대체할 수 있나요?",
-                "정확도는 크게 개선됩니다(T06 ID/OOD IoU 99.6%, ΔC +0.00%/+0.08%, T01 ID +2.64%, BC 누설 0.0). 다만 순수 PGD-ALS의 3축 교대 풀이 특성상 CPU에서 62~79s(0.08~0.10× vs FEM)가 소요되어 Track A+PC+RB+ITD(2.31~3.57s, 1.38~2.99×, IoU 100.0%/ΔC 0.00%)보다 17.6~30.8× 느립니다. 따라서 CPU 환경 실무 1순위는 여전히 Track A+PC+RB+ITD입니다.",
+                "2-Regime으로 구분됩니다. ① 소·중형 급경계 0/1 TO(Table 3, 24×8×10 15it TO Table 6)에서는 v3.24.0 TD-High48+ITD(62~79s, IoU 99.6%)와 v3.29.0 warm TD-Bal+ITD(11.47s, IoU 90.1%, cp_err=0.0)가 정확도를 회복하지만, 여전히 FEM(3.04s, 100%) / Track A+PC+RB(3.97s, 100%)가 속도·정확도 우위입니다. ② 반면 v3.29.0 1D 모드 캐시·BLAS·Warm-Start(단일 24×8×10: 0.875s→0.180s cold / 0.068s warm) 적용 후 ≥42k DoF 대형 정형 3D의 부드러운/공동 단일 탄성 해석에서는 TD-Bal이 PyPARDISO·GMG·BJ를 모두 앞섭니다(121,875 DoF: 0.403s / 1.5 MB, 4.54× vs GMG). 최종 0/1 TO 인증은 항상 Kratos 10.4.4 게이트가 필수입니다.",
             ),
             QaItem(
                 "Track A+PC+RB와 Track A+PC+RB+ITD 중 무엇을 쓰나요?",
@@ -2071,8 +2084,8 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
                 "Track C/C+ITD는 아핀 소수 설계변수 FE 전용이라 요소별 N_e차원 자유 SIMP 위상에 수학적으로 적용 불가하며(H07~09, H14, P01~P12 실측), Track B+ITD는 본 TO 표의 Track B+PC+RB+ITD에 결합되어 검증되었습니다.",
             ),
             QaItem(
-                "v3.26.0에서 고민 없이 쓸 수 있는 만능 기본 설정(Smart Auto-Router)은 무엇인가요?",
-                "DesignProblem.solve(vol_frac=..., n_iter=...)를 기본값(solver_mode='auto', preconditioner='auto', use_itd_bc=None, use_pc_rb=None)으로 호출하면 resolve_smart_solver_plan()이 문제 상태를 분석해 ① 소형(<6k DoF)·Multi-RHS(≥6 & <20k)·Beyond-ESL·Free-Free·NLopt 응력/고유진동수 제약은 PyPARDISO(mtype=2, 미설치 시 SuperLU) 기반 fem_3d(32×12×12 warm 17.5× vs SuperLU), ② ≥6k DoF는 Track A+PC+RB(0 B 3D K, IoU 100.0%), ③ 대형 짝수 격자(≥16k CPU / ≥10k CUDA, 종횡비≤8, 하중<10)는 GMG O(N) 전처리기, ④ CAD 서브셀·비평면 롤러·SPCD는 +ITD(BC 누설 0.0)를 자동 선택하고 res.metadata['router_decision'] 및 smart_suggestions(S01~S04)에 근거를 기록합니다.",
+                "v3.30.0 이원 Smart Auto-Router는 무엇이 달라졌나요?",
+                "DesignProblem.solve(vol_frac=..., n_iter=...)를 기본값(solver_mode='auto', preconditioner='auto', use_itd_bc=None, use_pc_rb=None)으로 호출하면 resolve_smart_solver_plan()이 ① CPU PyPARDISO 활성 시 <50,000 DoF(실제 TO 최속: 48×16×16 6.50s vs GMG 17.23s), SuperLU/CUDA 시 <6,000 DoF 및 Multi-RHS·Beyond-ESL·Free-Free·NLopt 응력/고유진동수는 Track FEM(PyPARDISO mtype=2 → SuperLU), ② 이상 구간은 진성 0 B 3D K(assemble_K 0회, 48×16×16 20.2~58.4 MB [6.3~18.4×↓], matrix-free f1_hz) Track A+PC+RB, ③ ≥16k CPU / ≥10k CUDA 짝수 격자는 공유 GMG O(N) 전처리기, ④ CAD 서브셀·비평면 롤러·SPCD는 +ITD(누설 0.0)를 자동 선택하고, ≥42k DoF에서는 단일 탄성용 hidenn_td 팁(S05)까지 제공합니다.",
             ),
         ],
         caveats=[

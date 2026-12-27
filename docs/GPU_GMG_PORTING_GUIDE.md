@@ -1,4 +1,4 @@
-# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.28.0`)
+# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.30.0`)
 
 본 문서는 `WHT-HTO`의 **`Track A+PC+RB` / `Track A+PC+RB+ITD`** 선형 솔버에 탑재된 **FP64 Matrix-Free 3D Geometric Multigrid (GMG) V-cycle 전처리기**와 **NVIDIA Warp CPU/CUDA 커널**을 추후 NVIDIA GPU(CUDA) 환경으로 옮겨 극한 성능($O(N)$ 확장성, `1M~30M+ DoF`)으로 보강하기 위한 실전 가이드입니다.
 
@@ -6,10 +6,10 @@
 
 ## 1. 현재 구현 완료 구조 (CPU-Only 환경에서도 즉시 동작·검증 완료)
 
-| 모듈 | 역할 | 현재 상태 (`v3.25.0`) |
+| 모듈 | 역할 | 현재 상태 (`v3.28.0`) |
 | :--- | :--- | :--- |
-| [`src/wht_hto/backends/warp_gmg_kernels.py`](../src/wht_hto/backends/warp_gmg_kernels.py) | FP64 `@wp.kernel` 4종 (`damped_block_jacobi`, `prolong_3d`, `restrict_3d`, `h8_matvec_elem`) + 호스트 래퍼 | Warp `"cpu"` 정합성 `< 1e-12` 통과 / `"cuda:0"` 무수정 JIT 컴파일 가능 |
-| [`src/wht_hto/solvers/gmg_preconditioner.py`](../src/wht_hto/solvers/gmg_preconditioner.py) | `GMGConfig`, `GMGLevel`, `prolong_3d_numpy`, `restrict_3d_numpy`, `GeometricMultigridPreconditioner3D` | 세미 코서닝, 정확한 수반 전이($R=P^T$), power-iteration 자동 감쇠($\omega_{\text{eff}}$), 최하위 레벨 `splu` |
+| [`src/wht_hto/backends/warp_gmg_kernels.py`](../src/wht_hto/backends/warp_gmg_kernels.py) | FP64 `@wp.kernel` (기존 4종 + Phase W1 무-`edofs`·무-`atomic_add` Node-Centric Gather 및 device-resident 5종 커널) + 호스트 래퍼 | Warp `"cpu"` 정합성 `1.88e-16~1.93e-16` 통과 / `"cuda:0"` 무수정 JIT 컴파일 가능 |
+| [`src/wht_hto/solvers/gmg_preconditioner.py`](../src/wht_hto/solvers/gmg_preconditioner.py) | `GMGConfig(coarse_operator="galerkin"\|"arithmetic", cycle="v"\|"w", prefer_pardiso_coarse=True)`, `GMGLevel`, `GeometricMultigridPreconditioner3D` | 세미 코서닝, Level 1+ Galerkin $P^T K P$, V/W-Cycle, 최하위 `PyPARDISO (mtype=2)`(미설치 시 `splu`), device-resident 버퍼(`apply()`당 `1 H2D + 1 D2H`) |
 | [`src/wht_hto/solvers/chidenn_td_solver.py`](../src/wht_hto/solvers/chidenn_td_solver.py) | `solve_hybrid_pgd_pcg(..., preconditioner="block_jacobi"|"gmg", gmg_config=None)` | 기본값 `"block_jacobi"` 유지(회귀 0건), `"gmg"` 선택 시 즉시 연결 |
 | [`src/wht_hto/solvers/itd_sdf_blending.py`](../src/wht_hto/solvers/itd_sdf_blending.py) | `solve_itd_blended_pcg(..., preconditioner="block_jacobi"|"gmg", gmg_config=None)` | `+ITD` SDF 블렌딩(`Phi K Phi`) · `+RB` Deflated PCG 동시 호환, BC 누설 `0.0` |
 | [`tests/test_gmg_preconditioner.py`](../tests/test_gmg_preconditioner.py) | 단위 테스트 4종 + GPU 전용 `@pytest.mark.cuda` 테스트 1종 | CPU 4/4 통과, CUDA 1건은 GPU 장비 이동 즉시 `uv run pytest -m cuda`로 검증 |
@@ -44,7 +44,9 @@
 
 - **`Track A (PCG)`의 Block-Jacobi 한계**: 격자 크기 $N$이 커지면 조건수 $\kappa \propto h^{-2} \propto N^{2/3}$이므로 반복수가 $N^{1/3}$으로 증가합니다(예: `16³` ~240회 → `64³` ~950회 → `128³` ~1,900회).
 - **`GMG V-cycle`의 $O(N)$ 확장성**: 격자가 8배 커져도 PCG 반복수가 거의 상수(15~25회)로 유지됩니다.
-- **순수 `-TD` 대비 압도적 우위**: GPU 대역폭을 100% 포화시키는 큰 3D 스텐실 커널만 수행하고, **정확도(`IoU 100% / ΔC 0.00%`) 손실 없이** `1M~30M+ DoF`까지 확장됩니다.
+- **순수 `-TD`와의 2-Regime 정직 비교 (`v3.29.0` 실측 반영)**:
+  - **급경계 `0/1` 고대비 TO 및 GPU 처리량 (`1M~30M+ DoF`)**: `GMG-PCG`는 GPU 대역폭을 100% 포화시키는 3D 스텐실 커널만 수행하고 **정확도(`IoU 100% / ΔC 0.00%`) 손실 없이** 확장됩니다(중형 `24×8×10` 15it TO에서 `FEM 3.04s / A+PC+RB 3.97s [IoU 100%]` vs `TD-Bal 7.93s [IoU 72.5%]` · `TD-Bal+ITD 11.47s [IoU 90.1%]`).
+  - **`≥42k DoF` 대형 정형 3D의 부드러운/공동 단일 탄성 해석(CPU)**: 반대로 `v3.29.0` 1D 모드 캐시·BLAS·Warm-Start가 적용된 `hidenn_td`가 `O(N^{1/3})` 상수 시간·초저메모리로 `GMG`를 앞섭니다(`64×24×24`, `121,875 DoF`: 균일 `TD-Bal 0.403s / 1.5 MB` vs `GMG-Gal-V 1.830s / 113.1 MB`, 공동 `0.555s / 8.0 MB` vs `1.699s / 113.1 MB`). *(상세 표: [`WARP_PYFANTOM_MEMORY_STRATEGY.md` §6](WARP_PYFANTOM_MEMORY_STRATEGY.md).)*
 - **호환성**: 기존 `+PC` 잔차 게이트, `+RB` Deflated PCG, `+ITD` SDF 블렌딩(`0.0` 누설)과 직교하게 그대로 결합됩니다.
 
 ---
@@ -137,7 +139,7 @@
 - **FP64 → FP32 일괄 하향 금지**: 외곽 PCG 잔차와 `eigh` Deflation 계산까지 FP32로 내리면 고대비(`1e-6~1e-9`) SIMP에서 수렴이 멈추거나 가짜 수렴이 발생합니다.
 - **불균형 `n_pre_smooth != n_post_smooth` 금지**: 대칭이 깨지면 일반 PCG가 발산합니다(`GMGConfig.__post_init__`가 자동 차단).
 - **비균일 격자/C-HiDeNN 주의**: Level 0이 `use_chidenn=True`일 때도 현재 계층은 Level 1+에서 H8 근사 코서닝으로 정상 동작하지만, `s_patch`가 큰 경우 `n_pre_smooth=3`으로 늘리면 수렴률이 안정됩니다.
-- **옵션 정책**: 기본값은 `preconditioner="auto"` (`DesignProblem.solve` · Studio UI, `v3.26.0` Smart Auto-Router 연동 — 소형/불리 조건 `"block_jacobi"`, 대형 `≥ 16k DoF` CPU 또는 `≥ 10k DoF` CUDA 짝수 격자 `"gmg"` 자동 전환). 직접해 백엔드는 `direct_solver.py`가 `PyPARDISO (mtype=2/-2/11)` 설치 시 자동 사용하고 미설치 시 `SciPy splu`로 폴백합니다.
+- **옵션 정책 (`v3.30.0` 이원 크로스오버)**: 기본값은 `preconditioner="auto"` (`DesignProblem.solve` · Studio UI, `Smart Auto-Router` 연동 — CPU `PyPARDISO` ON 시 `<50k DoF` 직접해 / `≥50k DoF` `GMG`, `SuperLU`·CUDA 시 `<6k DoF` 직접해 / `6k~15.9k` `block_jacobi` / `≥16k` CPU · `≥10k` CUDA 짝수 격자 `"gmg"` 자동 전환, 멀티로드 공유 캐싱). 직접해 백엔드는 `direct_solver.py`가 `PyPARDISO (mtype=2/-2/11)` 설치 시 자동 사용하고 미설치 시 `SciPy splu`로 폴백합니다.
 
 ### 5.4 `PyPARDISO (mtype=2/-2/11)` vs `SuperLU` vs `GMG` 실측 (Windows 11, MKL `2026.3.0`, `mkl_rt` 1회 캐싱 후 warm)
 

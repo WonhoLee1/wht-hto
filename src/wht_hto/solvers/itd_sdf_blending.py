@@ -149,6 +149,7 @@ def solve_itd_blended_pcg(
     deflation_accept_tol: float | None = None,
     preconditioner: Literal["block_jacobi", "gmg"] = "block_jacobi",
     gmg_config: Any | None = None,
+    gmg_preconditioner: Any | None = None,
 ) -> PGDSolution3D:
     """Solve Track A+ITD elasticity via Matrix-Free SDF-blended PCG (0 B 3D K on fine levels).
 
@@ -290,14 +291,20 @@ def solve_itd_blended_pcg(
     )
     iters = 0
 
-    if rel_res > accept_tol:
+    gmg_prec_owned: Any | None = None
+    try:
+      if rel_res > accept_tol:
         # Build preconditioner lazily so 0-iteration deflated +RB solves skip GMG setup.
         if preconditioner == "gmg":
-            from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
+            if gmg_preconditioner is not None:
+                gmg_prec = gmg_preconditioner
+            else:
+                from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D
 
-            gmg_prec = GeometricMultigridPreconditioner3D(
-                solver, e_eff, phi_3d=blending.phi_3d, config=gmg_config
-            )
+                gmg_prec = GeometricMultigridPreconditioner3D(
+                    solver, e_eff, phi_3d=blending.phi_3d, config=gmg_config
+                )
+                gmg_prec_owned = gmg_prec
             _precond = gmg_prec.apply
         else:
             blocks = solver.block_diag_stiffness(e_eff)
@@ -327,7 +334,7 @@ def solve_itd_blended_pcg(
                     b_inv[bad_blk, c, c] = np.where(np.abs(dc) > tol_diag, 1.0 / dc, 1.0)
 
             def _precond(vec: np.ndarray) -> np.ndarray:
-                z_out = np.einsum("nij,nj->ni", b_inv, vec.reshape(solver.n_nodes, 3)).ravel()
+                z_out = np.matmul(b_inv, vec.reshape(solver.n_nodes, 3, 1)).ravel()
                 z_out[~active] = 0.0
                 return z_out
 
@@ -381,6 +388,9 @@ def solve_itd_blended_pcg(
             else:
                 p = z + beta * p
             rz = rz_new
+    finally:
+        if gmg_prec_owned is not None and hasattr(gmg_prec_owned, "close"):
+            gmg_prec_owned.close()
 
     u_full = g + phi * u_tilde
     u_full[~active] = g[~active]
@@ -512,7 +522,7 @@ def _assemble_colored_1d_block(
                 if axis == 0:
                     col_vals = w_4d[:, :, :, a].reshape(nnx, -1) @ other_flat[a]
                 elif axis == 1:
-                    col_vals = np.einsum("ijk,ik->j", w_4d[:, :, :, a], other_mats[a])
+                    col_vals = np.transpose(w_4d[:, :, :, a], (1, 0, 2)).reshape(nn_ax, -1) @ other_flat[a]
                 else:
                     col_vals = w_4d[:, :, :, a].reshape(-1, nnz).T @ other_flat[a]
                 for j in j_idx:
@@ -619,6 +629,31 @@ def _mode_component_basis(
     return comps, vecs
 
 
+def _solve_galerkin_from_gram(
+    a_g: np.ndarray,
+    b_g: np.ndarray,
+    w_list: list[np.ndarray],
+    rhs_eff: np.ndarray,
+) -> tuple[np.ndarray, float, np.ndarray]:
+    """Solve reduced SPD Galerkin system from assembled symmetric Gram matrix ``a_g`` and ``b_g``."""
+    k = b_g.size
+    if k == 0:
+        return np.zeros(0, dtype=np.float64), 0.0, rhs_eff.copy()
+    evals, evecs = np.linalg.eigh(a_g)
+    ev_max = float(np.max(evals)) if evals.size else 0.0
+    if not np.isfinite(ev_max) or ev_max <= 1e-30:
+        return np.zeros(k, dtype=np.float64), 0.0, rhs_eff.copy()
+    keep = evals > 1e-12 * ev_max
+    if not np.any(keep):
+        return np.zeros(k, dtype=np.float64), 0.0, rhs_eff.copy()
+    inv_ev = np.where(keep, 1.0 / np.where(keep, evals, 1.0), 0.0)
+    q = (evecs * inv_ev[None, :]) @ (evecs.T @ b_g)
+    W = np.stack(w_list, axis=0)
+    r_new = rhs_eff - W.T @ q
+    energy = float(q @ b_g)
+    return q, energy, r_new
+
+
 def _solve_galerkin_eigh(
     v_list: list[np.ndarray],
     w_list: list[np.ndarray],
@@ -632,18 +667,37 @@ def _solve_galerkin_eigh(
     W = np.stack(w_list, axis=0)
     a_g = 0.5 * (V @ W.T + W @ V.T)
     b_g = V @ rhs_eff
-    evals, evecs = np.linalg.eigh(a_g)
-    ev_max = float(np.max(evals)) if evals.size else 0.0
-    if not np.isfinite(ev_max) or ev_max <= 1e-30:
-        return np.zeros(k, dtype=np.float64), 0.0, rhs_eff.copy()
-    keep = evals > 1e-12 * ev_max
-    if not np.any(keep):
-        return np.zeros(k, dtype=np.float64), 0.0, rhs_eff.copy()
-    inv_ev = np.where(keep, 1.0 / np.where(keep, evals, 1.0), 0.0)
-    q = (evecs * inv_ev[None, :]) @ (evecs.T @ b_g)
-    r_new = rhs_eff - W.T @ q
-    energy = float(q @ b_g)
-    return q, energy, r_new
+    return _solve_galerkin_from_gram(a_g, b_g, w_list, rhs_eff)
+
+
+def _append_galerkin_gram(
+    g_prev: np.ndarray | None,
+    b_prev: np.ndarray | None,
+    v_prev: list[np.ndarray],
+    w_prev: list[np.ndarray],
+    v_new: list[np.ndarray],
+    w_new: list[np.ndarray],
+    rhs_eff: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Incrementally expand symmetric Galerkin Gram matrix ``G`` and RHS ``b`` (O(M·N))."""
+    vn = np.stack(v_new, axis=0)
+    wn = np.stack(w_new, axis=0)
+    g_nn = 0.5 * (vn @ wn.T + wn @ vn.T)
+    b_n = vn @ rhs_eff
+    if g_prev is None or b_prev is None or not v_prev:
+        return g_nn, b_n
+    vo = np.stack(v_prev, axis=0)
+    wo = np.stack(w_prev, axis=0)
+    g_no = 0.5 * (vn @ wo.T + wn @ vo.T)
+    k_old = g_prev.shape[0]
+    k_new = vn.shape[0]
+    g_out = np.empty((k_old + k_new, k_old + k_new), dtype=np.float64)
+    g_out[:k_old, :k_old] = g_prev
+    g_out[k_old:, :k_old] = g_no
+    g_out[:k_old, k_old:] = g_no.T
+    g_out[k_old:, k_old:] = g_nn
+    b_out = np.concatenate([b_prev, b_n])
+    return g_out, b_out
 
 
 def _scale_mode_factors(
@@ -784,6 +838,8 @@ def solve_itd_pure_pgd_als(
     mode_slices: list[tuple[int, int, list[int]]] = []  # (start_idx, count, comps)
     v_list: list[np.ndarray] = []
     w_list: list[np.ndarray] = []
+    g_inc: np.ndarray | None = None
+    b_inc: np.ndarray | None = None
     q_cur = np.zeros(0, dtype=np.float64)
     r_vec = rhs_eff.copy()
     energy_cur = 0.0
@@ -829,7 +885,11 @@ def solve_itd_pure_pgd_als(
                 mode_xyz.append((Xw, Yw, Zw))
                 mode_slices.append((s0_w, len(vecs_w), comps_w))
             if v_list:
-                q_w, e_w, r_w = _solve_galerkin_eigh(v_list, w_list, rhs_eff)
+                V_w = np.stack(v_list, axis=0)
+                W_w = np.stack(w_list, axis=0)
+                g_inc = 0.5 * (V_w @ W_w.T + W_w @ V_w.T)
+                b_inc = V_w @ rhs_eff
+                q_w, e_w, r_w = _solve_galerkin_from_gram(g_inc, b_inc, w_list, rhs_eff)
                 if np.isfinite(e_w) and e_w > 0.0:
                     q_cur = q_w
                     r_vec = r_w
@@ -842,6 +902,8 @@ def solve_itd_pure_pgd_als(
                     w_list.clear()
                     mode_xyz.clear()
                     mode_slices.clear()
+                    g_inc = None
+                    b_inc = None
 
     m_start = len(mode_xyz)
     for _m in range(m_start, int(max_modes)):
@@ -870,9 +932,9 @@ def solve_itd_pure_pgd_als(
             break
         ws_m = [_matvec_itd(v) for v in vecs_m]
         start_idx = len(v_list)
-        v_cand = v_list + vecs_m
+        g_cand, b_cand = _append_galerkin_gram(g_inc, b_inc, v_list, w_list, vecs_m, ws_m, rhs_eff)
         w_cand = w_list + ws_m
-        q_new, energy_new, r_new = _solve_galerkin_eigh(v_cand, w_cand, rhs_eff)
+        q_new, energy_new, r_new = _solve_galerkin_from_gram(g_cand, b_cand, w_cand, rhs_eff)
         if not np.isfinite(energy_new) or energy_new < energy_cur - 1e-12 * max(abs(energy_cur), 1.0):
             break
         rel_res_new = float(np.linalg.norm(r_new)) / rhs_norm
@@ -881,8 +943,10 @@ def solve_itd_pure_pgd_als(
             and energy_new <= energy_cur + 1e-15 * max(abs(energy_cur), 1.0)
             and rel_res_new >= rel_res * (1.0 - 1e-12)
         )
-        v_list = v_cand
+        v_list = v_list + vecs_m
         w_list = w_cand
+        g_inc = g_cand
+        b_inc = b_cand
         q_cur = q_new
         r_vec = r_new
         r_vec[~active] = 0.0
