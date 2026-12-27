@@ -129,6 +129,17 @@ export async function fetchSolverRecommendations(payload) {
   return data;
 }
 
+export async function fetchWizardRecommendation(payload) {
+  const res = await fetch("/api/wizard/recommend", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `위저드 분석 실패 (${res.status})`);
+  return data;
+}
+
 export function subscribeJobEvents(jobId, handlers) {
   const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
   es.addEventListener("progress", (ev) => {

@@ -3,15 +3,16 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WHT-HTO Studio v4.0 — CAE 3D Static & Dynamic TO</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <title>WHT-HTO Studio v4.5 — Precision CAE 3D Static &amp; Dynamic TO</title>
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
+      <button class="tb-btn" id="btnToggleSidebar" type="button" title="좌측 패널 접기/펼치기 (단축키 [)">◧</button>
       <div class="brand-mark">WH</div>
-      <h1>WHT-HTO Studio <span style="font-weight:400;color:var(--muted);font-size:11px">v4.0</span></h1>
-      <span class="brand-sub">WHT-HTO v3.31.0 · Studio v4.0 · Dual-Tier Auto-Router (PyPARDISO 50k / SuperLU·CUDA 6k) · 0 B 3D K</span>
+      <h1>WHT-HTO Studio <span style="font-weight:500;color:var(--accent);font-size:11px">v4.5</span></h1>
+      <span class="brand-sub">v3.32.0 · Dual-Tier Auto-Router (PyPARDISO 50k / SuperLU·CUDA 6k) · 0 B 3D K</span>
     </div>
     <div class="toolbar-group">
       <button class="tb-btn" id="btnViewXY" type="button" title="XY 평면 뷰 (단축키 1)">XY</button>
@@ -28,10 +29,20 @@
         <option value="orbit">Orbit</option>
       </select>
       <span class="toolbar-sep"></span>
+      <button class="tb-btn tb-btn-accent" id="btnOpenWizard" type="button" title="쉬운 질문으로 최적 솔버 설정 찾기">🧙 솔버 위저드</button>
+      <button class="tb-btn" id="btnOpenGuide" type="button" title="쉬운 Python API 설명서 · 플로우차트 · 벤치마크">📚 API · 가이드</button>
       <a class="tb-btn" id="btnPortal" href="/portal/index.html" target="_blank" style="text-decoration:none" title="전 벤치마크 오프라인 해설 포털 (60 HTML)">📊 검증 포털</a>
+      <button class="tb-btn" id="btnToggleBottom" type="button" title="하단 도크 접기/펼치기 (단축키 ])">⬓</button>
+      <button class="tb-btn" id="btnShortcuts" type="button" title="단축키 안내 (단축키 ?)">?</button>
       <button class="tb-btn" id="btnTheme" type="button" title="라이트/다크 테마 전환">☀ Light</button>
     </div>
   </header>
+
+  <div id="offlineModeBar" class="offline-mode-bar">
+    <span>⚡ <b>독립 HTML 오프라인 모드</b> (백엔드 미연결) — <b>솔버 위저드 · 플로우차트 · API 설명서 · 벤치마크 · 3D 프리뷰</b> 즉시 사용 가능 · 실제 최적화 실행은 <code>uv run wht-hto-app --reload</code> 필요</span>
+  </div>
+
+  <div id="resizerSidebar" class="resizer-v" title="드래그해 좌측 패널 크기 조절"></div>
 
   <aside>
     <div class="inspector-tabs">
@@ -287,6 +298,25 @@
 
       <!-- TAB 4: 솔버 · 정규화 · 고급 -->
       <section id="tabSolver" class="tab-pane">
+        <div class="auto-router-card" id="autoRouterLiveCard">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong style="font-size:11.5px;color:var(--accent)">🧭 Auto-Router 실시간 추천</strong>
+            <span class="badge PASS" style="font-size:9px">AUTO SAFE</span>
+          </div>
+          <div id="autoRouterLiveText" class="hint" style="margin-top:4px;color:var(--text)">현재 메시 기준 최적 경로 자동 계산 중...</div>
+          <div class="row2 mt6">
+            <button id="btnInlineWizard" class="primary" type="button" style="padding:5px 6px;font-size:10.5px">🧙 위저드로 찾기</button>
+            <button id="btnInlineFlowchart" class="ghost" type="button" style="padding:5px 6px;font-size:10.5px">🔀 플로우차트</button>
+          </div>
+          <button id="btnRecommendSolvers" class="ghost mt6" type="button" style="width:100%" title="현재 모델·격자·제약·메모리를 분석해 사용 가능한 솔버를 속도·정확도·메모리 벤치마크 근거와 함께 추천 순위로 나열합니다.">🎯 추천 솔버 순위 보기 (속도·정확도·메모리)</button>
+        </div>
+
+        <div class="seg-switch">
+          <button id="btnSolverSimple" class="seg-btn active" type="button">간편 (Auto 권장)</button>
+          <button id="btnSolverExpert" class="seg-btn" type="button">전문가 (수동 제어)</button>
+        </div>
+
+        <div id="expertSolverWrap" class="expert-wrap collapsed" style="display:flex;flex-direction:column;gap:8px">
         <div class="card">
           <h2>최적화기 &amp; 물리 솔버</h2>
           <div class="row2">
@@ -340,9 +370,8 @@
             <label class="chk-row"><input id="chkFastIter" type="checkbox" checked /> 반복 가속 (Fast HiDeNN)</label>
             <label class="chk-row"><input id="chkInertiaSens" type="checkbox" checked /> 관성 민감도 포함</label>
           </div>
-          <button id="btnRecommendSolvers" class="ghost mt6" type="button" style="width:100%" title="현재 모델·격자·제약·메모리를 분석해 사용 가능한 솔버를 속도·정확도·메모리 벤치마크 근거와 함께 추천 순위로 나열합니다.">🎯 추천 솔버 순위 보기 (속도·정확도·메모리)</button>
           <div class="hint mt4">
-            <a href="/portal/stage_t/cold_rb_to_vs_fem_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ 통일 Track 체계 16종 정의 · 13-Track 비교 · v3.31.0</a><br />
+            <a href="/portal/stage_t/cold_rb_to_vs_fem_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ 통일 Track 체계 16종 정의 · 13-Track 비교 · v3.32.0</a><br />
             <a href="/portal/stage0/h17_to_accel_3layer_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ H17 3계층 TO 가속 시각화 리포트 열기</a>
           </div>
         </div>
@@ -398,6 +427,7 @@
             완료 후 하단 <b>Kratos 검증</b> 버튼으로 독립 고유치 해석을 실행할 수 있습니다.
           </div>
         </div>
+        </div><!-- /expertSolverWrap -->
       </section>
 
       <!-- TAB 5: 하중 방향 · 경계조건 위치 Track vs FEM 비교 -->
@@ -507,8 +537,9 @@
 
   <section class="workspace">
     <div id="viewport">
-      <div id="offlineBanner" class="offline-banner">Three.js CDN 로드 실패 — 인터넷 연결을 확인하세요.</div>
+      <div id="offlineBanner" class="offline-banner">Three.js 로컬 로드 실패 — 독립 2D 투영 프리뷰로 자동 전환됩니다.</div>
       <div id="hud">모델을 선택하면 설계영역 복셀이 즉시 표시됩니다.</div>
+      <div id="kpiStrip" class="kpi-strip"></div>
       <div id="viewTools">
         <div class="vt-title" id="vtToggle"><span>표시 · 3축 단면</span><span id="vtArrow">▾</span></div>
         <div id="vtBody" style="display:flex;flex-direction:column;gap:5px">
@@ -541,6 +572,8 @@
             <label class="chk-row"><input id="chkGhost" type="checkbox" /> 설계 고스트</label>
             <label class="chk-row"><input id="chkEdges" type="checkbox" checked /> 요소 엣지</label>
             <label class="chk-row"><input id="chkAllArrows" type="checkbox" /> 전체 화살표</label>
+            <label class="chk-row"><input id="chkGrid" type="checkbox" /> 바닥 그리드</label>
+            <button class="ghost" id="btnCapturePng" type="button" style="padding:2px 6px;font-size:10px">📷 PNG</button>
           </div>
           <div class="mt4">
             <div style="display:flex;gap:4px">
@@ -565,6 +598,8 @@
       <div class="mouse-hint" id="mouseHint">HyperMesh: 휠버튼 회전 · 우클릭 이동 · 휠 줌</div>
       <canvas id="triadCanvas" width="108" height="108"></canvas>
     </div>
+
+    <div id="resizerBottom" class="resizer-h" title="드래그해 하단 도크 높이 조절"></div>
 
     <div id="bottom">
       <div class="playback-bar">
@@ -661,14 +696,155 @@
 
   <div id="toastContainer"></div>
 
+  <!-- Guide, Flowchart, Easy API Docs & Solver Setup Wizard Hub -->
+  <div id="guideHubModal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <h2>🧭 WHT-HTO 솔버 설정 위저드 &amp; 쉬운 가이드 센터</h2>
+        <button class="tb-btn" id="btnCloseGuideHub" type="button">✕ 닫기 (Esc)</button>
+      </div>
+      <div class="gh-tabs">
+        <button class="gh-tab active" data-gh-tab="wizard" type="button">🧙 솔버 설정 위저드</button>
+        <button class="gh-tab" data-gh-tab="flowchart" type="button">🔀 알고리즘 선택 플로우차트</button>
+        <button class="gh-tab" data-gh-tab="api" type="button">📘 아주 쉬운 API 설명서</button>
+        <button class="gh-tab" data-gh-tab="bench" type="button">📊 핵심 벤치마크 요약</button>
+      </div>
+      <div class="gh-body">
+        <!-- Tab 1: Interactive Solver Wizard -->
+        <section id="ghPane_wizard" class="gh-pane active">
+          <div class="wiz-layout">
+            <div>
+              <div class="wiz-q-card">
+                <h3>Q1. 지금 어떤 문제를 푸시나요?</h3>
+                <div class="wiz-opts">
+                  <label class="wiz-opt"><input type="radio" name="wizGoal" value="static_to" checked /><span><b>정적 위상최적화</b><br><span class="hint">힘을 버티도록 모양 깎기</span></span></label>
+                  <label class="wiz-opt"><input type="radio" name="wizGoal" value="dynamic_to" /><span><b>동하중 · 로봇 MBD</b><br><span class="hint">보행/충격/관성력 포함</span></span></label>
+                  <label class="wiz-opt"><input type="radio" name="wizGoal" value="single_elastic" /><span><b>단순 탄성 해석 1회</b><br><span class="hint">모양 안 바꾸고 변위·응력만</span></span></label>
+                  <label class="wiz-opt"><input type="radio" name="wizGoal" value="parametric_sweep" /><span><b>다중 조건 반복 탐색</b><br><span class="hint">하중각/크기 10회+ 변경</span></span></label>
+                  <label class="wiz-opt"><input type="radio" name="wizGoal" value="cad_to" /><span><b>외부 CAD / STL</b><br><span class="hint">직접 그린 .stl/.obj 올리기</span></span></label>
+                </div>
+              </div>
+              <div class="wiz-q-card">
+                <h3>Q2. 격자 크기와 PC 메모리 여유는? <button type="button" class="ghost" id="btnWizSyncMesh" style="width:auto;padding:2px 8px;font-size:10px;float:right">현재 Studio 메시 불러오기</button></h3>
+                <div class="row3">
+                  <div><label>nx</label><input id="wizNx" type="number" min="3" max="120" value="24" /></div>
+                  <div><label>ny</label><input id="wizNy" type="number" min="2" max="60" value="8" /></div>
+                  <div><label>nz</label><input id="wizNz" type="number" min="2" max="60" value="10" /></div>
+                </div>
+                <div class="row2 mt6">
+                  <div>
+                    <label>메쉬 형태</label>
+                    <select id="wizMeshType">
+                      <option value="structured_h8" selected>정형 복셀 (기본 H8)</option>
+                      <option value="unstructured_tet4">비정형 사면체 (Tet4)</option>
+                    </select>
+                  </div>
+                  <div style="display:flex;flex-direction:column;justify-content:end;gap:4px">
+                    <label class="chk-row"><input id="wizMemConcern" type="checkbox" /> 메모리가 부족할 것 같음</label>
+                    <label class="chk-row" title="오프라인 HTML 모드에서 사용"><input id="wizAssumePardiso" type="checkbox" checked /> PyPARDISO 설치 가정</label>
+                  </div>
+                </div>
+              </div>
+              <div class="wiz-q-card">
+                <h3>Q3. 특수 조건이 있나요? (해당 항목만 체크)</h3>
+                <div class="chk-grid">
+                  <label class="chk-row"><input id="wizCadBc" type="checkbox" /> 곡면/롤러/CAD 경계</label>
+                  <label class="chk-row"><input id="wizSpcd" type="checkbox" /> 강제변위 (SPCD)</label>
+                  <label class="chk-row"><input id="wizStressFreq" type="checkbox" /> 응력/고유진동수 제약</label>
+                  <label class="chk-row"><input id="wizFreeFree" type="checkbox" /> 고정 없는 자유물체</label>
+                  <label class="chk-row"><input id="wizBeyondEsl" type="checkbox" /> 공진/급충격 정밀(Beyond-ESL)</label>
+                </div>
+              </div>
+              <div class="wiz-q-card">
+                <h3>Q4. 가장 중요한 기준은?</h3>
+                <div class="wiz-opts">
+                  <label class="wiz-opt"><input type="radio" name="wizPriority" value="auto_safe" checked /><span><b>고민 없이 자동 (권장)</b><br><span class="hint">가장 빠르고 안전한 정답</span></span></label>
+                  <label class="wiz-opt"><input type="radio" name="wizPriority" value="accuracy_kratos" /><span><b>절대 정확도 우선</b><br><span class="hint">직접해/Kratos 검증 중심</span></span></label>
+                  <label class="wiz-opt"><input type="radio" name="wizPriority" value="low_memory" /><span><b>메모리 최소 (0 B K)</b><br><span class="hint">대형 격자 RAM 절약</span></span></label>
+                  <label class="wiz-opt"><input type="radio" name="wizPriority" value="research_td" /><span><b>연구용 1D PGD (TD)</b><br><span class="hint">≥42k 단일탄성 초고속</span></span></label>
+                </div>
+              </div>
+              <button type="button" class="primary" id="btnRunWizard" style="padding:10px;font-size:12.5px">✨ 내 상황에 맞는 최적 솔버 찾기</button>
+            </div>
+            <div>
+              <div id="wizResultBox" class="wiz-result-card">
+                <div class="hint">왼쪽 질문에 답한 뒤 <b>[최적 솔버 찾기]</b>를 누르면 가장 쉬운 설명과 바로 적용 가능한 설정·Python 코드가 여기에 표시됩니다.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Interactive Algorithm Selection Flowchart -->
+        <section id="ghPane_flowchart" class="gh-pane">
+          <p class="hint" style="margin:0 0 8px">아래 플로우차트의 각 박스를 클릭하면 <b>쉬운 비유 설명 · 실측 속도/메모리 · Python 코드 · 원클릭 적용 버튼</b>이 오른쪽에 표시됩니다.</p>
+          <div class="fc-layout">
+            <div id="fcCanvasWrap"></div>
+            <div id="fcDetailBox" class="fc-detail"></div>
+          </div>
+          <div style="margin-top:14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <h3 style="margin:0;font-size:12.5px">📖 초보자 용어 사전 (일상 비유로 이해하기)</h3>
+              <input id="glossarySearch" type="search" placeholder="용어 검색 (예: GMG, DoF, ITD)..." style="max-width:240px" />
+            </div>
+            <div id="glossaryGrid" class="glossary-grid"></div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Super Easy Python API Docs & Live Code Generator -->
+        <section id="ghPane_api" class="gh-pane">
+          <div class="api-card" style="border-color:rgba(56,189,248,0.45)">
+            <div class="api-card-head">
+              <h3>⚡ 지금 Studio 화면 설정 → Python 코드 자동 생성</h3>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="ghost" id="btnRefreshLiveCode">↻ 새로고침</button>
+                <button type="button" class="primary" id="btnCopyLiveCode">📋 복사</button>
+              </div>
+            </div>
+            <p class="hint" style="margin:2px 0 6px">좌측 패널에서 고른 모델·격자·재료·제약·솔버가 그대로 들어간 실행 가능한 코드입니다.</p>
+            <pre class="code-block"><code id="livePythonCode"></code></pre>
+          </div>
+          <div id="apiRecipesList"></div>
+        </section>
+
+        <!-- Tab 4: Benchmark & Solver Digest -->
+        <section id="ghPane_bench" class="gh-pane">
+          <div id="benchDigestWrap"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <div id="shortcutModal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal-shell compact">
+      <div class="modal-head">
+        <h2>⌨ 단축키 안내</h2>
+        <button class="tb-btn" id="btnCloseShortcuts" type="button">✕</button>
+      </div>
+      <div class="shortcut-grid">
+        <span class="kbd">1 / 2 / 3</span><span>XY / YZ / ZX 평면 뷰</span>
+        <span class="kbd">0</span><span>등각(Iso) 뷰</span>
+        <span class="kbd">F</span><span>화면 맞춤 (Fit)</span>
+        <span class="kbd">P</span><span>원근 / 직교 투영 전환</span>
+        <span class="kbd">Space</span><span>프레임 재생 / 일시정지</span>
+        <span class="kbd">[ / ]</span><span>좌측 패널 / 하단 도크 접기</span>
+        <span class="kbd">?</span><span>단축키 창 열기</span>
+        <span class="kbd">Esc</span><span>열린 모달 닫기</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/guide_wizard_data.js"></script>
+  <script src="js/guide_wizard.js"></script>
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/"
       }
     }
   </script>
-  <script type="module" src="/static/js/main.js"></script>
+  <script type="module" src="js/main.js"></script>
+  <script src="js/offline_studio_boot.js"></script>
 </body>
 </html>

@@ -202,13 +202,44 @@ export function renderThreeAxisChart(svgEl, {
     const sc = scaledData[k];
     if (!sc || sc.length !== t_ms.length) return "";
     const pts = t_ms.map((t, i) => `${xOf(t).toFixed(1)},${yOf(sc[i]).toFixed(1)}`).join(" ");
-    return `<polyline fill="none" stroke="${AXIS_COLORS[k] || "#38bdf8"}" stroke-width="1.45" points="${pts}"/>`;
+    return `<polyline fill="none" stroke="${AXIS_COLORS[k] || "#38bdf8"}" stroke-width="1.65" stroke-linejoin="round" points="${pts}"/>`;
   }).join("");
 
   svgEl.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svgEl.innerHTML = `${gridSvg}${zeroLine}${eslSvg}${linesSvg}`
+    + `<line class="chart-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="${cssVar("--accent", "#38bdf8")}" stroke-dasharray="2 2" stroke-width="1" opacity="0"/>`
+    + `<text class="chart-hover-label" x="${padL + 4}" y="${padT + 10}" fill="${cssVar("--text", "#e6edf7")}" font-size="8.5" font-weight="600" opacity="0"></text>`
     + `<text x="${padL}" y="${H - 5}" fill="${muted}" font-size="8">${tMin.toFixed(0)} ms</text>`
     + `<text x="${W - padR}" y="${H - 5}" fill="${muted}" font-size="8" text-anchor="end">${tMax.toFixed(0)} ms (${escapeXml(unit)})</text>`;
+
+  svgEl.onmousemove = (ev) => {
+    const rect = svgEl.getBoundingClientRect();
+    const sx = ((ev.clientX - rect.left) / Math.max(rect.width, 1)) * W;
+    const ch = svgEl.querySelector(".chart-crosshair");
+    const lb = svgEl.querySelector(".chart-hover-label");
+    if (!ch || !lb || sx < padL || sx > W - padR) {
+      if (ch) ch.setAttribute("opacity", "0");
+      if (lb) lb.setAttribute("opacity", "0");
+      return;
+    }
+    const frac = (sx - padL) / plotW;
+    const idx = Math.max(0, Math.min(t_ms.length - 1, Math.round(frac * (t_ms.length - 1))));
+    ch.setAttribute("x1", String(xOf(t_ms[idx]).toFixed(1)));
+    ch.setAttribute("x2", String(xOf(t_ms[idx]).toFixed(1)));
+    ch.setAttribute("opacity", "0.75");
+    const summary = keys
+      .filter((k) => visible[k] !== false && scaledData[k])
+      .map((k) => `${k}:${formatTick(scaledData[k][idx])}`)
+      .join("  ");
+    lb.textContent = `${t_ms[idx].toFixed(1)} ms  ${summary}`;
+    lb.setAttribute("opacity", "1");
+  };
+  svgEl.onmouseleave = () => {
+    const ch = svgEl.querySelector(".chart-crosshair");
+    const lb = svgEl.querySelector(".chart-hover-label");
+    if (ch) ch.setAttribute("opacity", "0");
+    if (lb) lb.setAttribute("opacity", "0");
+  };
 }
 
 export function renderEmptyDynamicNotice(svgEl, message) {

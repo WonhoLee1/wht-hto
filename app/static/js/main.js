@@ -9,6 +9,7 @@ import {
   fetchProfile,
   fetchSolverRecommendations,
   fetchTrackComparePreview,
+  fetchWizardRecommendation,
   getExportUrl,
   runParametricSweep,
   runTrackCompare,
@@ -1426,6 +1427,22 @@ function applyFinishedResult(jobId, data) {
   updateContinueState();
   const statusMsg = data.cancelled ? "중지됨 — 현재까지 최적 형상 표시" : `최적화 완료 (${data.solver_info?.elapsed_s ?? "-"}s)`;
   showToast(statusMsg, data.cancelled ? "warn" : "success");
+
+  // Update floating KPI chip strip in 3D viewport
+  const strip = $("kpiStrip");
+  if (strip && data.metrics) {
+    const m = data.metrics;
+    const si = data.solver_info || {};
+    const kTxt = si.effective_solver === "fem_3d" ? "Sparse K" : "0 B K";
+    strip.innerHTML =
+      `<span class="kpi-chip">솔버 <b class="kpi-chip-val">${escapeHtml(si.effective_solver || "-")}</b></span>`
+      + `<span class="kpi-chip">메모리 <b class="kpi-chip-val">${kTxt}</b></span>`
+      + `<span class="kpi-chip">C <b class="kpi-chip-val">${m.final_compliance_Nmm != null ? Number(m.final_compliance_Nmm).toFixed(1) : "-"}</b></span>`
+      + `<span class="kpi-chip">f1 <b class="kpi-chip-val">${m.f1_hz != null ? Number(m.f1_hz).toFixed(1) + " Hz" : "-"}</b></span>`
+      + `<span class="kpi-chip">DAF <b class="kpi-chip-val">${m.daf != null ? Number(m.daf).toFixed(2) + "×" : "-"}</b></span>`
+      + `<span class="kpi-chip">시간 <b class="kpi-chip-val">${si.elapsed_s ?? "-"}s</b></span>`;
+    strip.classList.add("show");
+  }
 }
 
 async function launchOptimizationJob(payload, label = "") {
@@ -1610,21 +1627,204 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === " ") {
     e.preventDefault();
     togglePlayback();
+  } else if (e.key === "[") {
+    document.body.classList.toggle("sidebar-collapsed");
+    viewer?.resize();
+  } else if (e.key === "]") {
+    document.body.classList.toggle("bottom-collapsed");
+    viewer?.resize();
+  } else if (e.key === "?") {
+    $("shortcutModal")?.classList.toggle("open");
   }
 });
 
+// ---------- Studio v4.5 Helpers: Splitters, Auto/Expert, Guide/Wizard ----------
+let _backendOnline = true;
+
+function _getStudioFormStateForGuide() {
+  const m = state.modelsMap[state.activeModelId] || window.WHT_STUDIO_DATA?.OFFLINE_MODELS?.[0];
+  const dims = getMeshInputs();
+  return {
+    model: m,
+    nx: dims.nx,
+    ny: dims.ny,
+    nz: dims.nz,
+    analysisType: $("analysisType")?.value || "static",
+    volFrac: parseFloat($("volFrac")?.value || "0.35"),
+    nIter: parseInt($("nIter")?.value || "20", 10),
+    E_mpa: parseFloat($("eMpa")?.value || "70000"),
+    nu: parseFloat($("nuVal")?.value || "0.33"),
+    rhoKg: parseFloat($("rhoKg")?.value || "2700"),
+    optimizer: $("optimizer")?.value || "nlopt_mma",
+    solverMode: $("solverMode")?.value || "auto",
+    preconditioner: $("preconditioner")?.value || "auto",
+    itdBcMode: $("itdBcMode")?.value || "auto",
+    chkPcRb: Boolean($("chkPcRb")?.checked),
+    pgdPreset: $("pgdPreset")?.value || "balanced",
+    dynamicMethod: $("dynamicMethod")?.value || "esl",
+    dynamicSource: $("dynSource")?.value || null,
+    symmetry: $("symCyclic")?.checked ? "cyclic" : ($("symY")?.checked ? "1-pln-y" : "none"),
+    processConstraint: document.querySelector(".grp1-chk:checked")?.value || "none",
+    mindimVoxels: $("chkMindim")?.checked ? parseInt($("mindimVoxels")?.value || "1", 10) : 1,
+    minFreqHz: $("chkMinFreq")?.checked ? parseFloat($("minFreqHz")?.value || "80") : null,
+    maxStressMpa: $("chkMaxStress")?.checked ? parseFloat($("maxStressMpa")?.value || "250") : null,
+  };
+}
+
+function _setSolverUxMode(mode) {
+  $("btnSolverSimple")?.classList.toggle("active", mode === "simple");
+  $("btnSolverExpert")?.classList.toggle("active", mode === "expert");
+  $("expertSolverWrap")?.classList.toggle("collapsed", mode === "simple");
+  try { localStorage.setItem("wht_solver_ux_mode", mode); } catch (_e) {}
+}
+
+function _updateAutoRouterLiveCard() {
+  const box = $("autoRouterLiveText");
+  const D = window.WHT_STUDIO_DATA;
+  if (!box || !D) return;
+  const st = _getStudioFormStateForGuide();
+  const rec = D.computeOfflineWizardRecommendation({
+    goal: st.analysisType === "dynamic" ? "dynamic_to" : "static_to",
+    nx: st.nx,
+    ny: st.ny,
+    nz: st.nz,
+    has_stress_or_freq: Boolean(st.minFreqHz || st.maxStressMpa),
+    use_beyond_esl: st.dynamicMethod !== "esl",
+    priority: st.solverMode === "auto" ? "auto_safe" : (st.solverMode === "hidenn_td" ? "research_td" : "low_memory"),
+    assume_pardiso: true,
+  });
+  box.textContent = `${rec.recommended_label} · 임계 ${(rec.plan?.auto_crossover_dof || 50000).toLocaleString()} DoF`;
+}
+
+function _wireWorkspaceChrome() {
+  try {
+    const savedW = localStorage.getItem("wht_sidebar_w");
+    if (savedW) document.documentElement.style.setProperty("--sidebar-w", `${savedW}px`);
+    const savedH = localStorage.getItem("wht_bottom_h");
+    if (savedH && $("bottom")) $("bottom").style.height = `${savedH}px`;
+    const savedUx = localStorage.getItem("wht_solver_ux_mode");
+    if (savedUx === "expert") _setSolverUxMode("expert");
+  } catch (_e) {}
+
+  $("btnToggleSidebar")?.addEventListener("click", () => {
+    document.body.classList.toggle("sidebar-collapsed");
+    viewer?.resize();
+  });
+  $("btnToggleBottom")?.addEventListener("click", () => {
+    document.body.classList.toggle("bottom-collapsed");
+    viewer?.resize();
+  });
+  $("btnShortcuts")?.addEventListener("click", () => $("shortcutModal")?.classList.add("open"));
+  $("btnCloseShortcuts")?.addEventListener("click", () => $("shortcutModal")?.classList.remove("open"));
+  $("shortcutModal")?.addEventListener("click", (e) => {
+    if (e.target === $("shortcutModal")) $("shortcutModal").classList.remove("open");
+  });
+
+  $("btnSolverSimple")?.addEventListener("click", () => _setSolverUxMode("simple"));
+  $("btnSolverExpert")?.addEventListener("click", () => _setSolverUxMode("expert"));
+
+  const rsV = $("resizerSidebar");
+  if (rsV) {
+    let dragV = false;
+    rsV.addEventListener("pointerdown", () => { dragV = true; rsV.classList.add("dragging"); });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragV) return;
+      const w = Math.max(300, Math.min(540, e.clientX));
+      document.documentElement.style.setProperty("--sidebar-w", `${w}px`);
+      try { localStorage.setItem("wht_sidebar_w", String(w)); } catch (_e) {}
+      viewer?.resize();
+    });
+    window.addEventListener("pointerup", () => { dragV = false; rsV.classList.remove("dragging"); });
+  }
+
+  const rsH = $("resizerBottom");
+  if (rsH && $("bottom")) {
+    let dragH = false;
+    rsH.addEventListener("pointerdown", () => { dragH = true; rsH.classList.add("dragging"); });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragH) return;
+      const h = Math.max(150, Math.min(440, window.innerHeight - e.clientY));
+      $("bottom").style.height = `${h}px`;
+      try { localStorage.setItem("wht_bottom_h", String(h)); } catch (_e) {}
+      viewer?.resize();
+    });
+    window.addEventListener("pointerup", () => { dragH = false; rsH.classList.remove("dragging"); });
+  }
+
+  $("chkGrid")?.addEventListener("change", (e) => viewer?.setGridVisible(e.target.checked));
+  $("btnCapturePng")?.addEventListener("click", () => {
+    if (!viewer) return;
+    const url = viewer.capturePngDataUrl();
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `wht_hto_${state.activeModelId || "view"}.png`;
+    a.click();
+    showToast("3D 뷰포트 PNG를 저장했습니다.", "success");
+  });
+
+  if (window.WHTGuideWizard) {
+    window.WHTGuideWizard.init({
+      getStudioState: _getStudioFormStateForGuide,
+      applyStudioSettings: (cfg) => {
+        if (cfg.solverMode && $("solverMode")) $("solverMode").value = cfg.solverMode;
+        if (cfg.preconditioner && $("preconditioner")) $("preconditioner").value = cfg.preconditioner;
+        if (cfg.itdBcMode && $("itdBcMode")) $("itdBcMode").value = cfg.itdBcMode;
+        if (cfg.chkPcRb != null && $("chkPcRb")) $("chkPcRb").checked = Boolean(cfg.chkPcRb);
+        if (cfg.pgdPreset && $("pgdPreset")) $("pgdPreset").value = cfg.pgdPreset;
+        if (cfg.optimizer && $("optimizer")) $("optimizer").value = cfg.optimizer;
+        if (cfg.dynamicMethod && $("dynamicMethod")) $("dynamicMethod").value = cfg.dynamicMethod;
+        if (cfg.solverMode && cfg.solverMode !== "auto") _setSolverUxMode("expert");
+        if ($("pgdPresetRow")) $("pgdPresetRow").style.display = $("solverMode")?.value === "hidenn_td" ? "" : "none";
+        _updateAutoRouterLiveCard();
+      },
+      notify: showToast,
+      isBackendOnline: () => _backendOnline,
+      fetchWizardRecommendation,
+    });
+  }
+
+  ["meshNx", "meshNy", "meshNz", "analysisType", "solverMode", "chkMinFreq", "chkMaxStress", "dynamicMethod"].forEach((id) => {
+    $(id)?.addEventListener("change", _updateAutoRouterLiveCard);
+    $(id)?.addEventListener("input", _updateAutoRouterLiveCard);
+  });
+}
+
 // ---------- Initialization ----------
 async function init() {
+  window.__WHT_ESM_BOOTED__ = true;
+  _wireWorkspaceChrome();
   try {
-    const data = await fetchModels();
+    let data;
+    try {
+      data = await fetchModels();
+      _backendOnline = true;
+    } catch (_netErr) {
+      _backendOnline = false;
+      const D = window.WHT_STUDIO_DATA;
+      if (!D) throw _netErr;
+      data = { models: D.OFFLINE_MODELS, profiles: D.OFFLINE_PROFILES, uploaded_cads: [] };
+      $("offlineModeBar")?.classList.add("show");
+      showToast("백엔드 미연결 — 오프라인 프리뷰·위저드·API 가이드 모드로 전환되었습니다.", "warn", 5500);
+    }
     const sel = $("modelSelect");
     sel.innerHTML = "";
-    data.models.forEach((m) => {
-      state.modelsMap[m.id] = m;
-      const opt = document.createElement("option");
-      opt.value = m.id;
-      opt.textContent = `[${m.id}] ${m.name} (${m.category === "dynamic" ? "동하중" : "정하중"})`;
-      sel.appendChild(opt);
+    data.models.forEach((m) => { state.modelsMap[m.id] = m; });
+    const groups = [
+      ["정하중 기본 (M01~M04)", data.models.filter((m) => m.category === "static" && (m.geometry_kind || "box") === "box")],
+      ["동하중 70 kgf MBD (M05~M08)", data.models.filter((m) => m.category === "dynamic")],
+      ["고해상도 S10~S15 (M09~M14)", data.models.filter((m) => (m.geometry_kind || "box") !== "box")],
+    ];
+    groups.forEach(([lbl, items]) => {
+      if (!items.length) return;
+      const og = document.createElement("optgroup");
+      og.label = lbl;
+      items.forEach((m) => {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = `[${m.id}] ${m.name}`;
+        og.appendChild(opt);
+      });
+      sel.appendChild(og);
     });
     (data.uploaded_cads || []).forEach((m) => {
       state.modelsMap[m.id] = m;
@@ -1785,6 +1985,7 @@ async function init() {
     // Initial load: representative model M01 with analysisType = "static" default (Req 8)
     applyModelSelection("M01", false);
     updateContinueState();
+    _updateAutoRouterLiveCard();
 
     // Non-blocking verification portal badge update
     fetchPortalSummary()

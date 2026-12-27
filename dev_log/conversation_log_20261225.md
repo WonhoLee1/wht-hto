@@ -546,3 +546,15 @@
 - **Studio v4.0 정비**: `studio_track_compare.py`·`app/server.py` `splu`/`spsolve`→`factorize_sparse`, `preconditioner` 옵션 및 `direct_backend`/`effective_preconditioner` 반환; `examples_catalog.py` `M01~M14` 독스트링·`auto_crossover_dof`; `index.html` 중복 `btnRecommendSolvers` 제거(1개)·`#cmpPreconditioner`·`v3.31.0` 라벨; `main.js` `#lcContainer .lc-item`/`.lc-type`/`"displacement"` 셀렉터 수정·`auto_crossover_dof` 배너/메타·근거 서브텍스트; `style.css` `.advisory-list`/`.solver-sub-reason`.
 - **`60 HTML` 오프라인 포털 현행화**: `benchmark_report_html.py`(`WHT-HTO v3.31.0`, 동적 `len(entries)`, 6-Stage 네비), `examples/benchmark_guides.py`·`stage0_intent_catalog.py`(`vs SciPy SuperLU` 출처, `pgd_preset` 통일, `use_pc_rb=True`, 이원 임계 `50k/6k` 정합).
 - **검증**: `HTML_COUNT: 60` (`STALE_INDEX_HITS: 0`), `ruff check src tests examples app` `0 errors`, `node --check` `0`, `BTN_REC_COUNT: 1`, **`248 passed, 4 CUDA deselected`** (`38`개 모듈).
+
+---
+
+### Turn 77 — `2026-12-27` (`v3.32.0`: Studio v4.5 Precision CAE UI 리디자인 · 위저드/플로우차트/쉬운 API 허브 · 독립 HTML 오프라인 모드)
+- **사용자 지시**: Studio UI를 최신 사양으로 신규 리디자인하고, 아주 쉬운 API 설명서·알고리즘 선택 플로우차트·벤치마크 요약·대화형 솔버 설정 위저드를 탑재하며, 백엔드 없이 HTML 더블클릭(`file://`)으로도 실행 가능하게 구현.
+- **구현**:
+  1. `app/static/vendor/three/`: `three@0.169.0` (`three.module.js`, `OrbitControls.js`) 로컬 벤더링.
+  2. `app/server.py`: 루트 상대 정적 마운트(`/style.css`, `/js`, `/vendor`) + `WizardRecommendRequest` & `POST /api/wizard/recommend` (실제 `probe_hardware_profile`·`resolve_smart_solver_plan`·`recommend_solvers` 연동).
+  3. `app/static/js/{guide_wizard_data,guide_wizard,offline_studio_boot}.js`: Classic Script 호환으로 `file://` CORS 오류 0, 4문항 솔버 설정 위저드(원클릭 Studio 적용 & Python 코드 생성), 5계층 인터랙티브 SVG 플로우차트+검색형 초보자 용어사전, 6종 쉬운 Python API 레시피+라이브 코드 생성기, 실측 벤치마크 요약+60 HTML 링크, 백엔드 미연결 시 HTML5 2D 투영 3D 캔버스 프리뷰 및 `/portal/`→`../../outputs/` 자동 변환.
+  4. `app/static/{index.html,style.css,js/main.js,js/viewer3d.js,js/charts.js,js/api.js}`: 리사이즈 스플리터(`[`/`]`, `localStorage`), `Auto/Expert` 스위치 + 라이브 `Auto-Router` 요약 카드, 플로팅 KPI 바, 3점 조명/바닥 그리드/PNG 캡처, 차트 호버 크로스헤어·툴팁, 단축키 모달(`?`).
+  5. `tests/test_studio_all_in_one.py`: `test_studio_v45_wizard_endpoint_and_dual_mode_static_assets` 추가.
+- **검증**: `ALL_JS_OK`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, `ROUTES_AND_WIZARD_OK`, Studio 4개 테스트 모듈 **`34 passed`** (전체 기준선 `249 passed, 4 CUDA deselected`).

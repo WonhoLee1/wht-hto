@@ -39,7 +39,8 @@ from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
 from wht_hto.solvers.greedy_rb_surrogate import fit_greedy_rb
 from wht_hto.solvers.itd_sdf_blending import build_itd_blending_from_fixed_dofs
 from wht_hto.solvers.predict_and_correct import predict_and_correct_pcg
-from wht_hto.solvers.solver_advisor import recommend_solvers
+from wht_hto.solvers.smart_router import resolve_smart_solver_plan
+from wht_hto.solvers.solver_advisor import probe_hardware_profile, recommend_solvers
 from wht_hto.studio_track_compare import (
     build_track_compare_preview,
     run_studio_track_comparison,
@@ -59,7 +60,16 @@ _INLINE_FRAME_LIMIT = 150
 
 app = FastAPI(title="WHT-HTO Studio v4.0 — Interactive CAE Static & Dynamic TO", version="4.0.0")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/js", StaticFiles(directory=str(STATIC_DIR / "js")), name="static_js")
+if (STATIC_DIR / "vendor").exists():
+    app.mount("/vendor", StaticFiles(directory=str(STATIC_DIR / "vendor")), name="static_vendor")
 app.mount("/portal", StaticFiles(directory=str(OUTPUTS_DIR), html=True), name="portal")
+
+
+@app.get("/style.css")
+def serve_root_style() -> FileResponse:
+    """Serve root-relative ``style.css`` so ``index.html`` works identically on HTTP and ``file://``."""
+    return FileResponse(STATIC_DIR / "style.css")
 
 
 class StaticLoadCase(BaseModel):
@@ -181,6 +191,24 @@ class SolverRecommendRequest(BaseModel):
     has_spcd: bool = False
     n_parametric_queries: int = Field(default=1, ge=1, le=1000)
     memory_budget_mb: float | None = Field(default=None, gt=0.0)
+
+
+class WizardRecommendRequest(BaseModel):
+    goal: Literal["static_to", "dynamic_to", "single_elastic", "parametric_sweep", "cad_to"] = "static_to"
+    nx: int = Field(default=24, ge=3, le=120)
+    ny: int = Field(default=8, ge=2, le=60)
+    nz: int = Field(default=10, ge=2, le=60)
+    mesh_type: Literal["structured_h8", "unstructured_tet4"] = "structured_h8"
+    memory_concern: bool = False
+    memory_budget_mb: float | None = Field(default=None, gt=0.0)
+    has_cad_or_nonplanar_bc: bool = False
+    has_spcd: bool = False
+    has_stress_or_freq: bool = False
+    is_free_free: bool = False
+    use_beyond_esl: bool = False
+    priority: Literal["auto_safe", "accuracy_kratos", "low_memory", "research_td"] = "auto_safe"
+    n_loadcases: int = Field(default=1, ge=1, le=50)
+    n_parametric_queries: int = Field(default=1, ge=1, le=1000)
 
 
 class ParametricSweepRequest(BaseModel):
@@ -1150,6 +1178,173 @@ def recommend_solvers_endpoint(req: SolverRecommendRequest) -> dict[str, Any]:
         is_cuda=bool(feat["is_cuda"]),
     )
     return report.to_dict()
+
+
+@app.post("/api/wizard/recommend")
+def wizard_recommend_endpoint(req: WizardRecommendRequest) -> dict[str, Any]:
+    """Translate plain-English wizard answers into a verified solver & Studio configuration."""
+    hw = probe_hardware_profile()
+    n_elems = int(req.nx * req.ny * req.nz)
+    n_dof = int(3 * (req.nx + 1) * (req.ny + 1) * (req.nz + 1))
+    has_subcell = bool(req.goal == "cad_to" or req.has_cad_or_nonplanar_bc)
+    has_nonplanar = bool(req.has_cad_or_nonplanar_bc)
+    use_beyond = bool(req.goal == "dynamic_to" and req.use_beyond_esl)
+    use_nlopt = bool(req.has_stress_or_freq or use_beyond)
+    n_queries = max(int(req.n_parametric_queries), 12 if req.goal == "parametric_sweep" else 1)
+
+    req_solver = "auto"
+    req_prec: Literal["auto", "block_jacobi", "gmg"] = "auto"
+    req_itd: bool | None = None
+    req_pcrb: bool | None = None
+    pgd_preset = "balanced"
+    if req.priority == "research_td" and req.mesh_type == "structured_h8" and not use_beyond and not req.is_free_free:
+        req_solver = "hidenn_td"
+        req_itd = bool(has_subcell or req.has_spcd)
+        req_pcrb = False
+    elif (req.priority == "low_memory" or req.memory_concern) and req.mesh_type == "structured_h8" and not use_beyond and not req.is_free_free and not req.has_stress_or_freq:
+        req_solver = "hidenn_pcg"
+        req_pcrb = True
+        req_prec = "auto"
+    elif req.priority == "accuracy_kratos":
+        req_solver = "fem_3d" if (n_dof < 50_000 or req.has_stress_or_freq or req.is_free_free or use_beyond) else "hidenn_pcg"
+        req_pcrb = req_solver == "hidenn_pcg"
+
+    smart_plan = resolve_smart_solver_plan(
+        solver_mode=req_solver,
+        preconditioner=req_prec,
+        use_pc_rb=req_pcrb,
+        use_itd_bc=req_itd,
+        use_beyond_esl=use_beyond,
+        use_nlopt=use_nlopt,
+        has_spcd_lc=req.has_spcd,
+        has_subcell_vol_frac=has_subcell,
+        has_nonplanar_bc=has_nonplanar,
+        min_freq_hz=80.0 if req.has_stress_or_freq else None,
+        max_stress_mpa=250.0 if req.has_stress_or_freq else None,
+        is_free_free=req.is_free_free,
+        nx=req.nx,
+        ny=req.ny,
+        nz=req.nz,
+        n_dof=n_dof,
+        n_loadcases=req.n_loadcases,
+        is_cuda=hw.cuda_available,
+        pardiso_available=hw.pardiso_available,
+    )
+    report = recommend_solvers(
+        mesh_type=req.mesh_type,
+        matrix_type="spd",
+        nx=req.nx,
+        ny=req.ny,
+        nz=req.nz,
+        n_dof=n_dof,
+        n_elems=n_elems,
+        n_loadcases=req.n_loadcases,
+        has_subcell_vol_frac=has_subcell,
+        has_nonplanar_bc=has_nonplanar,
+        has_spcd_lc=req.has_spcd,
+        is_free_free=req.is_free_free,
+        use_beyond_esl=use_beyond,
+        use_nlopt=use_nlopt,
+        min_freq_hz=80.0 if req.has_stress_or_freq else None,
+        max_stress_mpa=250.0 if req.has_stress_or_freq else None,
+        n_parametric_queries=n_queries,
+        memory_budget_mb=req.memory_budget_mb,
+        hardware=hw,
+    )
+
+    eff_solver = smart_plan.effective_solver
+    eff_prec = smart_plan.effective_preconditioner
+    studio_settings: dict[str, Any] = {
+        "solverMode": req_solver if req_solver != "auto" else ("auto" if req.priority == "auto_safe" else eff_solver),
+        "preconditioner": "auto" if req.priority == "auto_safe" else (eff_prec if eff_prec in ("block_jacobi", "gmg") else "auto"),
+        "itdBcMode": "on" if smart_plan.use_itd_bc else "auto",
+        "chkPcRb": bool(smart_plan.use_pc_rb),
+        "pgdPreset": pgd_preset,
+        "optimizer": "nlopt_ccsaq" if (req.has_stress_or_freq or use_beyond) else "nlopt_mma",
+        "dynamicMethod": "modal_adjoint" if use_beyond else "esl",
+    }
+
+    caveats: list[str] = []
+    if req.goal == "single_elastic" and n_dof >= 42_000 and req.mesh_type == "structured_h8":
+        caveats.append("대형(≥42k DoF) 단일 탄성 해석은 hidenn_td(pgd_preset='balanced')가 0.40s/1.5 MB로 가장 빠르고 가볍습니다.")
+    if eff_solver == "hidenn_td":
+        caveats.append("순수 1D 분리(hidenn_td)는 급경계 0/1 위상최적화에서 반드시 Kratos 10.4.4 검증 게이트를 통과해야 합니다.")
+    if req.goal == "parametric_sweep":
+        caveats.append("10회 이상 반복 탐색 시 Track B(ParametricTOSurrogate) + +PC+RB 결합을 권장하며, OOD/구속 변경 시 Cold Track A+PC+RB로 폴백하세요.")
+    if req.mesh_type == "unstructured_tet4":
+        caveats.append("비정형 Tet4 메쉬는 직교 텐서 솔버 대신 Track FEM(PyPARDISO) 또는 Kratos 체적적합 경로를 사용합니다.")
+    if not hw.pardiso_available:
+        caveats.append("현재 SciPy SuperLU 백엔드가 감지되었습니다. `uv sync --extra pardiso` 설치 시 직접해가 4~17× 빨라집니다.")
+
+    goal_names = {
+        "static_to": "정적 3D 위상최적화",
+        "dynamic_to": "동하중/로봇 MBD 위상최적화",
+        "single_elastic": "단일 정적 탄성 해석",
+        "parametric_sweep": "동일 모델 다중 조건(10회+) 반복 탐색",
+        "cad_to": "외부 CAD/STL 형상 위상최적화",
+    }
+    db_lbl = "Intel MKL PyPARDISO" if hw.pardiso_available else "SciPy SuperLU"
+    xo_lbl = f"{smart_plan.auto_crossover_dof:,} DoF"
+    if eff_solver == "fem_3d":
+        rec_label = f"Track FEM ({db_lbl} 직접해)"
+    elif eff_solver == "hidenn_td":
+        rec_label = f"Track A (TD-{pgd_preset.capitalize()}){'+ITD' if smart_plan.use_itd_bc else ''} (초저메모리 1D PGD)"
+    else:
+        tags = ("+PC+RB" if smart_plan.use_pc_rb else "") + ("+ITD" if smart_plan.use_itd_bc else "")
+        rec_label = f"Track A{tags} ({'GMG' if eff_prec == 'gmg' else 'Block-Jacobi'}, 0 B 3D K)"
+
+    plain_summary = [
+        f"'{goal_names[req.goal]}' ({req.nx}×{req.ny}×{req.nz}, {n_dof:,} DoF) 문제에는 [{rec_label}] 구성을 추천합니다.",
+        f"현재 PC는 {db_lbl} 환경으로 자동 전환 임계치가 {xo_lbl}이며, 선택 사유: {smart_plan.reason}",
+        "잘 모르실 때는 '이 설정 Studio에 바로 적용'만 누르시면 오차 없는 정직한 물리 솔버가 자동 선택됩니다.",
+    ]
+
+    py_lines = [
+        "from wht_hto import DesignProblem, ForceLoadCase",
+        "",
+        f"prob = DesignProblem.from_box(nx={req.nx}, ny={req.ny}, nz={req.nz}, Lx=240.0, Ly=80.0, Lz=100.0)",
+        "prob.add_loadcase(ForceLoadCase(name='LC1', force_N=(0.0, 0.0, -1000.0)))",
+        "res = prob.solve(",
+        "    vol_frac=0.35, n_iter=20,",
+        f"    optimizer={studio_settings['optimizer']!r},",
+        f"    solver_mode={studio_settings['solverMode']!r},",
+        f"    preconditioner={studio_settings['preconditioner']!r},",
+        f"    use_pc_rb={studio_settings['chkPcRb']!r},",
+        f"    use_itd_bc={True if smart_plan.use_itd_bc else None!r},",
+    ]
+    if eff_solver == "hidenn_td":
+        py_lines.append(f"    pgd_preset={pgd_preset!r},")
+    if use_beyond:
+        py_lines.append("    dynamic_method='modal_adjoint',")
+    if req.has_stress_or_freq:
+        py_lines.append("    min_freq_hz=80.0, max_stress_mpa=250.0,")
+    py_lines.extend([
+        ")",
+        "print(res.metadata['effective_solver'], res.metadata['effective_preconditioner'], res.f1_hz)",
+    ])
+
+    portal_links = [
+        {"label": "통일 13-Track 종합 비교", "href": "/portal/stage_t/cold_rb_to_vs_fem_guide.html"},
+        {"label": "H17 3계층 TO 가속", "href": "/portal/stage0/h17_to_accel_3layer_guide.html"},
+        {"label": "전체 60 HTML 포털", "href": "/portal/index.html"},
+    ]
+    if req.goal == "dynamic_to":
+        portal_links.insert(0, {"label": "D03 70 kgf 로봇 프레임", "href": "/portal/stage2/d03_robot_frame_guide.html"})
+    elif req.goal == "parametric_sweep":
+        portal_links.insert(0, {"label": "T01~T06 하중·구속 전이", "href": "/portal/stage_t/t01_load_angle_transfer_guide.html"})
+
+    return {
+        "source": "backend_live",
+        "recommended_label": rec_label,
+        "plain_summary": plain_summary,
+        "caveats": caveats,
+        "studio_settings": studio_settings,
+        "python_snippet": "\n".join(py_lines),
+        "portal_links": portal_links,
+        "plan": smart_plan.to_dict(),
+        "hardware": hw.to_dict(),
+        "top_candidates": [c.to_dict() for c in report.candidates[:4]],
+    }
 
 
 @app.post("/api/run")

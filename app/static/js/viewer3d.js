@@ -64,7 +64,7 @@ export class CAEViewer3D {
     this.projection = "persp";
     this.camera = this.perspCam;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     container.appendChild(this.renderer.domElement);
@@ -89,18 +89,27 @@ export class CAEViewer3D {
     this.controls.screenSpacePanning = true;
     this.setMousePreset("hypermesh");
 
-    // Lights
-    this.ambient = new THREE.AmbientLight(0xffffff, 0.58);
+    // 3-point Precision CAE Studio lighting
+    this.ambient = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.72);
     this.scene.add(this.ambient);
-    this.dl1 = new THREE.DirectionalLight(0xffffff, 0.85);
-    this.dl1.position.set(350, -450, 550);
+    this.dl1 = new THREE.DirectionalLight(0xffffff, 0.92);
+    this.dl1.position.set(380, -460, 560);
     this.scene.add(this.dl1);
-    this.dl2 = new THREE.DirectionalLight(0x60a5fa, 0.35);
-    this.dl2.position.set(-350, 350, -250);
+    this.dl2 = new THREE.DirectionalLight(0x7dd3fc, 0.42);
+    this.dl2.position.set(-380, 380, -240);
     this.scene.add(this.dl2);
+    this.dlRim = new THREE.DirectionalLight(0xc4b5fd, 0.24);
+    this.dlRim.position.set(0, 420, 320);
+    this.scene.add(this.dlRim);
 
     this.originAxes = new THREE.AxesHelper(110);
     this.scene.add(this.originAxes);
+
+    this.floorGrid = new THREE.GridHelper(600, 12, 0x334155, 0x1e293b);
+    this.floorGrid.rotation.x = Math.PI / 2;
+    this.floorGrid.position.set(200, 0, -60);
+    this.floorGrid.visible = false;
+    this.scene.add(this.floorGrid);
 
     this.voxelMesh = null;
     this.voxelCap = 0;
@@ -150,6 +159,21 @@ export class CAEViewer3D {
     if (!this.selectionMode) this._pickDown = null;
     this.requestRender();
     return this.selectionMode;
+  }
+
+  setGridVisible(visible) {
+    if (!this.floorGrid) return;
+    this.floorGrid.visible = Boolean(visible);
+    if (this.floorGrid.visible && this.bbox) {
+      const [lx, , lz] = this.bbox;
+      this.floorGrid.position.set(lx * 0.5, 0, -lz * 0.52);
+    }
+    this.requestRender();
+  }
+
+  capturePngDataUrl() {
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL("image/png");
   }
 
   pickElementAt(clientX, clientY) {

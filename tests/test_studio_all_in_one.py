@@ -143,3 +143,57 @@ def test_studio_pgd_preset_forwarding() -> None:
     assert payload["solver_info"]["pgd_preset"] == "balanced"
     assert payload["solver_info"]["pgd_refined"] is True
     assert res_obj.metadata["pgd_preset"] == "balanced"
+
+
+def test_studio_v45_wizard_endpoint_and_dual_mode_static_assets() -> None:
+    """Verify POST /api/wizard/recommend and relative standalone/HTTP static asset contract."""
+    from pathlib import Path
+
+    from app.server import WizardRecommendRequest, wizard_recommend_endpoint
+
+    # 1. Wizard covers static_to, cad_to (+ITD), single_elastic (>=42k S05 tip), dynamic_to (Beyond-ESL)
+    r_stat = wizard_recommend_endpoint(
+        WizardRecommendRequest(goal="static_to", nx=16, ny=6, nz=6, priority="auto_safe")
+    )
+    assert r_stat["source"] == "backend_live"
+    assert r_stat["studio_settings"]["solverMode"] == "auto"
+    assert "DesignProblem" in r_stat["python_snippet"]
+    assert len(r_stat["plain_summary"]) >= 2
+
+    r_cad = wizard_recommend_endpoint(
+        WizardRecommendRequest(goal="cad_to", nx=20, ny=8, nz=8, priority="auto_safe")
+    )
+    assert r_cad["plan"]["use_itd_bc"] is True
+    assert r_cad["studio_settings"]["itdBcMode"] == "on"
+
+    r_td = wizard_recommend_endpoint(
+        WizardRecommendRequest(goal="single_elastic", nx=48, ny=16, nz=16, priority="research_td")
+    )
+    assert r_td["plan"]["effective_solver"] == "hidenn_td"
+    assert any("42k" in c for c in r_td["caveats"])
+
+    r_be = wizard_recommend_endpoint(
+        WizardRecommendRequest(goal="dynamic_to", nx=16, ny=6, nz=6, use_beyond_esl=True)
+    )
+    assert r_be["plan"]["effective_solver"] == "fem_3d"
+    assert r_be["studio_settings"]["dynamicMethod"] == "modal_adjoint"
+
+    # 2. Root-relative mounts & standalone HTML / offline vendor contract
+    route_paths = {getattr(r, "path", "") for r in app.routes}
+    for mount_path in ("/style.css", "/js", "/vendor", "/static", "/portal"):
+        assert mount_path in route_paths, f"Missing route {mount_path}"
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    assert 'href="style.css"' in html
+    assert 'src="js/guide_wizard_data.js"' in html
+    assert 'src="js/guide_wizard.js"' in html
+    assert 'src="js/offline_studio_boot.js"' in html
+    assert 'src="js/main.js"' in html
+    assert "./vendor/three/three.module.js" in html
+    assert 'id="guideHubModal"' in html
+    assert 'id="btnOpenWizard"' in html
+    assert 'id="btnOpenGuide"' in html
+    assert html.count('id="btnRecommendSolvers"') == 1
+    assert (static_dir / "vendor" / "three" / "three.module.js").exists()
+    assert (static_dir / "vendor" / "three" / "OrbitControls.js").exists()
