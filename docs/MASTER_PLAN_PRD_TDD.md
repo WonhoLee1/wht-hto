@@ -738,6 +738,19 @@ flowchart LR
 | **`Track B` (스냅샷 DOE / ParamTO)** | - | 1D C-HiDeNN 보간 | **O** | **O** *(추론 보정)* | **O** *(`fit_greedy_rb`)* | 보정 시 PCG 경유 |
 | **`Track C` (스냅샷 0회 4D/5D DOE)** | - | `p=2` 1D 기저 | **O** *(`4D ITD`)* | **O** *(추론 보정)* | - | 보정 시 PCG 경유 |
 
+**사용 편의 프로파일(제안 개념) ↔ 옵션 결합 매트릭스 매핑표** *(설계 정리용 — 현재 `solver_profile` 인자는 아직 코드 미추가 상태)*
+
+앞서 제안한 사용 편의 프로파일은 위 매트릭스의 셀들을 **“사용자 목적”** 단위로 묶은 프리셋입니다. *(실제 구현 전에는 `§4.5.3 ⑦`의 `solver_mode` / `preconditioner` / `use_itd_bc` / `use_pc_rb` / `gmg_config`로 동일 조합을 직접 호출합니다.)*
+
+| 편의 프로파일 (제안) | 선택되는 메인 트랙 | `matrix_type` | `pgd_preset` / `use_chidenn` | `+ITD` (`use_itd_bc`) | `+PC` / `+RB` (`use_pc_rb`) | `preconditioner` (`GMGConfig`) | 폴백 / 비고 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`auto`** *(현재 기본 동작)* | Smart Auto-Router가 **`Track FEM`** 또는 **`Track A (PCG)`** 선택 | `spd(2)` *(필요 시 `-2/11`)* | `OFF` | `auto` *(CAD/롤러/SPCD 시 ON)* | `PCG` 시 **ON** | `auto` *(≥16k CPU / ≥10k CUDA 짝수 격자 → `gmg`)* | 저정밀(`TD-Base`, `Zero-Shot`) 절대 자동 선택 안 함 |
+| **`exact_direct`** | **`Track FEM`** (`fem_3d`) | `spd(2)` *(FRF/비대칭은 `-2/11`)* | `-` | `-` *(직접 소거)* | `-` | `-` | 기준선 · 소형 · Multi-RHS · Beyond-ESL · Free-Free · NLopt 응력/고유치 |
+| **`fast_large`** | **`Track A (PCG)`** (`hidenn_pcg`) | 최하위 `spd(2)` | `OFF` | `auto` | **ON** | **`gmg`** (`galerkin`, `v`, CUDA 시 Warp Gather ON) | 홀수 축/고종횡비/다중하중 시 `block_jacobi`, 보호 가드 시 `fem_3d` 안전 폴백 |
+| **`low_memory`** | **`Track A (PCG)`** (`hidenn_pcg`) | `-` | `OFF` | `auto` | **ON** | **`block_jacobi`** *(또는 `gmg(arithmetic, v)`)* | Level 0 `K_0 = 0 B`, Level 1+ CSR도 제거해 RAM/VRAM 최우선 절약 |
+| **`research_1d`** *(고급/연구용)* | **`Track A (TD)`** (`hidenn_td`) | `-` | **`balanced`** *(또는 `base`/`refined`)* | 선택 *(OFF=페널티 / ON=컬러링)* | `-` | `-` | 극저메모리(`0 B 3D 벡터`) 연구 전용 — **최종 `Kratos 10.4.4` 검증 필수** |
+| *(별도 워크플로우)* **DOE / 파라메트릭 추론** | **`Track B`** *(소수 스냅샷)* 또는 **`Track C`** *(0 스냅샷)* | `-` | `1D C-HiDeNN` (`p=2`) | 선택 *(`4D ITD` 등)* | **`+PC` 필수** *(+`Track B`는 `fit_greedy_rb`)* | 보정 시 `PCG` 경유 | 단일 `solve()`가 아닌 `INNTDParametricSurrogate` / `solve_parametric_*` / `ParametricTOSurrogate` 전용 (`10회+` 탐색 시 Advisor 추천) |
+
 #### 주요 용어 주석 (Glossary)
 
 * **Data-Free (무데이터)**: 사전 학습용 FE 스냅샷(해석 결과 DB) 없이 지배방정식($K\mathbf{u}=\mathbf{f}$)에서 직접 해를 구하는 방식 (`Track A`, `Track C`).
