@@ -444,3 +444,17 @@
   - `docs/MASTER_PLAN_PRD_TDD.md`: 헤더(`v3.26.0`), §1.3(깨진 파이프 복구 + `PyPARDISO`), §2.2(`FR-07/16/17`), §4.1(Layer 3), §4.5(`H17`/`S10~S15`/`60 HTML`/`+PC+RB`), §4.5.1, §4.5.3 ⑤ & **⑥ Smart Auto-Router 14행 매트릭스 + 취소선 교훈 대장**, §5(저장소 구조), §6(`Phase G/R`), §7(`Langelaar` 표 복구 + GMG/RB/PARDISO 문헌), §8.1(`F-21~F-23`, `22/23 Done`), §8.2(`v3.26.0`).
   - `AGENTS.md`, `README.md`, `docs/GPU_GMG_PORTING_GUIDE.md`, `examples/benchmark_guides.py` (`60 HTML` 재생성).
   - API 독스트링·사용 예제 확충: `src/wht_hto/__init__.py`, `src/wht_hto/api.py`, `src/wht_hto/solvers/{direct_solver,smart_router,gmg_preconditioner}.py`, `examples/quickstart_high_level_api.py`.
+
+
+---
+
+### Turn 70 — `2026-12-27` (`v3.26.1`: GPU/CUDA 정적 코드 리뷰 및 지적 7건 선제 패치)
+- **사용자 요청**: 현재 PC에 GPU가 없으므로 코드 리뷰 차원에서 CUDA/Warp 경로 검토 후, CPU에서 지금 바로 수정 가능한 7건(`P0-1`, `P0-2`, `P1-2`, `P1-4`, `P2-1`, `P2-2`, `P2-3`) 패치.
+- **적용 패치**:
+  1. `src/wht_hto/api.py` (`P0-1`): `is_cuda_active` & `eff_precond_pcg=="gmg"` & `gmg_config is None` 시 `GMGConfig(device=active_device, use_warp_kernels=True)` 자동 생성·전달.
+  2. `src/wht_hto/backends/warp_backend.py` (`P1-2`, `P2-1`): `_simp_modulus_kernel` 및 NumPy 폴백 음수 `rho` 클램프(`CUDA pow` `NaN` 방지), `ensure_warp_initialized()` 다중 GPU 인덱스 범위 검증(`cuda:99` → `cuda:0`/`cpu`).
+  3. `src/wht_hto/dynamics/modal_transient_adjoint.py` (`P1-4`, `P2-2`): `tape.reset()` 추가, `_resolve_warp_device("auto")→"cuda:0"`, `backend_tag="warp_cuda"|"warp_cpu"` 통일.
+  4. `tests/test_parametric_chidenn_td.py` (`P0-2`): `wp.init()` 선행 호출 및 Track C 라우팅 계약 docstring 정직화.
+  5. `tests/test_config_and_backends.py` (`P1-2`, `P2-1`, `P2-3`): 음수 클램프·`cuda:99` 폴백 + `@pytest.mark.cuda` `test_eval_simp_modulus_warp_cuda_parity()` 신설(`3 → 4` CUDA 테스트).
+  6. `tests/test_smart_router_and_direct_solver.py` (`P0-1`): 모의 CUDA `ComputeContext`에서 `GMGConfig(device="cuda:0", use_warp_kernels=True)` 자동 주입 회귀 검증 추가.
+- **문서 동기화**: `docs/MASTER_PLAN_PRD_TDD.md`, `docs/GPU_GMG_PORTING_GUIDE.md`, `AGENTS.md`, `README.md` (`v3.26.1`, `237 passed, 4 CUDA deselected`).

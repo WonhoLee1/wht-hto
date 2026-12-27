@@ -494,9 +494,13 @@ def test_kratos_unstructured_hex8_static_parity() -> None:
 
 @pytest.mark.cuda
 def test_parametric_chidenn_td_cuda_parity() -> None:
-    """Verify CUDA backend parity (< 1e-5) for Track C 4D A Priori Parametric C-HiDeNN-TD."""
+    """Verify ``device='cuda'`` routing contract for Track C 4D A Priori Parametric C-HiDeNN-TD.
+
+    Note: Current 1D operators run on CPU NumPy until dedicated Warp GPU Track C kernels are added.
+    """
     import warp as wp
 
+    wp.init()
     if not wp.is_cuda_available():
         pytest.skip("No CUDA GPU detected.")
     nx, ny, nz = 6, 2, 2

@@ -1622,6 +1622,9 @@ class DesignProblem:
         eff_precond_pcg: Literal["block_jacobi", "gmg"] = (
             "gmg" if solver_plan.effective_preconditioner == "gmg" else "block_jacobi"
         )
+        eff_gmg_config = gmg_config
+        if eff_gmg_config is None and eff_precond_pcg == "gmg" and is_cuda_active:
+            eff_gmg_config = GMGConfig(device=self.compute_context.active_device, use_warp_kernels=True)
         in_final_polish: bool = False
 
         pgd_cfg = resolve_pgd_preset(
@@ -1998,7 +2001,7 @@ class DesignProblem:
                             deflation_basis=defl_mat_itd,
                             deflation_accept_tol=defl_acc_tol_itd,
                             preconditioner=eff_precond_pcg,
-                            gmg_config=gmg_config,
+                            gmg_config=eff_gmg_config,
                         )
                         u = itd_sol.reconstruct_u_glob()
                         last_pcg_iters = int(itd_sol.pcg_iters)
@@ -2069,7 +2072,7 @@ class DesignProblem:
                         deflation_basis=defl_mat,
                         deflation_accept_tol=defl_acc_tol,
                         preconditioner=eff_precond_pcg,
-                        gmg_config=gmg_config,
+                        gmg_config=eff_gmg_config,
                     )
                     u = hyb_sol.reconstruct_u_glob()
                     if hyb_sol.n_modes > 0:

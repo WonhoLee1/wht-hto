@@ -475,11 +475,11 @@ if HAS_WARP:
 
 
 def _resolve_warp_device(device: str) -> str:
-    """Resolve ``'auto' | 'cuda' | 'cpu'`` into an active Warp device string."""
+    """Resolve ``'auto' | 'cuda' | 'cpu'`` into an active Warp device string (``'cpu'`` or ``'cuda:<idx>'``)."""
     if device == "auto":
         if HAS_WARP:
             wp.init()
-            return "cuda" if wp.is_cuda_available() else "cpu"
+            return "cuda:0" if wp.is_cuda_available() else "cpu"
         return "cpu"
     return ensure_warp_initialized(device)
 
@@ -577,6 +577,7 @@ def newmark_modal_adjoint_warp(
     bar_c = wp_c.grad.numpy().astype(np.float64, copy=True)
     bar_p = wp_p.grad.numpy().astype(np.float64, copy=True)
     tape.zero()
+    tape.reset()
 
     bar_lam = bar_lam_direct + bar_c * dc_dlam
     bar_lam = np.where(lam >= _LAM_FLOOR, bar_lam, 0.0)
@@ -962,7 +963,8 @@ def _run_time_adjoint(
 
     dev = _resolve_warp_device(cfg.device)
     q_dyn, bar_lam, bar_p = newmark_modal_adjoint_warp(evals, p_t, dt, dJ_dq, device=dev, **kwargs)
-    return q_dyn, bar_lam, bar_p, f"warp_{dev}"
+    backend_tag = "warp_cuda" if dev.startswith("cuda") else "warp_cpu"
+    return q_dyn, bar_lam, bar_p, backend_tag
 
 
 def _forward_q_only(

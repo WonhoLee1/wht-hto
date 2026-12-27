@@ -211,6 +211,36 @@ def test_design_problem_smart_auto_router_and_gmg_end_to_end() -> None:
     )
     assert rel_c < 1e-4
 
+    # Simulated CUDA active context auto-constructs GMGConfig(device="cuda:0", use_warp_kernels=True)
+    # and falls back cleanly on CPU-only hosts without bypassing the Warp path.
+    from unittest.mock import patch
+
+    from wht_hto.backends.device_manager import ComputeContext
+    from wht_hto.solvers.gmg_preconditioner import GMGConfig
+
+    seen_cfgs: list[GMGConfig | None] = []
+    from wht_hto.solvers import chidenn_td_solver as _tds
+
+    orig_hyb = _tds.CHiDeNNTDSolver3D.solve_hybrid_pgd_pcg
+
+    def _spy_hyb(self, *args, **kwargs):
+        seen_cfgs.append(kwargs.get("gmg_config"))
+        return orig_hyb(self, *args, **kwargs)
+
+    p_cu = _make_box()
+    p_cu.compute_context = ComputeContext(
+        requested_device="cuda",
+        active_device="cuda:0",
+        active_backend="warp",
+        precision="fp64",
+        warp_available=True,
+        jax_available=True,
+    )
+    with patch.object(_tds.CHiDeNNTDSolver3D, "solve_hybrid_pgd_pcg", _spy_hyb):
+        p_cu.solve(vol_frac=0.45, n_iter=1, optimizer="oc", solver_mode="hidenn_pcg", preconditioner="gmg")
+    assert seen_cfgs and isinstance(seen_cfgs[0], GMGConfig)
+    assert seen_cfgs[0].device == "cuda:0" and seen_cfgs[0].use_warp_kernels is True
+
     # 2. Roller BC with use_itd_bc=None (auto) automatically activates +ITD with 0.0 leakage
     m = StructuredHexMesh3D(nx=8, ny=3, nz=3, Lx=80.0, Ly=30.0, Lz=30.0, E0=70_000.0, nu=0.33)
     x0 = np.flatnonzero(np.isclose(m.coords[:, 0], 0.0))

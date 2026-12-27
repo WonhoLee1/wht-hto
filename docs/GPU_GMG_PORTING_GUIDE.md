@@ -1,4 +1,4 @@
-# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.26.0`)
+# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.26.1`)
 
 본 문서는 `WHT-HTO`의 **`Track A+PC+RB` / `Track A+PC+RB+ITD`** 선형 솔버에 탑재된 **FP64 Matrix-Free 3D Geometric Multigrid (GMG) V-cycle 전처리기**와 **NVIDIA Warp CPU/CUDA 커널**을 추후 NVIDIA GPU(CUDA) 환경으로 옮겨 극한 성능($O(N)$ 확장성, `1M~30M+ DoF`)으로 보강하기 위한 실전 가이드입니다.
 
@@ -52,11 +52,11 @@
 ## 3. GPU 장비 이식 후 4단계 보강 구현 체크리스트
 
 ### Phase G1 — CUDA 즉시 활성화 및 기준 프로파일링
-1. **CUDA 전용 테스트 즉시 실행**:
+1. **CUDA 전용 테스트 즉시 실행 (`4`건, `v3.26.1` 패치 반영 완료)**:
    ```powershell
    uv run pytest -m cuda -v
    ```
-   `tests/test_gmg_preconditioner.py::test_warp_gmg_kernels_cuda_parity` 통과 확인 (4개 Warp 커널 + 전체 V-cycle `< 1e-12`).
+   `test_gmg_preconditioner.py::test_warp_gmg_kernels_cuda_parity`, `test_modal_transient_adjoint.py::test_warp_cuda_modal_adjoint`, `test_config_and_backends.py::test_eval_simp_modulus_warp_cuda_parity`, `test_parametric_chidenn_td.py::test_parametric_chidenn_td_cuda_parity` 통과 확인. *(참고: `v3.26.1`에서 `api.py`의 CUDA 활성 시 `GMGConfig(device=active_device, use_warp_kernels=True)` 자동 주입, `ensure_warp_initialized` 다중 GPU 인덱스 검증, `_simp_modulus_kernel` 음수 `NaN` 클램프, `tape.reset()`이 이미 선제 패치됨.)*
 2. **GMGConfig CUDA 실행**:
    ```python
    from wht_hto import GMGConfig, solve_itd_blended_pcg

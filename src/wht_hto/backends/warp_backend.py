@@ -13,12 +13,28 @@ except (ImportError, OSError, RuntimeError):  # pragma: no cover
 
 
 def ensure_warp_initialized(device: str = "cpu") -> str:
+    """Initialize NVIDIA Warp and resolve ``device`` safely across CPU / single- / multi-GPU hosts."""
     if not HAS_WARP:
         raise RuntimeError("warp-lang is not installed. Run `uv sync` to install NVIDIA Warp.")
     wp.init()
-    if device.startswith("cuda") and not wp.is_cuda_available():
-        return "cpu"
-    return device
+    dev = str(device).strip().lower()
+    if dev.startswith("cuda"):
+        n_cuda = (
+            int(wp.get_cuda_device_count())
+            if hasattr(wp, "get_cuda_device_count")
+            else (1 if wp.is_cuda_available() else 0)
+        )
+        if n_cuda <= 0:
+            return "cpu"
+        if dev == "cuda":
+            return "cuda:0"
+        idx_str = dev.split(":", 1)[1] if ":" in dev else ""
+        if idx_str.isdigit():
+            idx = int(idx_str)
+            if 0 <= idx < n_cuda:
+                return f"cuda:{idx}"
+        return "cuda:0"
+    return dev
 
 
 if HAS_WARP:
@@ -32,7 +48,9 @@ if HAS_WARP:
         penal: wp.float64,
     ):
         tid = wp.tid()
-        e_out[tid] = e_min + (rho[tid] ** penal) * (e0 - e_min)
+        # Clamp tiny negative noise to avoid CUDA pow(negative, double) -> NaN.
+        r = wp.max(rho[tid], wp.float64(0.0))
+        e_out[tid] = e_min + (r ** penal) * (e0 - e_min)
 
 
 def eval_simp_modulus_warp(
@@ -45,7 +63,8 @@ def eval_simp_modulus_warp(
     """Evaluate SIMP Young's modulus field in FP64 on NVIDIA Warp CPU/CUDA (falls back to NumPy)."""
     rho_f64 = np.ascontiguousarray(rho, dtype=np.float64)
     if not HAS_WARP:
-        return e_min + (rho_f64**penal) * (e0 - e_min)
+        r_safe = np.maximum(rho_f64, 0.0)
+        return e_min + (r_safe**penal) * (e0 - e_min)
 
     dev = ensure_warp_initialized(device)
     flat = rho_f64.ravel()
