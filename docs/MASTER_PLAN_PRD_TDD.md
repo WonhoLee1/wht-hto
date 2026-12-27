@@ -2,7 +2,7 @@
 
 > **문서 성격**: 본 문서는 다물체 동역학(MBD) 기반 로봇 프레임의 초고속 동적 위상최적화(Dynamic Topology Optimization) 프레임워크 `WHT-HTO`의 마스터플랜(Master Plan), 제품 요구사항 정의서(PRD), 기술 설계서(TDD), 문헌 자기검증표, 그리고 기능 구현·변경·개선 이력 관리 대장(Living Document)을 통합한 단일 기준 문서(Single Source of Truth)입니다.
 >
-> **문서 버전**: ~~`v3.27.0 (Adaptive Solver Advisor 벤치마크 순위표 · Warp+pyFANTOM 초저메모리 전략 · PyPARDISO · Smart Auto-Router · GMG+Warp · 13-Track · 60 HTML; 설계 기준선 v1.5.0)`~~ → **`v3.28.0 (Phase W1 Hybrid-GMG: Warp Node-Centric Gather · Level 1+ Galerkin P^T K P · V/W-Cycle · PyPARDISO 최하위 · Device-Resident; 설계 기준선 v1.5.0)`** | **기준일**: ~~`2026-12-26`~~ → **`2026-12-27`** | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
+> **문서 버전**: ~~`v3.28.0 (Phase W1 Hybrid-GMG: Warp Node-Centric Gather · Level 1+ Galerkin P^T K P · V/W-Cycle · PyPARDISO 최하위 · Device-Resident; 설계 기준선 v1.5.0)`~~ → **`v3.28.1 (Docs-Only: 사용자용 솔버 auto/수동 3축 빠른 치트시트 추가; 설계 기준선 v1.5.0)`** | **기준일**: ~~`2026-12-26`~~ → **`2026-12-27`** | **대상 범위**: Windows/Linux 코드 기반(Python API / CLI / Studio v4.0) 프레임워크 구현 및 검증 통합 기준 문서
 
 ## 1. 배경, 개발 필요성 및 개발 원칙
 
@@ -602,6 +602,23 @@ Kratos Multiphysics `10.4.4`는 단순 사후 검증기를 넘어 **3가지 역�
 > | **`PyPARDISO` 통합** | ~~매 호출 `PyPardisoSolver()` 재-glob (`126.5 ms/회`) & `PyPardisoError` 미포착 & `free_memory(everything=False)` 누수~~ | **`mkl_rt` 1회 캐싱 (`0.05 ms/회`, `2,500×`↑) · `PyPardisoError` 동적 포착 · `free_memory(everything=True)` · 실패 시 내부 해제** | `PyPARDISO` `17.5× vs SuperLU` 실효성 회복 |
 > | **`mma_obj_scale` 안내** | ~~`10~100` 일괄 권장 문구~~ | **`C/C₀`로 이미 정규화됨 (`v3.7.9` 실측)** | 멀티하중 10배+ 차이 시 `normalize_loadcases=True` 권장 |
 
+**⑦ 사용자용 솔버 선택 빠른 치트시트 (`auto` 기본 + 수동 3축, `v3.28.1`)**
+
+평소에는 내부 원리를 몰라도 **무설정 `auto` 1줄**(`prob.solve(vol_frac=0.35, n_iter=20)`)만 쓰면 되며, 추천 근거가 필요할 때는 `prob.recommend_solvers().format_table()`을 확인하면 됩니다. 수동 지정이 필요할 때만 **3개 축**(**① `solver_mode`**, **② `preconditioner`**, **③ `use_pc_rb` / `use_itd_bc`**)을 순서대로 선택하세요.
+
+| 원하는 상황 | 그대로 붙여넣는 호출 예시 |
+| :--- | :--- |
+| **일반 기본 (고민 없음)** | `prob.solve(vol_frac=0.35, n_iter=20)` |
+| **정답 기준선 / 소형·다중하중 직접해** | `prob.solve(..., solver_mode="fem_3d")` |
+| **중형·홀수축·초저메모리 PCG** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="block_jacobi", use_pc_rb=True)` |
+| **대형·급경계 `0/1` Hybrid-GMG (CPU 권장)** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", use_pc_rb=True)` *(기본 `galerkin + v + PyPARDISO`)* |
+| **극고대비·GPU용 `W-Cycle` + Warp Gather** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", use_pc_rb=True, gmg_config=GMGConfig(coarse_operator="galerkin", cycle="w", use_warp_kernels=True, device="auto"))` |
+| **극저메모리 GMG (Level 1+ CSR 제거)** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", gmg_config=GMGConfig(coarse_operator="arithmetic", cycle="v"))` |
+| **외부 CAD/롤러 `+ITD` (`0.0` 누설) 강제** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="auto", use_itd_bc=True, use_pc_rb=True)` |
+| **순수 1D 텐서 분해 연구 (`0 B 3D 벡터`)** | `prob.solve(..., solver_mode="hidenn_td", pgd_preset="balanced")` *(최종 `verify_with_kratos()` 필수)* |
+
+> **Studio UI 단순화 원칙**: UI에는 `솔버 모드` · `전처리기` · `+ITD` · `+PC/+RB` 4개만 노출하며, `gmg` 선택 시 기본 `galerkin + v + PyPARDISO`로 자동 동작합니다. (`cycle="w"` / `arithmetic` 세부 전환은 Python `GMGConfig` 전용.)
+
 ### 4.6 설계 타당성 정밀 감사 및 보완·안전 대책 (Design Audit & Mitigation Plan)
 
 본 프레임워크 설계가 이론적·물리적으로 구현할 가치가 있는지(타당성)를 냉정하게 감사한 결과, **핵심 파이프라인(Data-Free C-HiDeNN-TD + Outer ESL + Kratos 10.4.4 검증 게이트)은 학술적·공학적으로 충분히 타당하고 실무 가치가 높으나, 다음 5가지 구조적 취약점에 대한 사전 보완 대책이 반드시 수반되어야 합니다.**
@@ -1013,3 +1030,4 @@ wht-hto/
 | `v3.26.1` | 2026-12-27 | **GPU/CUDA 코드 리뷰 지적 7건 선제 패치 (`P0-1/2`, `P1-2/4`, `P2-1~3`)** | ① `api.py`: `is_cuda_active` + `eff_precond_pcg=="gmg"` & `gmg_config=None` 시 `GMGConfig(device=active_device, use_warp_kernels=True)` 자동 생성(`P0-1` 조용한 CPU 우회 차단). ② `warp_backend.py`: `ensure_warp_initialized()` 다중 GPU 인덱스 범위 검증(`cuda:99` → `cuda:0`/`cpu`, `P2-1`) 및 `_simp_modulus_kernel` 음수 노이즈 클램프(`NaN` 차단, `P1-2`). ③ `modal_transient_adjoint.py`: `tape.reset()` 추가(`P1-4`), `_resolve_warp_device("auto")→"cuda:0"` & `backend_tag="warp_cuda"|"warp_cpu"` 정합(`P2-2`). ④ `test_parametric_chidenn_td.py`(`wp.init()` + 라우팅 계약 docstring 정정, `P0-2`), `test_config_and_backends.py`(음수 클램프/범위 초과 + `@pytest.mark.cuda` `eval_simp_modulus_warp`, `P2-3`), `test_smart_router_and_direct_solver.py`(모의 CUDA `GMGConfig` 자동 주입 검증). | `237 passed, 4 CUDA deselected` (`37`개 모듈), `ruff 0`, `BOM_FILES: 0`. *(GPU PC 미보유로 CPU/정적 코드 리뷰 기반 패치 완료; Phase G2/G3 PCIe 상주 버퍼는 GPU 이식 시 수행)* |
 | `v3.27.0` | 2026-12-27 | **Adaptive Solver Advisor (`F-24`) 신설 · Warp+`pyFANTOM` 초저메모리 전략서 수립** | ① `src/wht_hto/solvers/solver_advisor.py` 신설(`HardwareProfile`, `probe_hardware_profile`, `estimate_solver_memory_mb`, `SolverCandidate`, `SolverRecommendationReport`, `recommend_solvers`: 8종 후보를 **속도 40% · 메모리 25% · 정확도 25% · 즉시 실행 10%** + OOM 가드 + 실측 벤치마크 근거 표로 순위화, `ROADMAP`/`INSTALLABLE` 정직 표기). ② `api.py`: `DesignProblem._inspect_problem_routing_features()` DRY 추출, `DesignProblem.recommend_solvers()`, `result.metadata["solver_rankings"]` 저장. ③ `examples_catalog.py`·`app/server.py`·`app/static/{index.html,js/api.js,js/main.js}`: `POST /api/solver/recommend`, `[추천 솔버 순위 보기]` 버튼, `[추천 솔버 순위]` 탭 + 원클릭 `[적용]`(XSS `escapeHtml`). ④ `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` 신설(`Phase W1~W4`). ⑤ `tests/test_solver_advisor.py` 신설(+3건). | `240 passed, 4 CUDA deselected` (`38`개 모듈), `SmartSolverPlan` #1 `READY` 100% 정합, OOM 강등·비정형 `Tet4`·Multi-RHS·반복 탐색(`≥10회`) 검증 통과(`ruff 0`, `node --check 0`, `BOM_FILES: 0`). |
 | `v3.28.0` | 2026-12-27 | **Phase W1 Hybrid-GMG (`pyFANTOM` 흡수): Warp Node-Centric Gather · Level 1+ Galerkin $P^T K P$ · V/W-Cycle · `PyPARDISO` 최하위 · Device-Resident** | ① `src/wht_hto/backends/warp_gmg_kernels.py` & `backends/__init__.py`: 무-`edofs`·무-`atomic_add` `_gmg_h8_matvec_gather_kernel`/`h8_matvec_gather_warp` + device-resident 5종 커널(`_gmg_csr_matvec_kernel`, `_gmg_scale_mask_kernel`, `_gmg_residual_mask_kernel`, `_gmg_axpy_mask_kernel`, `_gmg_prolong_add_3d_kernel`). ② `src/wht_hto/solvers/gmg_preconditioner.py`: `GMGConfig(coarse_operator="galerkin"\|"arithmetic", cycle="v"\|"w", prefer_pardiso_coarse=True)`, Level-0-matrix-free 매크로 요소 Galerkin 조립(`_build_galerkin_level1_csr`), `l>=1` 희소 $P^T A P$, CSR 블록-야코비 역행렬, 최하위 `factorize_sparse` (`PyPARDISO mtype=2` → `splu`, RBM 가드), `close()`/`__del__()`, Device-Resident `_cycle_warp()`. ③ `tests/test_gmg_preconditioner.py`: +3건(Gather 전형상, Galerkin 대수 항등식 `< 1e-13` & V/W SPD & Warp 정합, 급경계 `0/1` 개선 + `PyPARDISO`). ④ `solver_advisor.py` 실측 근거 갱신 및 `WARP_PYFANTOM_MEMORY_STRATEGY.md`·`GPU_GMG_PORTING_GUIDE.md` 동기화. | **`Warp Gather` `err=1.88e-16~1.93e-16`**; **`32×12×12 sharp01` (`16,731 DoF`, `1e-6`)**: `BJ 1,928it(6.314s)` → `GMG-Arith-V 263it(6.101s)` → **`GMG-Gal-V 252it(4.918s, 1.28×, 15.18 MB)`** / `GMG-Gal-W 239it(8.473s)`; `16×8×8 uniform` `102→10it(W)`; `coarse_backend=pypardiso`; `243 passed, 4 CUDA deselected` (`38`개 모듈), `ruff 0`, `BOM_FILES: 0`. |
+| `v3.28.1` | 2026-12-27 | **사용자용 솔버 선택 빠른 치트시트 (`auto` 기본 + 수동 3축) 반영 (Docs-Only)** | `README.md` (`§2.1`) 및 `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ⑦`)에 무설정 `auto` 1줄 사용법, 수동 선택 3축, 상황별 복붙 예시 8종, Studio UI 단순화 원칙 추가 및 `README.md` `§5` 문서 버전 동기화. | 코드 변경 없는 문서 가독성 보강 (`BOM_FILES: 0`, 기존 `243 passed, 4 CUDA deselected` 기준선 유지). |

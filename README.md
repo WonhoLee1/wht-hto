@@ -118,6 +118,38 @@ with factorize_sparse(K_ff, matrix_type="spd") as fac:
 # 구 별칭 자동 호환: c_hidenn_td -> hidenn_td, hybrid_pgd_pcg -> hidenn_pcg, use_rb_recycle -> use_pc_rb
 ```
 
+### 2.1 솔버 선택 빠른 가이드 (`auto` 1줄 + 수동 3축 치트시트)
+
+내부 옵션이 많아 보이지만 **평소에는 아무 옵션도 주지 않는 `auto` 1줄만 쓰면 됩니다.** (`auto`는 항상 정확해 `IoU 100% · ΔC 0.00%`만 선택합니다.)
+
+```python
+# 1) 기본 권장: 고민 없이 auto (문제 크기·제약·하드웨어에 맞춰 자동 선택)
+res = prob.solve(vol_frac=0.35, n_iter=20)
+
+# 2) 실행 전 속도·정확도·메모리 추천 근거표가 궁금할 때
+advice = prob.recommend_solvers()
+print(advice.format_table())
+res = prob.solve(vol_frac=0.35, n_iter=20, **advice.top_ready.solve_kwargs)
+```
+
+수동 선택이 꼭 필요할 때만 **3개 축**을 순서대로 고르면 됩니다.
+- **축 ① 엔진 (`solver_mode`)**: `"auto"`(기본) · `"fem_3d"`(직접해 기준선) · `"hidenn_pcg"`(대형 주력, `0 B 3D K`) · `"hidenn_td"`(극저메모리 연구용, 단독 인증 금지)
+- **축 ② 전처리기 (`preconditioner`)** *(`hidenn_pcg` 전용)*: `"auto"`(기본) · `"block_jacobi"`(중형/홀수축/최소 메모리) · `"gmg"`(`pyFANTOM` 흡수 Hybrid-GMG: 기본 `galerkin + v + PyPARDISO`)
+- **축 ③ 옵션 레이어 (`use_pc_rb`, `use_itd_bc`)**: `use_pc_rb`(PCG 가속, `auto` 시 자동 ON) · `use_itd_bc`(`None`=CAD/롤러/SPCD 자동, `True`=`0.0` 누설 강제)
+
+| 원하는 상황 | 그대로 붙여넣는 호출 예시 |
+| :--- | :--- |
+| **일반 기본 (고민 없음)** | `prob.solve(vol_frac=0.35, n_iter=20)` |
+| **정답 기준선 / 소형·다중하중 직접해** | `prob.solve(..., solver_mode="fem_3d")` |
+| **중형·홀수축·초저메모리 PCG** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="block_jacobi", use_pc_rb=True)` |
+| **대형·급경계 `0/1` Hybrid-GMG (CPU 권장)** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", use_pc_rb=True)` |
+| **극고대비·GPU용 `W-Cycle` + Warp Gather** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", use_pc_rb=True, gmg_config=GMGConfig(coarse_operator="galerkin", cycle="w", use_warp_kernels=True, device="auto"))` |
+| **극저메모리 GMG (Level 1+ CSR 제거)** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="gmg", gmg_config=GMGConfig(coarse_operator="arithmetic", cycle="v"))` |
+| **외부 CAD/롤러 `+ITD` (`0.0` 누설) 강제** | `prob.solve(..., solver_mode="hidenn_pcg", preconditioner="auto", use_itd_bc=True, use_pc_rb=True)` |
+| **순수 1D 텐서 분해 연구 (`0 B 3D 벡터`)** | `prob.solve(..., solver_mode="hidenn_td", pgd_preset="balanced")` *(최종 Kratos 검증 필수)* |
+
+> **Studio UI**에는 `솔버 모드` · `전처리기` · `+ITD` · `+PC/+RB` 4개만 노출되어 있으며, `gmg`를 선택하면 기본 `galerkin + v + PyPARDISO`로 자동 동작합니다.
+
 ---
 
 ## 3. 내장 70 kgf 휴머노이드 하체 MBD 프로파일 (`data/profiles/`)
@@ -143,7 +175,7 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 
 ---
 
-## 4. 전 계층 검증 벤치마크 & 오프라인 HTML 포털 (`v3.26.0`)
+## 4. 전 계층 검증 벤치마크 & 오프라인 HTML 포털 (`v3.28.1`)
 
 `outputs/index.html`에서 **`QS` + Stage 0(`H01~H17`) + Stage P(`P01~P12`) + Stage 1(`S01~S15`) + Stage 2(`D01~D07`) + Stage T(`T01~T06`) + 통일 13-Track 종합 비교(`RB_TO`)** 전 **59종 예제**의 3D 솔리드 대시보드 PNG(`pasteljet`, 3D 실제 축 길이비)와 한국어 해설 HTML(**총 60개 HTML**)을 오프라인으로 열람할 수 있습니다.
 
@@ -156,9 +188,9 @@ uv run python examples/stage2_dynamic/d03_robot_frame_mbd_proof.py
 ---
 
 ## 5. 핵심 문서
-- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · Smart Auto-Router 매트릭스 · 문헌 자기검증 · 변경이력 대장 (`v3.27.0`)
-- `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` — Warp + `pyFANTOM` 초저메모리 통합 전략 & Adaptive Solver Advisor (`v3.27.0`, `Phase W1~W4`)
-- `docs/GPU_GMG_PORTING_GUIDE.md` — Matrix-Free 3D GMG + NVIDIA Warp CUDA 포팅 가이드 & `PyPARDISO` 실측 (`v3.26.1`)
+- `docs/MASTER_PLAN_PRD_TDD.md` — 통합 마스터플랜 · PRD · TDD · Smart Auto-Router 매트릭스 · 사용자 치트시트 · 변경이력 대장 (`v3.28.1`)
+- `docs/WARP_PYFANTOM_MEMORY_STRATEGY.md` — Warp + `pyFANTOM` 초저메모리 통합 전략 & Phase W1 실측 (`v3.28.0`, `Phase W1 Done / W2~W4`)
+- `docs/GPU_GMG_PORTING_GUIDE.md` — Hybrid Matrix-Free 3D GMG + NVIDIA Warp CUDA 포팅 가이드 (`v3.28.0`)
 - `docs/BEYOND_ESL_THEORY_AND_DEV_PLAN.md` — Beyond-ESL 차세대 동적 수반 최적화 이론적 배경 및 Phase 5A~5C 코드 개발 상세 계획
 - `dev_log/plan_kratos_dynamic_option_20261223.md` — Kratos-native 동적 옵션(`solver_mode="kratos_only"`, `dynamic_method="kratos_implicit"`) Phase K 상세 계획
 - `docs/ADR/` — 핵심 아키텍처 결정 기록 (`ADR-001` 이중 백엔드/FP64/단위계, `ADR-002` 하이브리드/솔버 표준명, `ADR-003` 2-Stage Beyond-ESL)
