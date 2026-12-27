@@ -399,3 +399,20 @@
   - **`INN`**: *Interpolating Neural Network* (국부 형상함수 기반 보간 신경망, 학습 노드 정확 통과). `WHT-HTO`에서는 오직 `Track B (INN-TD)` 전용.
   - **`ID` vs `OOD`**: `ID`(In-Distribution, 내삽: `T01 +15°`, `T06 (+20°, 0.22)`) vs `OOD`(Out-of-Distribution, 외삽/구속 전환: `T01 +75°`, `T06 (+60°, 0.40)`, `Fixed→Roller`).
   - **기록 원칙**: 벤치마크/리포트/마스터플랜 표에서 전 `13-Track`(no-ITD `Track A+PC+RB` 포함)을 생략 없이 전체 기록.
+
+---
+
+### Turn 67 — `2026-12-27` (`v3.25.1`: GMG 실측 스케일링/`0/1 TO` 검증 · 루프 역할 · GMG 비적용 6대 조건 기록)
+- **사용자 질문/요청**: ① GMG 사용 여부 옵션화 방식 확인, ② GMG 성능 실측 검증 가능 여부("믿을 수 있나?"), ③ 표의 반복수(`pcg_iters`)가 어떤 계산의 반복수인지, ④ GMG 역할의 쉬운 설명, ⑤ GMG를 사용하면 안 되는 경우, ⑥ 문서 기록 요청.
+- **옵션 정책**: 저수준 솔버(`solve_hybrid_pgd_pcg`, `solve_itd_blended_pcg`) 기본값은 `"block_jacobi"`, `"gmg"`는 선택 옵션으로 유지(고수준 `DesignProblem.solve()`·Studio UI 확장은 필요 시 `"auto" | "block_jacobi" | "gmg"`로 연결 가능).
+- **CPU 실측 스케일링 & 실제 수렴 `0/1 TO` (`pcg_tol=1e-7`, `Sparse LU` 대비 `u_L2` 오차 `4.9e-11 ~ 5.4e-10`)**:
+  - 균일 `16×8×8` (`4,131 DoF`): `LU 0.178s` | `BJ 102it (0.033s)` | `GMG 12it (0.036s, 0.91× vs BJ, 4.95× vs LU)`
+  - 균일 `24×8×10` (`7,425 DoF`): `LU 0.376s` | `BJ 132it (0.071s)` | `GMG 14it (0.060s, 1.19× vs BJ, 6.30× vs LU)`
+  - 균일 `32×12×12` (`16,731 DoF`): `LU 2.097s` | `BJ 185it (0.230s)` | `GMG 14it (0.134s, 1.72× vs BJ, 15.66× vs LU)`
+  - 실제 `0/1 TO` `24×8×10` (std, `7,425 DoF`): `LU 0.459s` | `BJ 303it (0.132s)` | `GMG 41it (0.135s, 0.97× vs BJ, 3.39× vs LU)`
+  - 실제 `0/1 TO` `24×8×10` (`+ITD`, `7,425 DoF`): `LU 0.386s` | `BJ 303it (0.132s)` | `GMG 41it (0.147s, 0.90× vs BJ, 2.63× vs LU)`
+- **핵심 설명 기록**:
+  - **바깥 루프(`n_iter`, TO 형상 최적화 반복)** vs **안쪽 루프(`pcg_iters`, 매 스텝 정적 $K\mathbf{u}=\mathbf{f}$ 선형 풀이 반복)**. `GMG`·`+RB`는 안쪽 루프를, `Track B`는 바깥 루프를 단축.
+  - **GMG V-사이클 역할**: 미세 격자에서 고주파 잔주름 2회 다림질(Pre-Smooth) → 조대 격자로 축소(`R`)해 전체 큰 굽힘(저주파)을 직접해로 1회 해결 → 확대 보간(`P`) + 2회 마무리 다림질(Post-Smooth).
+  - **GMG 비적용/불리 6대 조건**: ① 비정형 CAD Tet4/Tet10 메쉬(→ AMG/Direct LU), ② 고주파 FRF($K-\omega^2 M$)·접촉·u-p 안장점 등 비-SPD(→ Direct LU), ③ 극단적 종횡비(얇은 판재/쉘)·강한 이방성(→ 방향성 코서닝/라인 스무더), ④ 1복셀 초고대비 미로형 `0/1` 위상(→ Galerkin $P^T K P$/AMG), ⑤ 소형 격자(`< 1만 DoF`) & 다중 하중(`Multi-RHS` 수십 개 동시 해석 → Direct LU), ⑥ Free-Free/국소 점 구속 누락 경계(→ 특이치 평형화 스무딩 폴백).
+- **반영 위치**: `docs/GPU_GMG_PORTING_GUIDE.md` (`§1`·`§5`), `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ⑤`·`§8.2 v3.25.1`), 본 로그. (코드 변경 없음, `233 passed, 3 CUDA deselected` 기준선 유지.)
