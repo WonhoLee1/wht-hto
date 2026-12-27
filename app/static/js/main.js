@@ -91,6 +91,9 @@ const state = {
   activeFlatIdx: null,
   lastDynamicResponse: null,
   lastAnaCompare: null,
+  deformMode: "pct",   // "pct" | "factor"
+  deformPct: 0.0,
+  deformFactor: 0.0,
 };
 
 let viewer = null;
@@ -586,11 +589,82 @@ function resetOptimizationResults() {
   refreshAllCharts();
 }
 
+function computeDeformScale(res, customVoxels = null) {
+  if (state.isPreview || !res) {
+    return { scale: 0, maxDisp: 0, maxSpan: 1, hasDisp: false };
+  }
+  const voxels = customVoxels || res.voxels || [];
+  const nd = res.surface_mesh?.node_disp;
+  const hasTetDisp = Array.isArray(nd) && nd.length > 0;
+  const hasVoxDisp = !hasTetDisp && voxels.some((v) => v.ux != null);
+  if (!hasTetDisp && !hasVoxDisp) {
+    return { scale: 0, maxDisp: 0, maxSpan: 1, hasDisp: false };
+  }
+  const maxSpan = Math.max(...(res.bbox || [100, 100, 100]), 1e-6);
+  let maxDisp = Number(res.metrics?.max_disp_mm) || 0;
+  if (maxDisp <= 0) {
+    if (hasTetDisp) {
+      for (let i = 0; i < nd.length; i += 3) {
+        const d = Math.hypot(nd[i], nd[i + 1], nd[i + 2]);
+        if (d > maxDisp) maxDisp = d;
+      }
+    } else {
+      for (let i = 0; i < voxels.length; i++) {
+        const v = voxels[i];
+        if (v.ux == null) continue;
+        const d = Math.hypot(v.ux || 0, v.uy || 0, v.uz || 0);
+        if (d > maxDisp) maxDisp = d;
+      }
+    }
+  }
+  if (maxDisp <= 1e-18) {
+    return { scale: 0, maxDisp: 0, maxSpan, hasDisp: false };
+  }
+  const scale = state.deformMode === "pct"
+    ? ((state.deformPct / 100.0) * maxSpan) / maxDisp
+    : Math.max(0, Number(state.deformFactor) || 0);
+  return { scale, maxDisp, maxSpan, hasDisp: true };
+}
+
+function syncDeformUI(info) {
+  const lbl = $("lblDeformScale");
+  const sl = $("slDeformPct");
+  const inp = $("deformFactor");
+  if (!info.hasDisp) {
+    if (lbl) lbl.textContent = "대기 (해석 후 활성)";
+    return;
+  }
+  const pct = (info.scale * info.maxDisp / info.maxSpan) * 100.0;
+  if (lbl) {
+    if (info.scale <= 0) {
+      lbl.textContent = "0× (원형)";
+    } else {
+      const fTxt = info.scale >= 100
+        ? `${Math.round(info.scale).toLocaleString()}×`
+        : info.scale >= 1
+          ? `${info.scale.toFixed(1)}×`
+          : `${info.scale.toFixed(2)}×`;
+      lbl.textContent = `${fTxt} (${pct.toFixed(1)}%)`;
+    }
+  }
+  if (sl && document.activeElement !== sl) {
+    sl.value = String(Math.min(25, Math.max(0, pct)).toFixed(1));
+  }
+  if (inp && document.activeElement !== inp) {
+    inp.value = info.scale <= 0
+      ? "0"
+      : (info.scale >= 100 ? String(Math.round(info.scale)) : String(Number(info.scale.toPrecision(4))));
+  }
+}
+
 function renderCurrentScene(customVoxels = null, frameMeta = null) {
   if (!viewer || !state.lastResult) return;
   const res = state.lastResult;
   const voxels = customVoxels || res.voxels || [];
   const fieldMode = $("fieldMode").value;
+  const deformInfo = computeDeformScale(res, customVoxels);
+  syncDeformUI(deformInfo);
+  const showUndeformed = Boolean($("chkUndeformed")?.checked ?? true);
   const isRegions = fieldMode === "regions";
   $("regionLegend").style.display = isRegions ? "block" : "none";
   $("cbBar").style.background = isRegions
@@ -631,6 +705,8 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
       clip: getClipState(),
       showBBox: $("chkBBox").checked,
       showEdges: $("chkEdges").checked,
+      deformScale: deformInfo.scale,
+      showUndeformed,
     });
     viewer.renderCadOverlay(null, false);
   } else {
@@ -645,6 +721,8 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
       showBBox: $("chkBBox").checked,
       showGhost: $("chkGhost").checked,
       showEdges: $("chkEdges").checked,
+      deformScale: deformInfo.scale,
+      showUndeformed,
     });
     viewer.renderCadOverlay(res.cad_overlay || null, Boolean($("chkCadOverlay")?.checked ?? true));
   }
@@ -1331,7 +1409,7 @@ $("slRho").oninput = (e) => {
     else renderCurrentScene();
   };
 });
-["flipX", "flipY", "flipZ", "chkBBox", "chkGhost", "chkEdges", "chkCadOverlay"].forEach((id) => {
+["flipX", "flipY", "flipZ", "chkBBox", "chkGhost", "chkEdges", "chkCadOverlay", "chkUndeformed"].forEach((id) => {
   if (!$(id)) return;
   $(id).onchange = () => {
     if (state.activeFrameIdx >= 0 && state.frameCache.has(state.activeFrameIdx)) selectFrame(state.activeFrameIdx);
@@ -2090,6 +2168,45 @@ async function init() {
     $("btnApplyMesh").onclick = handleVoxelInputChange;
     if ($("meshMode")) {
       $("meshMode").onchange = () => loadModelPreview(state.activeModelId, false);
+    }
+    // Deformation scaling controls (bidirectional % <-> factor + presets)
+    if ($("slDeformPct")) {
+      $("slDeformPct").oninput = () => {
+        state.deformMode = "pct";
+        state.deformPct = Math.max(0, parseFloat($("slDeformPct").value) || 0);
+        renderCurrentScene();
+      };
+    }
+    if ($("deformFactor")) {
+      const onFac = () => {
+        state.deformMode = "factor";
+        state.deformFactor = Math.max(0, parseFloat($("deformFactor").value) || 0);
+        renderCurrentScene();
+      };
+      $("deformFactor").oninput = onFac;
+      $("deformFactor").onchange = onFac;
+    }
+    if ($("btnDeformZero")) {
+      $("btnDeformZero").onclick = () => {
+        state.deformMode = "pct";
+        state.deformPct = 0.0;
+        state.deformFactor = 0.0;
+        renderCurrentScene();
+      };
+    }
+    if ($("btnDeformTrue")) {
+      $("btnDeformTrue").onclick = () => {
+        state.deformMode = "factor";
+        state.deformFactor = 1.0;
+        renderCurrentScene();
+      };
+    }
+    if ($("btnDeformAuto")) {
+      $("btnDeformAuto").onclick = () => {
+        state.deformMode = "pct";
+        state.deformPct = 10.0;
+        renderCurrentScene();
+      };
     }
 
     const btnCad = $("btnTriggerCadUpload");

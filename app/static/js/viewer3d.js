@@ -132,11 +132,13 @@ export class CAEViewer3D {
     this.spcGroup = new THREE.Group();
     this.surfaceGroup = new THREE.Group();
     this.cadOverlayGroup = new THREE.Group();
+    this.undeformedGroup = new THREE.Group();
     this.scene.add(this.arrowGroup);
     this.scene.add(this.spiderGroup);
     this.scene.add(this.spcGroup);
     this.scene.add(this.surfaceGroup);
     this.scene.add(this.cadOverlayGroup);
+    this.scene.add(this.undeformedGroup);
 
     this.bbox = [400, 80, 100];
     this.voxelSize = [20, 20, 20];
@@ -493,10 +495,13 @@ export class CAEViewer3D {
     showBBox = true,
     showGhost = false,
     showEdges = true,
+    deformScale = 0.0,
+    showUndeformed = false,
   }) {
     this.bbox = bbox;
     this.voxelSize = voxelSize;
     this._clearGroup(this.surfaceGroup);
+    this._clearGroup(this.undeformedGroup);
 
     const [Lx, Ly, Lz] = bbox;
     const xThresh = clip.flipX ? Lx * (1 - clip.x) : Lx * clip.x;
@@ -524,12 +529,16 @@ export class CAEViewer3D {
       const id = v.elem_idx ?? v.elemIdx;
       if (id != null) this._voxelByIdAll.set(parseInt(id, 10), v);
     }
+    const hasDisp = !isPreview && deformScale > 0 && visible.some((v) => v.ux != null);
     this._ensureVoxelMesh(visible.length, voxelSize);
     if (this.voxelMesh) {
       this.voxelMesh.count = visible.length;
       for (let i = 0; i < visible.length; i++) {
         const v = visible[i];
-        this._dummy.position.set(v.x, v.y, v.z);
+        const px = hasDisp ? (v.x + deformScale * (v.ux || 0)) : v.x;
+        const py = hasDisp ? (v.y + deformScale * (v.uy || 0)) : v.y;
+        const pz = hasDisp ? (v.z + deformScale * (v.uz || 0)) : v.z;
+        this._dummy.position.set(px, py, pz);
         this._dummy.updateMatrix();
         this.voxelMesh.setMatrixAt(i, this._dummy.matrix);
         if (fieldMode === "regions") {
@@ -576,7 +585,10 @@ export class CAEViewer3D {
       const pos = new Float32Array(visible.length * 12 * 6);
       let p = 0;
       for (let i = 0; i < visible.length; i++) {
-        const { x, y, z } = visible[i];
+        const v = visible[i];
+        const x = hasDisp ? (v.x + deformScale * (v.ux || 0)) : v.x;
+        const y = hasDisp ? (v.y + deformScale * (v.uy || 0)) : v.y;
+        const z = hasDisp ? (v.z + deformScale * (v.uz || 0)) : v.z;
         for (let e = 0; e < 12; e++) {
           const seg = boxEdges[e];
           pos[p++] = x + seg[0]; pos[p++] = y + seg[1]; pos[p++] = z + seg[2];
@@ -588,6 +600,25 @@ export class CAEViewer3D {
       const lmat = new THREE.LineBasicMaterial({ color: this.theme === "light" ? 0x334155 : 0x0f172a, transparent: true, opacity: 0.32 });
       this.edgeLines = new THREE.LineSegments(lgeo, lmat);
       this.scene.add(this.edgeLines);
+    }
+
+    // Optional undeformed reference ghost when deformation scaling is active.
+    if (hasDisp && showUndeformed && visible.length > 0 && visible.length <= 12000) {
+      const uGeo = new THREE.BoxGeometry(voxelSize[0] * 0.99, voxelSize[1] * 0.99, voxelSize[2] * 0.99);
+      const uMat = new THREE.MeshBasicMaterial({
+        color: 0x94a3b8,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false,
+      });
+      const uMesh = new THREE.InstancedMesh(uGeo, uMat, visible.length);
+      for (let i = 0; i < visible.length; i++) {
+        this._dummy.position.set(visible[i].x, visible[i].y, visible[i].z);
+        this._dummy.updateMatrix();
+        uMesh.setMatrixAt(i, this._dummy.matrix);
+      }
+      uMesh.instanceMatrix.needsUpdate = true;
+      this.undeformedGroup.add(uMesh);
     }
 
     // Optional translucent design-domain ghost.
@@ -647,6 +678,8 @@ export class CAEViewer3D {
     clip = { x: 1, y: 1, z: 1, flipX: false, flipY: false, flipZ: false },
     showBBox = true,
     showEdges = true,
+    deformScale = 0.0,
+    showUndeformed = false,
   }) {
     if (this.voxelMesh) this.voxelMesh.visible = false;
     if (this.edgeLines) {
@@ -670,6 +703,7 @@ export class CAEViewer3D {
       this.selectionMesh = null;
     }
     this._clearGroup(this.surfaceGroup);
+    this._clearGroup(this.undeformedGroup);
     if (!surfaceMesh || !surfaceMesh.vertices || !surfaceMesh.faces) {
       this.requestRender();
       return 0;
@@ -683,6 +717,8 @@ export class CAEViewer3D {
     const vmArr = surfaceMesh.face_vm_norm || null;
     const dispArr = surfaceMesh.face_disp_norm || null;
     const valArr = surfaceMesh.face_val_norm || null;
+    const nd = surfaceMesh.node_disp || null;
+    const hasDisp = !isPreview && deformScale > 0 && Array.isArray(nd) && nd.length === verts.length;
 
     // Derive world-space bounds for accurate clipping regardless of origin offset.
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -701,6 +737,7 @@ export class CAEViewer3D {
 
     const nFaces = Math.floor(faces.length / 3);
     const posList = [];
+    const origPosList = hasDisp && showUndeformed ? [] : null;
     const colList = [];
     let visCount = 0;
     for (let t = 0; t < nFaces; t++) {
@@ -714,11 +751,26 @@ export class CAEViewer3D {
       if (clip.flipY ? cy < yThresh - 1e-6 : cy > yThresh + 1e-6) continue;
       if (clip.flipZ ? cz < zThresh - 1e-6 : cz > zThresh + 1e-6) continue;
 
-      posList.push(
-        verts[i0], verts[i0 + 1], verts[i0 + 2],
-        verts[i1], verts[i1 + 1], verts[i1 + 2],
-        verts[i2], verts[i2 + 1], verts[i2 + 2],
-      );
+      if (origPosList) {
+        origPosList.push(
+          verts[i0], verts[i0 + 1], verts[i0 + 2],
+          verts[i1], verts[i1 + 1], verts[i1 + 2],
+          verts[i2], verts[i2 + 1], verts[i2 + 2],
+        );
+      }
+      if (hasDisp) {
+        posList.push(
+          verts[i0] + deformScale * nd[i0], verts[i0 + 1] + deformScale * nd[i0 + 1], verts[i0 + 2] + deformScale * nd[i0 + 2],
+          verts[i1] + deformScale * nd[i1], verts[i1 + 1] + deformScale * nd[i1 + 1], verts[i1 + 2] + deformScale * nd[i1 + 2],
+          verts[i2] + deformScale * nd[i2], verts[i2 + 1] + deformScale * nd[i2 + 1], verts[i2 + 2] + deformScale * nd[i2 + 2],
+        );
+      } else {
+        posList.push(
+          verts[i0], verts[i0 + 1], verts[i0 + 2],
+          verts[i1], verts[i1 + 1], verts[i1 + 2],
+          verts[i2], verts[i2 + 1], verts[i2 + 2],
+        );
+      }
       if (fieldMode === "regions") {
         const r = roles[t] || 0;
         this._tmpColor.setHex(r === 3 ? 0xef4444 : (r === 2 ? 0x06b6d4 : 0x60a5fa));
@@ -759,6 +811,27 @@ export class CAEViewer3D {
           opacity: 0.28,
         });
         this.surfaceGroup.add(new THREE.LineSegments(wGeo, wMat));
+      }
+
+      if (origPosList && origPosList.length > 0) {
+        const uGeo = new THREE.BufferGeometry();
+        uGeo.setAttribute("position", new THREE.Float32BufferAttribute(origPosList, 3));
+        uGeo.computeVertexNormals();
+        const uMat = new THREE.MeshBasicMaterial({
+          color: 0x94a3b8,
+          transparent: true,
+          opacity: 0.12,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+        });
+        this.undeformedGroup.add(new THREE.Mesh(uGeo, uMat));
+        const uEdgeGeo = new THREE.EdgesGeometry(uGeo, 25);
+        const uEdgeMat = new THREE.LineBasicMaterial({
+          color: 0x94a3b8,
+          transparent: true,
+          opacity: 0.45,
+        });
+        this.undeformedGroup.add(new THREE.LineSegments(uEdgeGeo, uEdgeMat));
       }
     }
 

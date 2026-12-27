@@ -584,3 +584,12 @@
   - `A01` 정해석(CAD `2,243,522.0 mm³`): `Tet4(Gmsh)` `C=4.86 (ΔVol 0.14%, 16.9ms)` vs `ITD+ITD` `C=5.31 (ΔVol 1.00%, 0 B K)` vs `ITD FEM` `C=5.31 (0.00% 차이)` vs `0/1 복셀` `C=5.88 (ΔVol 0.51%)`; 동해석 `f1`: `923.2 / 833.0 / 796.4 Hz`.
   - `A02` 정해석(CAD `1,454,973.7 mm³`): `Tet4(Gmsh)` `C=5.02 (ΔVol 0.39%, 12.5ms)` vs `ITD+ITD` `C=5.70 (ΔVol 0.00%, 131.3ms, 0 B K)` vs `0/1 복셀` `C=5.95 (ΔVol 1.03%)`; 동해석 `f1`: `958.6 / 840.5 (1D-TD 894.9) / 836.8 Hz`.
 - **검증**: JS 7파일 `node --check` `EXIT=0`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, 전체 CPU 회귀 **`260 passed, 4 deselected in 199.11s`** (`39`개 모듈).
+
+## Turn 80 (2026-12-28) — `v3.34.1`: Studio `v4.7` 3D 변형량 스케일링 & 원형 고스트 비교 추가
+- **사용자 요청**: "변형량 스케일링 하는 기능이 없던데 추가하자."
+- **주요 구현**:
+  1. 백엔드 실변위 벡터 노출(추가 해석 0회, 유효숫자 5자리): `cad_tet_mesher.py::build_tet4_surface_payload(..., node_disp=...)`, `studio_analysis.py`(`_fmt_sig5`, `_element_disp_vectors`, `ux/uy/uz`, `has_displacement`), `api.py`(`OptimizationResult.u_glob`, `to_web_payload`에 `ux/uy/uz` & `has_displacement`).
+  2. Three.js 변형 렌더링(`viewer3d.js`): `undeformedGroup` 신설, `renderVoxels`/`renderSurfaceMesh`에 `deformScale`·`showUndeformed` 연동(단면 클리핑 원형 좌표 기준 고정, 요소 엣지·법선 동시 갱신, 반투명 원형 고스트).
+  3. Studio UI(`index.html`, `main.js`): `#viewTools`에 `#slDeformPct`(0~25%), `#deformFactor`(직접 배율 입력 양방향 동기), `0×`/`1×`/`자동 10%` 프리셋 버튼, `#chkUndeformed`(원형 고스트) 추가.
+  4. 회귀 테스트 추가: `tests/test_studio_standalone_analysis.py::test_deformation_displacement_vectors_hex_tet4_and_to` (`11→12`).
+- **검증**: JS 7파일 `node --check` `OK`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, Studio 4모듈 **`41 passed` (`78.42s`)**, 전체 CPU 회귀 실행 중(`261 passed, 4 CUDA deselected` 확인 후 커밋·푸시).

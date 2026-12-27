@@ -393,6 +393,55 @@ def test_heterogeneous_pair_ab_tet4_vs_itd_hex() -> None:
     assert "vol_err_a_pct" in ps and "vol_err_b_pct" in ps
 
 
+def test_deformation_displacement_vectors_hex_tet4_and_to() -> None:
+    """Verify exact physical displacement vectors are emitted for ITD hex, Gmsh Tet4, TO results, and UI."""
+    from wht_hto import DesignProblem, ForceLoadCase
+
+    # 1. Standalone ITD hex static analysis
+    res_hex = run_standalone_analysis_endpoint(
+        StandaloneAnalysisRequest(
+            model_id="A01",
+            analysis_type="static",
+            mesh_mode="itd_hex",
+            nx=10,
+            ny=4,
+            nz=10,
+            solver_mode="track_fem",
+        )
+    )
+    assert res_hex["has_displacement"] is True
+    norms_hex = [float(np.linalg.norm([v["ux"], v["uy"], v["uz"]])) for v in res_hex["voxels"]]
+    assert all(np.isfinite(norms_hex)) and max(norms_hex) > 0.0
+
+    # 2. Standalone Gmsh Tet4 static analysis
+    res_tet = run_standalone_analysis_endpoint(
+        StandaloneAnalysisRequest(
+            model_id="A01",
+            analysis_type="static",
+            mesh_mode="tet4",
+            solver_mode="tet4_fem",
+        )
+    )
+    assert res_tet["has_displacement"] is True
+    nd = res_tet["surface_mesh"]["node_disp"]
+    assert len(nd) == 3 * res_tet["surface_mesh"]["n_nodes"]
+    assert np.all(np.isfinite(nd)) and float(np.max(np.abs(nd))) > 0.0
+
+    # 3. Topology optimization result web payload
+    prob = DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=60.0, Ly=30.0, Lz=30.0)
+    prob.add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -500.0)))
+    to_res = prob.solve(vol_frac=0.45, n_iter=2, solver_mode="fem_3d")
+    wp = to_res.to_web_payload({"id": "BOX", "name": "Box"}, "static")
+    assert wp["has_displacement"] is True
+    norms_to = [float(np.linalg.norm([v["ux"], v["uy"], v["uz"]])) for v in wp["voxels"]]
+    assert all(np.isfinite(norms_to)) and max(norms_to) > 0.0
+
+    # 4. Studio UI deformation scaling controls present
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    for token in ('id="slDeformPct"', 'id="deformFactor"', 'id="btnDeformZero"', 'id="btnDeformTrue"', 'id="btnDeformAuto"', 'id="chkUndeformed"'):
+        assert token in html, f"Missing deformation control token: {token}"
+
+
 if __name__ == "__main__":
     test_analysis_models_catalog_and_previews()
     test_standalone_static_analysis_fem_vs_pcg_on_lbracket()
@@ -405,4 +454,5 @@ if __name__ == "__main__":
     test_itd_hex_subcell_consistency_no_double_scaling()
     test_cross_mesh_static_and_dynamic_comparison_endpoint()
     test_heterogeneous_pair_ab_tet4_vs_itd_hex()
+    test_deformation_displacement_vectors_hex_tet4_and_to()
     print("All standalone analysis tests passed.")

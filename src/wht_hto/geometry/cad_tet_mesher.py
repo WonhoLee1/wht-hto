@@ -281,9 +281,27 @@ def build_tet4_surface_payload(
     face_vm: np.ndarray | None = None,
     face_disp: np.ndarray | None = None,
     face_val: np.ndarray | None = None,
+    node_disp: np.ndarray | None = None,
     cad_vol_mm3: float | None = None,
 ) -> dict[str, Any]:
-    """Serialize a ``tet4`` boundary surface into a compact JSON payload for Three.js rendering."""
+    """Serialize a ``tet4`` boundary surface into a compact JSON payload for Three.js rendering.
+
+    Args:
+        mesh: Source ``UnstructuredMesh3D`` with ``cell_type == "tet4"``.
+        bnd_faces: Optional pre-extracted outward boundary triangles ``(n_bf, 3)``.
+        parent_elems: Optional parent tetrahedron index for each boundary face.
+        fixed_nodes: Optional fixed boundary node indices for role coloring.
+        load_nodes: Optional loaded boundary node indices for role coloring.
+        face_vm: Optional von Mises stress values per boundary face.
+        face_disp: Optional displacement magnitude values per boundary face.
+        face_val: Optional strain energy values per boundary face.
+        node_disp: Optional nodal displacement vector ``(3 * n_nodes,)`` or ``(n_nodes, 3)`` in mm
+            serialized with 5 significant digits for 3D deformation scaling.
+        cad_vol_mm3: Optional exact CAD surface volume in ``mm^3``.
+
+    Returns:
+        Compact dictionary consumable by ``CAEViewer3D.renderSurfaceMesh``.
+    """
     if bnd_faces is None or parent_elems is None:
         bnd_faces, parent_elems = extract_tet4_boundary_surface(mesh)
     mesh_vol = float(np.sum(mesh.elem_volumes))
@@ -326,6 +344,12 @@ def build_tet4_surface_payload(
     if face_val is not None:
         v_max = max(float(np.max(face_val)) if face_val.size else 1.0, 1e-18)
         out["face_val_norm"] = [round(float(v / v_max), 4) for v in face_val]
+    if node_disp is not None:
+        nd_arr = np.asarray(node_disp, dtype=np.float64).reshape(mesh.n_nodes, 3)
+        out["node_disp"] = [
+            0.0 if abs(float(v)) < 1e-18 else float(f"{float(v):.5g}")
+            for v in nd_arr.ravel()
+        ]
     return out
 
 

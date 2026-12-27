@@ -405,6 +405,7 @@ class OptimizationResult:
     fixed_nodes: np.ndarray | None = None
     load_nodes: np.ndarray | None = None
     non_design_mask: np.ndarray | None = None
+    u_glob: np.ndarray | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -659,25 +660,38 @@ class OptimizationResult:
             reg = "load" if is_load else ("bc" if is_bc else ("non_design" if nd_3d[i, j, k] else "design"))
             return reg, is_load, is_bc
 
+        u_elem_vec: np.ndarray | None = None
+        if self.u_glob is not None and self.u_glob.size == self.mesh.n_dof:
+            u_elem_vec = np.mean(
+                np.asarray(self.u_glob, dtype=np.float64).reshape(self.mesh.n_nodes, 3)[self.mesh.conn],
+                axis=1,
+            ).reshape(self.mesh.nx, self.mesh.ny, self.mesh.nz, 3)
+
+        def _fmt_d(val: float) -> float:
+            return 0.0 if abs(val) < 1e-18 else float(f"{val:.5g}")
+
         voxels = []
         for i, j, k, v in zip(ii, jj, kk, e_vals):
             reg, is_load, is_bc = _region(int(i), int(j), int(k))
-            voxels.append(
-                {
-                    "elem_idx": int((int(i) * self.mesh.ny + int(j)) * self.mesh.nz + int(k)),
-                    "i": int(i),
-                    "j": int(j),
-                    "k": int(k),
-                    "x": round(float(self.mesh.xs[i] + 0.5 * self.mesh.dx), 2),
-                    "y": round(float(self.mesh.ys[j] + 0.5 * self.mesh.dy), 2),
-                    "z": round(float(self.mesh.zs[k] + 0.5 * self.mesh.dz), 2),
-                    "rho": round(float(self.cleaned_rho_3d[i, j, k]), 3),
-                    "val": round(float(v / e_max), 4),
-                    "region": reg,
-                    "is_load": is_load,
-                    "is_bc": is_bc,
-                }
-            )
+            item: dict[str, Any] = {
+                "elem_idx": int((int(i) * self.mesh.ny + int(j)) * self.mesh.nz + int(k)),
+                "i": int(i),
+                "j": int(j),
+                "k": int(k),
+                "x": round(float(self.mesh.xs[i] + 0.5 * self.mesh.dx), 2),
+                "y": round(float(self.mesh.ys[j] + 0.5 * self.mesh.dy), 2),
+                "z": round(float(self.mesh.zs[k] + 0.5 * self.mesh.dz), 2),
+                "rho": round(float(self.cleaned_rho_3d[i, j, k]), 3),
+                "val": round(float(v / e_max), 4),
+                "region": reg,
+                "is_load": is_load,
+                "is_bc": is_bc,
+            }
+            if u_elem_vec is not None:
+                item["ux"] = _fmt_d(float(u_elem_vec[i, j, k, 0]))
+                item["uy"] = _fmt_d(float(u_elem_vec[i, j, k, 1]))
+                item["uz"] = _fmt_d(float(u_elem_vec[i, j, k, 2]))
+            voxels.append(item)
         load_points = (
             [
                 [round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)]
@@ -694,6 +708,7 @@ class OptimizationResult:
         return {
             "model": model_info,
             "analysis_type": analysis_type,
+            "has_displacement": u_elem_vec is not None,
             "voxel_size": [round(self.mesh.dx, 2), round(self.mesh.dy, 2), round(self.mesh.dz, 2)],
             "bbox": [self.mesh.Lx, self.mesh.Ly, self.mesh.Lz],
             "voxels": voxels,
@@ -2021,7 +2036,9 @@ class DesignProblem:
 
             field_aux["K_full"] = K_loc
             field_aux["spcd_dofs_list"] = spcd_list_aux
+            field_aux["u_list"] = u_list
             daf_val = max_daf_cur
+            field_aux["u_list"] = u_list
             return float(obj_total), grad_total, e_rep, md_rep, cc_map, K_ff_loc, lu_loc, u_list, kin_list
 
         def _eval_field(
@@ -2384,6 +2401,7 @@ class DesignProblem:
 
             field_aux["K_full"] = K_loc
             field_aux["spcd_dofs_list"] = spcd_list_aux
+            field_aux["u_list"] = u_list
 
             if normalize_loadcases and len(c_l) > 1:
                 for cspec_k, c_val_k in zip(solver_cases_cur, c_l):
@@ -2413,7 +2431,7 @@ class DesignProblem:
             return float(oc), dcf.reshape(mesh.nx, mesh.ny, mesh.nz), eel, md, cc, K_ff_loc, lu_loc, u_list, kin_list
 
         case_ref_compliances: dict[str, float] = {}
-        field_aux: dict[str, Any] = {"K_full": None, "spcd_dofs_list": None}
+        field_aux: dict[str, Any] = {"K_full": None, "spcd_dofs_list": None, "u_list": []}
         ks_scale_ref: dict[str, float] = {"val": 0.0}
         robust_scale_ref: dict[str, float] = {"val": 0.0}
         stress_c_k: float = 1.0
@@ -3268,6 +3286,12 @@ class DesignProblem:
             warm_start_applied=bool(warm_start_applied),
         )
 
+        u_list_final = field_aux.get("u_list") or []
+        u_glob_final = (
+            np.asarray(max(u_list_final, key=lambda arr: float(np.max(np.abs(arr)))), dtype=np.float64).copy()
+            if u_list_final
+            else None
+        )
         return OptimizationResult(
             mesh=mesh,
             rho_3d=rho_phys,
@@ -3287,6 +3311,7 @@ class DesignProblem:
             rbe_equilibrium_err=rbe_err,
             connectivity=conn_rep,
             audit_checks=audit_checks,
+            u_glob=u_glob_final,
             metadata={
                 "aggregation": aggregation,
                 "symmetry": sym,

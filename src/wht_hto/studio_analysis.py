@@ -225,6 +225,18 @@ def _rotate_force_xz(force_vec: np.ndarray, angle_deg: float) -> np.ndarray:
     return np.array([c * fx - s * fz, fy, s * fx + c * fz], dtype=np.float64)
 
 
+def _fmt_sig5(v: float) -> float:
+    """Format a floating-point displacement value compactly with 5 significant digits."""
+    fv = float(v)
+    return 0.0 if abs(fv) < 1e-18 else float(f"{fv:.5g}")
+
+
+def _element_disp_vectors(mesh: StructuredHexMesh3D, u_glob: np.ndarray) -> np.ndarray:
+    """Compute element-centroid 3D displacement vectors ``(n_elems, 3)`` from global nodal DOFs."""
+    u_nodes = np.asarray(u_glob, dtype=np.float64).reshape(mesh.n_nodes, 3)
+    return np.mean(u_nodes[mesh.conn], axis=1)
+
+
 def _compute_field_arrays(
     mesh: StructuredHexMesh3D,
     u_glob: np.ndarray,
@@ -272,6 +284,7 @@ def _build_analysis_viewer_payload(
     elem_vol_frac: np.ndarray | None = None,
     cad_overlay: dict[str, Any] | None = None,
     mesh_mode: str = "voxel",
+    u_elem_vec: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Build Studio Three.js-compatible payload carrying energy, von Mises, displacement, and cut-cell fields."""
     void_flat = void_mask.ravel()
@@ -297,7 +310,7 @@ def _build_analysis_viewer_payload(
         reg = "load" if is_load else ("bc" if is_bc else ("cut_cell" if is_cut else ("non_design" if is_nd else "design")))
         ii, rem = divmod(e, mesh.ny * mesh.nz)
         jj, kk = divmod(rem, mesh.nz)
-        voxels.append({
+        vox_item: dict[str, Any] = {
             "elem_idx": int(e),
             "i": int(ii),
             "j": int(jj),
@@ -317,13 +330,19 @@ def _build_analysis_viewer_payload(
             "region": reg,
             "is_load": is_load,
             "is_bc": is_bc,
-        })
+        }
+        if u_elem_vec is not None:
+            vox_item["ux"] = _fmt_sig5(float(u_elem_vec[e, 0]))
+            vox_item["uy"] = _fmt_sig5(float(u_elem_vec[e, 1]))
+            vox_item["uz"] = _fmt_sig5(float(u_elem_vec[e, 2]))
+        voxels.append(vox_item)
 
     payload: dict[str, Any] = {
         "model": model_info,
         "analysis_type": analysis_type,
         "mesh_mode": mesh_mode,
         "has_cad": cad_overlay is not None,
+        "has_displacement": u_elem_vec is not None,
         "is_standalone_analysis": True,
         "voxel_size": [round(float(mesh.dx), 2), round(float(mesh.dy), 2), round(float(mesh.dz), 2)],
         "bbox": [float(mesh.Lx), float(mesh.Ly), float(mesh.Lz)],
@@ -365,6 +384,7 @@ def _build_tet4_analysis_viewer_payload(
     analysis_type: str = "fe_analysis",
     esl_table: list[dict[str, Any]] | None = None,
     dynamic_response: dict[str, Any] | None = None,
+    node_disp: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Build Studio Three.js-compatible payload carrying a conforming Gmsh ``tet4`` boundary surface mesh."""
     bnd_faces, parent_elems = extract_tet4_boundary_surface(tet_mesh)
@@ -377,6 +397,7 @@ def _build_tet4_analysis_viewer_payload(
         face_vm=vm_elem[parent_elems],
         face_disp=disp_elem[parent_elems],
         face_val=e_elem[parent_elems],
+        node_disp=node_disp,
         cad_vol_mm3=cad_vol_mm3,
     )
     span = tet_mesh.bbox_max - tet_mesh.bbox_min
@@ -385,6 +406,7 @@ def _build_tet4_analysis_viewer_payload(
         "analysis_type": analysis_type,
         "mesh_mode": "tet4",
         "has_cad": True,
+        "has_displacement": node_disp is not None,
         "is_standalone_analysis": True,
         "voxel_size": [round(float(span[0] / max(model_info.get("nx", 20), 1)), 2), round(float(span[1] / max(model_info.get("ny", 8), 1)), 2), round(float(span[2] / max(model_info.get("nz", 10), 1)), 2)],
         "bbox": [round(float(span[0]), 2), round(float(span[1]), 2), round(float(span[2]), 2)],
@@ -1046,6 +1068,8 @@ def run_standalone_analysis(
             e_env = np.zeros(tet_mesh.n_elems, dtype=np.float64)
             vm_env = np.zeros(tet_mesh.n_elems, dtype=np.float64)
             d_env = np.zeros(tet_mesh.n_elems, dtype=np.float64)
+            u_dom_tet: np.ndarray | None = None
+            u_dom_tet_norm = -1.0
             total_c = 0.0
             total_w = 0.0
             total_elapsed = 0.0
@@ -1061,6 +1085,10 @@ def run_standalone_analysis(
                 fv = np.asarray(lc.get("force_N", preset.default_force_N), dtype=np.float64) * float(load_scale)
                 mv = np.asarray(lc.get("moment_Nmm", preset.default_moment_Nmm), dtype=np.float64) * float(load_scale)
                 sol_t = solve_tet4_static(tet_mesh, fixed_nodes, load_nodes, fv, mv)
+                u_norm_t = float(np.max(np.abs(sol_t["u"])))
+                if u_norm_t > u_dom_tet_norm:
+                    u_dom_tet_norm = u_norm_t
+                    u_dom_tet = sol_t["u"]
                 e_env = np.maximum(e_env, sol_t["e_elem"])
                 vm_env = np.maximum(vm_env, sol_t["vm_elem"])
                 d_env = np.maximum(d_env, sol_t["disp_elem"])
@@ -1112,7 +1140,7 @@ def run_standalone_analysis(
             return _build_tet4_analysis_viewer_payload(
                 tet_mesh, fixed_nodes, load_nodes, origin, arrows, e_env, vm_env, d_env,
                 model_info, metrics, solver_info, audits, cad_vol_mm3=cad_vol,
-                analysis_type="static_analysis", esl_table=esl_table,
+                analysis_type="static_analysis", esl_table=esl_table, node_disp=u_dom_tet,
             )
 
         # Dynamic Tet4 modal Newmark-beta
@@ -1180,6 +1208,7 @@ def run_standalone_analysis(
             sol_td["e_elem"], sol_td["vm_elem"], sol_td["disp_elem"],
             model_info, metrics, solver_info, audits, cad_vol_mm3=cad_vol,
             analysis_type="dynamic_analysis", esl_table=esl_table, dynamic_response=dyn_resp,
+            node_disp=sol_td["u"],
         )
 
     # ---------- Hex Mesh Path (itd_hex or voxel) ----------
@@ -1252,6 +1281,8 @@ def run_standalone_analysis(
         e_env = np.zeros(mesh.n_elems, dtype=np.float64)
         vm_env = np.zeros(mesh.n_elems, dtype=np.float64)
         d_env = np.zeros(mesh.n_elems, dtype=np.float64)
+        u_dom_hex: np.ndarray | None = None
+        u_dom_hex_norm = -1.0
         total_c = 0.0
         total_w = 0.0
         total_elapsed = 0.0
@@ -1298,6 +1329,10 @@ def run_standalone_analysis(
                 arrows.append({"origin": list(prob.arrow_origin), "force": [float(v) for v in fv], "moment": [float(v) for v in mv], "label": name})
                 esl_table.append({"esl_id": name, "mode": "FORCE", "t_ms": 0.0, "Fx_N": round(float(fv[0]), 1), "Fy_N": round(float(fv[1]), 1), "Fz_N": round(float(fv[2]), 1), "Mx_Nmm": round(float(mv[0]), 1), "My_Nmm": round(float(mv[1]), 1), "Mz_Nmm": round(float(mv[2]), 1), "inertia_norm_N": 0.0})
 
+            u_norm_h = float(np.max(np.abs(sol["u"])))
+            if u_norm_h > u_dom_hex_norm:
+                u_dom_hex_norm = u_norm_h
+                u_dom_hex = sol["u"]
             e_lc, vm_lc, d_lc = _compute_field_arrays(mesh, sol["u"], prob.void_mask, edofs, elem_vol_frac=evf_act)
             e_env = np.maximum(e_env, e_lc)
             vm_env = np.maximum(vm_env, vm_lc)
@@ -1366,6 +1401,7 @@ def run_standalone_analysis(
             prob.arrow_origin, arrows, e_env, vm_env, d_env, model_info, metrics, solver_info, audits,
             analysis_type="static_analysis", esl_table=esl_table,
             elem_vol_frac=evf_act, cad_overlay=cad_overlay, mesh_mode=eff_mesh,
+            u_elem_vec=_element_disp_vectors(mesh, u_dom_hex) if u_dom_hex is not None else None,
         )
 
     # Dynamic standalone analysis (hex)
@@ -1436,6 +1472,7 @@ def run_standalone_analysis(
         prob.arrow_origin, arrows, e_elem, vm_elem, disp_elem, model_info, metrics, solver_info, audits,
         analysis_type="dynamic_analysis", esl_table=esl_table, dynamic_response=dyn_resp,
         elem_vol_frac=evf_act, cad_overlay=cad_overlay, mesh_mode=eff_mesh,
+        u_elem_vec=_element_disp_vectors(mesh, sol_d["u"]),
     )
 
 
@@ -1677,7 +1714,7 @@ def run_analysis_comparison(
                     {"id": f"{tp.id}_{k}", "name": f"{tp.name} · {disp_name}", "nx": tp.nx if nx is None else int(nx), "ny": tp.ny if ny is None else int(ny), "nz": tp.nz if nz is None else int(nz)},
                     metrics, s_info,
                     _build_audit_5(label=disp_name, max_disp_mm=max_d, vm_p99_mpa=vm_p99, bc_leakage=leak, k_mem_mb=k_mem, extra_note=f"ΔVol {v_err:.2f}%"),
-                    cad_vol_mm3=cvol, analysis_type="static_analysis",
+                    cad_vol_mm3=cvol, analysis_type="static_analysis", node_disp=u_sol,
                 )
                 f1_val, daf_val, m_freqs, e_curve, note_str, pcg_it, pgd_m = None, None, [], None, f"{tm.n_elems} tets", 0, 0
             else:
@@ -1711,7 +1748,7 @@ def run_analysis_comparison(
                     {"id": f"{tp.id}_{k}", "name": f"{tp.name} · {disp_name}", "nx": tp.nx if nx is None else int(nx), "ny": tp.ny if ny is None else int(ny), "nz": tp.nz if nz is None else int(nz)},
                     metrics, s_info,
                     _build_audit_5(label=disp_name, max_disp_mm=max_d, vm_p99_mpa=vm_p99, bc_leakage=leak, k_mem_mb=k_mem, extra_note=f"ΔVol {v_err:.2f}%"),
-                    cad_vol_mm3=cvol, analysis_type="dynamic_analysis",
+                    cad_vol_mm3=cvol, analysis_type="dynamic_analysis", node_disp=u_sol,
                 )
                 dyn_series_out.append({"label": disp_name, "color": palette[idx % len(palette)], "values": sol_td["u_dyn_energy"], "dashed": (idx == 0 and len(ordered_specs) > 1)})
                 note_str, pcg_it, pgd_m = f"{tm.n_elems} tets", 0, 0
@@ -1755,6 +1792,7 @@ def run_analysis_comparison(
                     metrics, s_info,
                     _build_audit_5(label=disp_name, max_disp_mm=float(metrics["max_disp_mm"]), vm_p99_mpa=float(metrics["vm_p99_mpa"]), bc_leakage=leak, k_mem_mb=k_mem, extra_note=f"ΔVol {metrics['vol_err_pct']:.2f}%"),
                     analysis_type="static_analysis", elem_vol_frac=evf_a, cad_overlay=cad_overlay, mesh_mode=m_mode,
+                    u_elem_vec=_element_disp_vectors(hm, u_sol),
                 )
             else:
                 assert ts_common is not None
@@ -1788,6 +1826,7 @@ def run_analysis_comparison(
                     metrics, s_info,
                     _build_audit_5(label=disp_name, max_disp_mm=float(metrics["max_disp_mm"]), vm_p99_mpa=float(metrics["vm_p99_mpa"]), bc_leakage=leak, k_mem_mb=k_mem, extra_note=note_str),
                     analysis_type="dynamic_analysis", elem_vol_frac=evf_a, cad_overlay=cad_overlay, mesh_mode=m_mode,
+                    u_elem_vec=_element_disp_vectors(hm, u_sol),
                 )
                 dyn_series_out.append({"label": disp_name, "color": palette[idx % len(palette)], "values": sol_d["u_dyn_energy"], "dashed": (idx == 0 and len(ordered_specs) > 1)})
             max_d = float(metrics["max_disp_mm"])
