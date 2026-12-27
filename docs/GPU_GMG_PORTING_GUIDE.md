@@ -1,4 +1,4 @@
-# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.25.0`)
+# GPU Matrix-Free 3D GMG 포팅 및 보강 구현 가이드 (`v3.26.0`)
 
 본 문서는 `WHT-HTO`의 **`Track A+PC+RB` / `Track A+PC+RB+ITD`** 선형 솔버에 탑재된 **FP64 Matrix-Free 3D Geometric Multigrid (GMG) V-cycle 전처리기**와 **NVIDIA Warp CPU/CUDA 커널**을 추후 NVIDIA GPU(CUDA) 환경으로 옮겨 극한 성능($O(N)$ 확장성, `1M~30M+ DoF`)으로 보강하기 위한 실전 가이드입니다.
 
@@ -135,4 +135,14 @@
 - **FP64 → FP32 일괄 하향 금지**: 외곽 PCG 잔차와 `eigh` Deflation 계산까지 FP32로 내리면 고대비(`1e-6~1e-9`) SIMP에서 수렴이 멈추거나 가짜 수렴이 발생합니다.
 - **불균형 `n_pre_smooth != n_post_smooth` 금지**: 대칭이 깨지면 일반 PCG가 발산합니다(`GMGConfig.__post_init__`가 자동 차단).
 - **비균일 격자/C-HiDeNN 주의**: Level 0이 `use_chidenn=True`일 때도 현재 계층은 Level 1+에서 H8 근사 코서닝으로 정상 동작하지만, `s_patch`가 큰 경우 `n_pre_smooth=3`으로 늘리면 수렴률이 안정됩니다.
-- **옵션 정책**: 기본값은 `preconditioner="block_jacobi"`로 유지하고, 대형 격자(`≥ 16k~30k DoF`) 및 GPU 환경에서만 `"gmg"` 옵션을 활성화합니다.
+- **옵션 정책**: 기본값은 `preconditioner="auto"` (`DesignProblem.solve` · Studio UI, `v3.26.0` Smart Auto-Router 연동 — 소형/불리 조건 `"block_jacobi"`, 대형 `≥ 16k DoF` CPU 또는 `≥ 10k DoF` CUDA 짝수 격자 `"gmg"` 자동 전환). 직접해 백엔드는 `direct_solver.py`가 `PyPARDISO (mtype=2/-2/11)` 설치 시 자동 사용하고 미설치 시 `SciPy splu`로 폴백합니다.
+
+### 5.4 `PyPARDISO (mtype=2/-2/11)` vs `SuperLU` vs `GMG` 실측 (Windows 11, MKL `2026.3.0`, `mkl_rt` 1회 캐싱 후 warm)
+
+| 격자 (DoF) | `SciPy SuperLU` | `PyPARDISO (mtype=2)` | `PyPARDISO (mtype=11)` | `GMG V-cycle` (`pgd_modes=0`, `tol=1e-7`) |
+| :--- | :---: | :---: | :---: | :---: |
+| `16×8×8` (`4,131`) | `0.121s` | **`0.025s` (`4.9×`)** | `0.037s` (`3.2×`) | `0.036s` (`12it`, `3.4×` vs LU) |
+| `24×8×10` (`7,425`) | `0.273s` | **`0.047s` (`5.8×`)** | `0.061s` (`4.5×`) | `0.062s` (`14it`, `4.4×` vs LU) |
+| `32×12×12` (`16,731`) | `2.039s` | **`0.117s` (`17.5×`)** | `0.165s` (`12.4×`) | `0.145s` (`14it`, `14.1×` vs LU) |
+
+> 정밀도: `PyPARDISO` vs `SuperLU` 변위 상대 오차 `4.7e-14 ~ 3.0e-13`, `GMG` vs `SuperLU` `4.9e-11 ~ 2.7e-10`. `mkl_rt` DLL 1회 캐싱으로 `PyPardisoSolver.__init__` 시간이 `126.5 ms → 0.05 ms`로 단축되었습니다. 선택 의존성 설치: `uv sync --extra pardiso`.

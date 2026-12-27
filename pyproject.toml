@@ -45,6 +45,10 @@ app = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]
+pardiso = [
+    "pypardiso>=0.4.6",
+    "mkl>=2024.0",
+]
 dev = [
     "pytest>=8.2",
     "mypy>=1.10",

@@ -1,0 +1,271 @@
+"""Unit and integration tests for PyPARDISO/SuperLU direct solver wrapper & Smart Auto-Router."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from scipy.sparse import csc_matrix, diags
+from scipy.sparse.linalg import spsolve
+
+from wht_hto import (
+    DesignProblem,
+    ForceLoadCase,
+    factorize_sparse,
+    is_pardiso_available,
+    resolve_smart_solver_plan,
+)
+from wht_hto.geometry.mesh_model import StructuredHexMesh3D
+from wht_hto.geometry.unstructured_mesh import UnstructuredMesh3D
+from wht_hto.solvers.hidenn_fem_solver import HiDeNNFEMSolver3D
+
+
+def _make_1d_poisson(n: int = 24) -> csc_matrix:
+    main = np.full(n, 4.0, dtype=np.float64)
+    off = np.full(n - 1, -1.0, dtype=np.float64)
+    return diags([off, main, off], [-1, 0, 1], format="csc", dtype=np.float64)
+
+
+def test_factorize_sparse_spd_indefinite_nonsymmetric_and_multi_rhs() -> None:
+    """Test mtype=2 (SPD), mtype=-2 (symmetric indefinite), mtype=11 (nonsymmetric), 1D & 2D RHS."""
+    rng = np.random.default_rng(7)
+    n = 30
+    b1 = rng.standard_normal(n)
+    b2 = rng.standard_normal((n, 3))
+
+    # 1. SPD matrix (mtype=2 when PyPARDISO available)
+    a_spd = _make_1d_poisson(n)
+    x_ref1 = spsolve(a_spd, b1)
+    x_ref2 = np.column_stack([spsolve(a_spd, b2[:, k]) for k in range(3)])
+    fac_spd = factorize_sparse(a_spd, matrix_type="spd", prefer_pardiso=True)
+    if is_pardiso_available():
+        assert fac_spd.backend == "pypardiso"
+        assert fac_spd.mtype == 2
+    assert np.linalg.norm(fac_spd.solve(b1) - x_ref1) / np.linalg.norm(x_ref1) < 1e-12
+    assert np.linalg.norm(fac_spd.solve(b2) - x_ref2) / np.linalg.norm(x_ref2) < 1e-12
+    fac_spd.free_memory()
+
+    # 2. Symmetric indefinite matrix (negative & positive eigenvalues -> mtype=-2)
+    a_indef = _make_1d_poisson(n) - 4.2 * diags([np.ones(n)], [0], format="csc", dtype=np.float64)
+    x_iref = spsolve(a_indef, b1)
+    fac_indef = factorize_sparse(a_indef, matrix_type="symmetric_indefinite", prefer_pardiso=True)
+    if is_pardiso_available():
+        assert fac_indef.backend == "pypardiso"
+        assert fac_indef.mtype == -2
+    assert np.linalg.norm(fac_indef.solve(b1) - x_iref) / np.linalg.norm(x_iref) < 1e-12
+    fac_indef.free_memory()
+
+    # 3. Genuine nonsymmetric matrix (mtype=11)
+    sub = np.full(n - 1, -1.7, dtype=np.float64)
+    sup = np.full(n - 1, -0.3, dtype=np.float64)
+    a_ns = diags([sub, np.full(n, 4.0), sup], [-1, 0, 1], format="csc", dtype=np.float64)
+    x_nref1 = spsolve(a_ns, b1)
+    x_nref2 = np.column_stack([spsolve(a_ns, b2[:, k]) for k in range(3)])
+    fac_ns = factorize_sparse(a_ns, matrix_type="nonsymmetric", prefer_pardiso=True)
+    if is_pardiso_available():
+        assert fac_ns.backend == "pypardiso"
+        assert fac_ns.mtype == 11
+    assert np.linalg.norm(fac_ns.solve(b1) - x_nref1) / np.linalg.norm(x_nref1) < 1e-12
+    assert np.linalg.norm(fac_ns.solve(b2) - x_nref2) / np.linalg.norm(x_nref2) < 1e-12
+    fac_ns.free_memory()
+
+    # 4. Explicit SciPy SuperLU fallback (prefer_pardiso=False)
+    fac_lu = factorize_sparse(a_ns, matrix_type="nonsymmetric", prefer_pardiso=False)
+    assert fac_lu.backend == "scipy_splu"
+    assert fac_lu.mtype is None
+    assert np.linalg.norm(fac_lu.solve(b2) - x_nref2) / np.linalg.norm(x_nref2) < 1e-12
+
+    # 5. Indefinite matrix mistakenly passed as SPD must fall back cleanly (never crash on PyPardisoError)
+    a_neg = diags([np.full(n - 1, -1.0), np.full(n, -2.0), np.full(n - 1, -1.0)], [-1, 0, 1], format="csc", dtype=np.float64)
+    x_neg_ref = spsolve(a_neg, b1)
+    with factorize_sparse(a_neg, matrix_type="spd", prefer_pardiso=True) as fac_neg:
+        assert np.linalg.norm(fac_neg.solve(b1) - x_neg_ref) / np.linalg.norm(x_neg_ref) < 1e-12
+        if is_pardiso_available():
+            assert fac_neg.backend == "pypardiso"
+            assert fac_neg.mtype == 11
+    assert fac_neg._freed is True
+
+    # 6. Zero-diagonal saddle-point symmetric indefinite matrix escalates cleanly to mtype=11 (or SuperLU)
+    a_sp = csc_matrix(np.array([[2.0, 0.0, 1.0], [0.0, 2.0, 1.0], [1.0, 1.0, 0.0]], dtype=np.float64))
+    b_sp = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+    x_sp_ref = np.linalg.solve(a_sp.toarray(), b_sp)
+    with factorize_sparse(a_sp, matrix_type="symmetric_indefinite", prefer_pardiso=True) as fac_sp:
+        assert np.linalg.norm(fac_sp.solve(b_sp) - x_sp_ref) / np.linalg.norm(x_sp_ref) < 1e-12
+
+    # 7. Validation error
+    with pytest.raises(ValueError, match="matrix_type"):
+        factorize_sparse(a_spd, matrix_type="bogus")  # type: ignore[arg-type]
+
+
+def test_smart_router_all_tiers_and_suggestions() -> None:
+    """Verify every branch of resolve_smart_solver_plan deterministically."""
+    # Small < 6k -> fem_3d
+    p_small = resolve_smart_solver_plan(n_dof=3_000, nx=8, ny=4, nz=4, pardiso_available=False)
+    assert p_small.effective_solver == "fem_3d"
+    assert p_small.effective_preconditioner == "none"
+    assert any(s["code"] == "S03_INSTALL_PARDISO" for s in p_small.smart_suggestions)
+
+    # Multi-RHS (< 20k DoF, >= 6 loadcases) -> fem_3d
+    p_mrhs = resolve_smart_solver_plan(n_dof=10_000, n_loadcases=8, nx=20, ny=8, nz=8)
+    assert p_mrhs.effective_solver == "fem_3d"
+
+    # Medium 8k DoF -> hidenn_pcg + block_jacobi + +PC+RB
+    p_med = resolve_smart_solver_plan(n_dof=8_000, nx=24, ny=8, nz=10)
+    assert p_med.effective_solver == "hidenn_pcg"
+    assert p_med.effective_preconditioner == "block_jacobi"
+    assert p_med.use_pc_rb is True
+    assert p_med.use_itd_bc is False
+
+    # Large 20k DoF even grid -> hidenn_pcg + gmg + +PC+RB
+    p_big = resolve_smart_solver_plan(n_dof=20_000, nx=32, ny=12, nz=12)
+    assert p_big.effective_solver == "hidenn_pcg"
+    assert p_big.effective_preconditioner == "gmg"
+    assert p_big.use_pc_rb is True
+
+    # Large 20k DoF odd grid -> block_jacobi fallback + S01_ODD_GRID_GMG
+    p_odd = resolve_smart_solver_plan(n_dof=20_000, nx=25, ny=9, nz=9)
+    assert p_odd.effective_solver == "hidenn_pcg"
+    assert p_odd.effective_preconditioner == "block_jacobi"
+    assert p_odd.gmg_eligible is False
+    assert any(s["code"] == "S01_ODD_GRID_GMG" for s in p_odd.smart_suggestions)
+
+    # Large thin plate (aspect ratio 20) -> block_jacobi fallback
+    p_thin = resolve_smart_solver_plan(n_dof=20_000, nx=32, ny=12, nz=12, dx=20.0, dy=20.0, dz=1.0)
+    assert p_thin.effective_preconditioner == "block_jacobi"
+    assert p_thin.gmg_eligible is False
+
+    # CAD sub-cell + low fill ratio -> auto hidenn_pcg + +ITD + S02_LOW_FILL_UNSTRUCTURED
+    p_cad = resolve_smart_solver_plan(
+        n_dof=4_500, nx=12, ny=6, nz=6, has_subcell_vol_frac=True, fill_ratio=0.30
+    )
+    assert p_cad.effective_solver == "hidenn_pcg"
+    assert p_cad.use_itd_bc is True
+    assert any(s["code"] == "S02_LOW_FILL_UNSTRUCTURED" for s in p_cad.smart_suggestions)
+
+    # Safety guards: Beyond-ESL, Free-Free, NLopt stress -> fem_3d
+    for kw in (
+        {"use_beyond_esl": True},
+        {"is_free_free": True},
+        {"is_free_free": True, "use_itd_bc": True},
+        {"use_nlopt": True, "max_stress_mpa": 250.0},
+    ):
+        pg = resolve_smart_solver_plan(n_dof=20_000, nx=32, ny=12, nz=12, **kw)
+        assert pg.effective_solver == "fem_3d"
+
+    # Explicit iterative mode + SPCD + use_itd_bc=None on small grid (<6k DoF) enables +ITD
+    p_spcd_sm = resolve_smart_solver_plan(
+        solver_mode="hidenn_pcg", n_dof=2_000, nx=8, ny=4, nz=4, has_spcd_lc=True, use_itd_bc=None
+    )
+    assert p_spcd_sm.effective_solver == "hidenn_pcg"
+    assert p_spcd_sm.use_itd_bc is True
+
+    # Auto mode + NLopt stress guard is NOT overridden by explicit use_itd_bc=True
+    p_auto_stress = resolve_smart_solver_plan(
+        solver_mode="auto", n_dof=20_000, nx=32, ny=12, nz=12, use_nlopt=True, max_stress_mpa=250.0, use_itd_bc=True
+    )
+    assert p_auto_stress.effective_solver == "fem_3d"
+
+    # Explicit fem_3d on large grid does NOT emit misleading "소형 격자" text
+    p_man_fem = resolve_smart_solver_plan(solver_mode="fem_3d", n_dof=20_000, nx=32, ny=12, nz=12)
+    assert "소형 격자" not in p_man_fem.reason
+
+    # Explicit preconditioner='gmg' on odd grid does NOT emit misleading S01_ODD_GRID_GMG tip
+    p_odd_gmg = resolve_smart_solver_plan(solver_mode="hidenn_pcg", preconditioner="gmg", n_dof=20_000, nx=25, ny=9, nz=9)
+    assert not any(s["code"] == "S01_ODD_GRID_GMG" for s in p_odd_gmg.smart_suggestions)
+
+    # Explicit hidenn_pcg + SPCD + use_itd_bc=False notes direct 3D K fallback instead of claiming 0 B 3D K
+    p_spcd_off = resolve_smart_solver_plan(
+        solver_mode="hidenn_pcg", n_dof=8_000, nx=24, ny=8, nz=10, has_spcd_lc=True, use_itd_bc=False
+    )
+    assert "직접 3D K 폴백" in p_spcd_off.reason
+    assert "0 B 3D K" not in p_spcd_off.reason
+
+    # Option A: explicit c_hidenn_td/hidenn_td preserves CP-PGD on roller BCs unless use_itd_bc=True
+    p_td_rol_auto = resolve_smart_solver_plan(
+        solver_mode="c_hidenn_td", n_dof=2_000, nx=10, ny=3, nz=5, has_nonplanar_bc=True, use_itd_bc=None
+    )
+    assert p_td_rol_auto.use_itd_bc is False
+    p_pcg_rol_auto = resolve_smart_solver_plan(
+        solver_mode="hidenn_pcg", n_dof=2_000, nx=10, ny=3, nz=5, has_nonplanar_bc=True, use_itd_bc=None
+    )
+    assert p_pcg_rol_auto.use_itd_bc is True
+    p_td_rol_on = resolve_smart_solver_plan(
+        solver_mode="c_hidenn_td", n_dof=2_000, nx=10, ny=3, nz=5, has_nonplanar_bc=True, use_itd_bc=True
+    )
+    assert p_td_rol_on.use_itd_bc is True
+
+
+def test_design_problem_smart_auto_router_and_gmg_end_to_end() -> None:
+    """Verify DesignProblem.solve with preconditioner='gmg', auto +ITD on roller BC, and Tet4 direct solver."""
+    # 1. Explicit GMG on DesignProblem matches fem_3d
+    def _make_box() -> DesignProblem:
+        return DesignProblem.from_box(nx=12, ny=4, nz=4, Lx=120.0, Ly=40.0, Lz=40.0).add_loadcase(
+            ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -500.0))
+        )
+
+    r_fem = _make_box().solve(vol_frac=0.45, n_iter=3, optimizer="oc", solver_mode="fem_3d")
+    r_gmg = _make_box().solve(vol_frac=0.45, n_iter=3, optimizer="oc", solver_mode="hidenn_pcg", preconditioner="gmg")
+    assert r_gmg.metadata["effective_preconditioner"] == "gmg"
+    assert isinstance(r_gmg.metadata["router_decision"], dict)
+    assert r_gmg.metadata["direct_backend"] in ("pypardiso", "scipy_splu")
+    rel_c = abs(r_gmg.compliance_history[-1] - r_fem.compliance_history[-1]) / max(
+        abs(r_fem.compliance_history[-1]), 1e-12
+    )
+    assert rel_c < 1e-4
+
+    # 2. Roller BC with use_itd_bc=None (auto) automatically activates +ITD with 0.0 leakage
+    m = StructuredHexMesh3D(nx=8, ny=3, nz=3, Lx=80.0, Ly=30.0, Lz=30.0, E0=70_000.0, nu=0.33)
+    x0 = np.flatnonzero(np.isclose(m.coords[:, 0], 0.0))
+    tip = np.flatnonzero(np.isclose(m.coords[:, 0], m.Lx))
+    zmin_x0 = x0[np.isclose(m.coords[x0, 2], m.coords[:, 2].min())]
+    roller = np.unique(np.concatenate([3 * x0 + 0, 3 * zmin_x0 + 2, np.array([3 * int(zmin_x0[0]) + 1])]))
+    p_rol = DesignProblem(m, fixed_nodes=x0, load_nodes=tip, fixed_dofs=roller).add_loadcase(
+        ForceLoadCase(name="RollerFz", force_N=(0.0, 0.0, -500.0))
+    )
+    r_rol = p_rol.solve(vol_frac=0.45, n_iter=2, optimizer="oc", solver_mode="hidenn_pcg", use_itd_bc=None)
+    assert r_rol.metadata["use_itd_bc"] is True
+    assert r_rol.metadata["itd_bc_leakage"] == 0.0
+
+    # 3. Unstructured Tet4 solves cleanly through factorize_sparse
+    coords_t = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 10.0],
+        ],
+        dtype=np.float64,
+    )
+    conn_t = np.array([[0, 1, 2, 3]], dtype=np.int64)
+    umesh = UnstructuredMesh3D(coords=coords_t, conn=conn_t, cell_type="tet4", E0=70_000.0, nu=0.33)
+    fixed_t = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8], dtype=np.int64)
+    solver_t = HiDeNNFEMSolver3D(umesh, fixed_dofs=fixed_t)
+    f_t = np.zeros(solver_t.n_dof, dtype=np.float64)
+    f_t[11] = -100.0
+    out_t = solver_t.solve_static(np.ones(1, dtype=np.float64), f_t)
+    assert np.isfinite(out_t["compliance_Nmm"]) and out_t["compliance_Nmm"] > 0.0
+
+
+def test_studio_api_preconditioner_and_router_decision() -> None:
+    """Studio RunJobRequest accepts preconditioner='gmg' and surfaces router_decision & direct_backend."""
+    from app.server import RunJobRequest, _execute_request_core
+
+    req = RunJobRequest(
+        model_id="M01",
+        analysis_type="static",
+        nx=8,
+        ny=4,
+        nz=4,
+        n_iter=2,
+        vol_frac=0.45,
+        optimizer="oc",
+        solver_mode="hidenn_pcg",
+        preconditioner="gmg",
+        use_itd_bc=None,
+    )
+    payload, res_obj, _ = _execute_request_core(req)
+    si = payload["solver_info"]
+    assert si["effective_preconditioner"] == "gmg"
+    assert si["direct_backend"] in ("pypardiso", "scipy_splu")
+    assert isinstance(si["router_decision"], dict)
+    assert isinstance(si["smart_suggestions"], list)
+    assert res_obj.metadata["effective_preconditioner"] == "gmg"
+    assert len(payload["audit_checks"]) == 5

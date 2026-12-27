@@ -1,4 +1,4 @@
-"""Friendly Korean HTML guide generator (with linked PNG dashboards) for all 17 WHT-HTO examples."""
+"""Friendly Korean HTML guide generator (with linked PNG dashboards) for all 59 WHT-HTO examples (60 HTML)."""
 from __future__ import annotations
 
 import importlib.util
@@ -2069,6 +2069,10 @@ def build_cold_rb_vs_fem_guide(repo_root: Path) -> tuple[Path, dict[str, str]]:
             QaItem(
                 "Track B+ITD, Track C, Track C+ITD가 Table 3 실측에서 빠진 이유는?",
                 "Track C/C+ITD는 아핀 소수 설계변수 FE 전용이라 요소별 N_e차원 자유 SIMP 위상에 수학적으로 적용 불가하며(H07~09, H14, P01~P12 실측), Track B+ITD는 본 TO 표의 Track B+PC+RB+ITD에 결합되어 검증되었습니다.",
+            ),
+            QaItem(
+                "v3.26.0에서 고민 없이 쓸 수 있는 만능 기본 설정(Smart Auto-Router)은 무엇인가요?",
+                "DesignProblem.solve(vol_frac=..., n_iter=...)를 기본값(solver_mode='auto', preconditioner='auto', use_itd_bc=None, use_pc_rb=None)으로 호출하면 resolve_smart_solver_plan()이 문제 상태를 분석해 ① 소형(<6k DoF)·Multi-RHS(≥6 & <20k)·Beyond-ESL·Free-Free·NLopt 응력/고유진동수 제약은 PyPARDISO(mtype=2, 미설치 시 SuperLU) 기반 fem_3d(32×12×12 warm 17.5× vs SuperLU), ② ≥6k DoF는 Track A+PC+RB(0 B 3D K, IoU 100.0%), ③ 대형 짝수 격자(≥16k CPU / ≥10k CUDA, 종횡비≤8, 하중<10)는 GMG O(N) 전처리기, ④ CAD 서브셀·비평면 롤러·SPCD는 +ITD(BC 누설 0.0)를 자동 선택하고 res.metadata['router_decision'] 및 smart_suggestions(S01~S04)에 근거를 기록합니다.",
             ),
         ],
         caveats=[

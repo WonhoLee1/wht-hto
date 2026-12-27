@@ -969,12 +969,35 @@ function refreshAllCharts() {
 }
 
 // ---------- Audit / Outer ESL / ESL LoadCases Tables ----------
-function renderAdvisories(advisories) {
+function renderAdvisories(advisories, routerDecision = null, smartSuggestions = []) {
   const box = $("advisoryList");
   if (!box) return;
   box.innerHTML = "";
-  if (!advisories || advisories.length === 0) return;
-  advisories.forEach((a) => {
+  if (routerDecision && routerDecision.reason) {
+    const rd = document.createElement("div");
+    rd.className = "audit-item";
+    const db = routerDecision.direct_backend === "pypardiso" ? "PyPARDISO" : "SuperLU";
+    const isAuto = String(routerDecision.requested_solver_mode || "auto") === "auto";
+    const hdrTag = isAuto ? "[AUTO ROUTER]" : "[SOLVER PLAN]";
+    const badgeTag = isAuto ? "AUTO" : "MANUAL";
+    rd.innerHTML =
+      `<div><div style="font-weight:600;font-size:10.5px">${hdrTag} ${escapeHtml(routerDecision.reason)}</div>`
+      + `<div class="hint" style="font-size:9.5px">직접해 백엔드: ${escapeHtml(db)} · 전처리기: ${escapeHtml(routerDecision.effective_preconditioner || "none")} · +ITD: ${routerDecision.use_itd_bc ? "ON" : "OFF"} · +PC+RB: ${routerDecision.use_pc_rb ? "ON" : "OFF"}</div>`
+      + `</div><span class="badge PASS">${badgeTag}</span>`;
+    box.appendChild(rd);
+  }
+  (smartSuggestions || []).forEach((s) => {
+    const sev = String(s.severity || "info").toUpperCase();
+    const badgeCls = sev === "WARN" || sev === "CAUTION" ? "WARN" : "INFO";
+    const div = document.createElement("div");
+    div.className = "audit-item";
+    div.innerHTML =
+      `<div><div style="font-weight:600;font-size:10.5px">[${escapeHtml(s.code)}] ${escapeHtml(s.title)}</div>`
+      + `<div class="hint" style="font-size:9.5px">${escapeHtml(s.message)}</div>`
+      + `</div><span class="badge ${escapeHtml(badgeCls)}">TIP</span>`;
+    box.appendChild(div);
+  });
+  (advisories || []).forEach((a) => {
     const sev = String(a.severity || "info").toUpperCase();
     const badgeCls = sev === "WARN" || sev === "CAUTION" ? "WARN" : "INFO";
     const div = document.createElement("div");
@@ -1217,9 +1240,12 @@ function buildRunPayload() {
     max_stress_mpa: $("chkMaxStress").checked ? +(parseFloat($("maxStressMpa").value) || 250.0) : null,
     optimizer: $("optimizer").value,
     solver_mode: $("solverMode").value,
+    preconditioner: $("preconditioner") ? $("preconditioner").value : "auto",
     pgd_preset: $("pgdPreset") ? $("pgdPreset").value : "balanced",
     use_chidenn: $("chkChidenn").checked,
-    use_itd_bc: $("chkItdBc").checked,
+    use_itd_bc: $("itdBcMode")
+      ? ($("itdBcMode").value === "on" ? true : ($("itdBcMode").value === "off" ? false : null))
+      : null,
     use_pc_rb: ($("chkPcRb") && $("chkPcRb").checked)
       ? true
       : ($("solverMode").value === "auto" ? null : false),
@@ -1297,7 +1323,11 @@ function applyFinishedResult(jobId, data) {
   updateLoadSelInfo();
   refreshLoadVectorDisplay(0);
   renderAudit(data.audit_checks || []);
-  renderAdvisories(data.solver_info?.router_advisories || []);
+  renderAdvisories(
+    data.solver_info?.router_advisories || [],
+    data.solver_info?.router_decision || null,
+    data.solver_info?.smart_suggestions || [],
+  );
   renderEslTable(data.extracted_esl_loadcases || [], data.load_arrows || []);
   renderOuterLog(data.outer_esl_history || []);
   if (data.timeseries && $("analysisType").value === "dynamic" && state.profileData) {
@@ -1614,7 +1644,7 @@ async function init() {
           opt.textContent = `[CAD] ${cad.name} (업로드)`;
           sel.appendChild(opt);
           sel.value = cad.id;
-          $("chkItdBc").checked = true;
+          if ($("itdBcMode")) $("itdBcMode").value = "auto";
           $("cadUploadMeta").textContent = `완료: ${cad.name} (${cad.n_triangles.toLocaleString()} tris, fill ${(cad.fill_ratio * 100).toFixed(1)}%) · +ITD 자동 활성`;
           applyModelSelection(cad.id, false);
           showToast(`외부 CAD 복셀화 완료: ${cad.name}`, "success");

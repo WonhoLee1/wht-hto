@@ -316,15 +316,32 @@
               <option value="refined">TD-Refined (최고 정밀: M≤24, 2×Top-6)</option>
             </select>
           </div>
+          <div class="row2 mt6">
+            <div>
+              <label title="PCG 선형 전처리기: Auto는 대형/GPU 짝수 격자에서 GMG, 중소형/불리 조건에서 Block-Jacobi 선택">PCG 전처리기</label>
+              <select id="preconditioner">
+                <option value="auto" selected>Auto (대격자·GPU GMG)</option>
+                <option value="block_jacobi">Block-Jacobi (중소형 빠른 셋업)</option>
+                <option value="gmg">GMG (다중격자 O(N))</option>
+              </select>
+            </div>
+            <div>
+              <label title="Immersed Tensor Decomposition SDF 블렌딩: Auto는 CAD/STL 서브셀·롤러·SPCD에서 자동 활성화 (누설 0.0)">+ITD 강제 BC</label>
+              <select id="itdBcMode">
+                <option value="auto" selected>Auto (CAD·롤러·SPCD 자동)</option>
+                <option value="on">ON (항상 강제, 누설 0.0)</option>
+                <option value="off">OFF (직교 직접 소거)</option>
+              </select>
+            </div>
+          </div>
           <div class="chk-grid mt6">
             <label class="chk-row"><input id="chkChidenn" type="checkbox" /> C-HiDeNN 패치 (p=2)</label>
-            <label class="chk-row" title="Immersed Tensor Decomposition SDF 블렌딩으로 곡면/홀/SPCD 경계 누설 0.0 보장 (직교 고정면만 있으면 미선택이 더 빠름)"><input id="chkItdBc" type="checkbox" /> +ITD 강제 BC (곡면/CAD 누설 0)</label>
             <label class="chk-row" title="+PC+RB (구 Track D+E): +PC(잔차 검증·자동 PCG 보정) + +RB(사전학습 0초 On-the-Fly Deflated RB). PCG 반복수 ~48% 절감, IoU 100%. 자동 모드(auto)에서 6,000 DoF 이상이면 기본 자동 활성화됩니다."><input id="chkPcRb" type="checkbox" /> +PC+RB 가속 (Predict-Correct + Deflated RB)</label>
             <label class="chk-row"><input id="chkFastIter" type="checkbox" checked /> 반복 가속 (Fast HiDeNN)</label>
             <label class="chk-row"><input id="chkInertiaSens" type="checkbox" checked /> 관성 민감도 포함</label>
           </div>
           <div class="hint mt4">
-            <a href="/portal/stage_t/cold_rb_to_vs_fem_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ 통일 Track 체계 11종 비교 · 원 논문 매핑 리포트</a><br />
+            <a href="/portal/stage_t/cold_rb_to_vs_fem_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ 통일 Track 체계 13종 비교 · 원 논문 매핑 리포트</a><br />
             <a href="/portal/stage0/h17_to_accel_3layer_guide.html" target="_blank" style="color:var(--accent);text-decoration:none">→ H17 3계층 TO 가속 시각화 리포트 열기</a>
           </div>
         </div>

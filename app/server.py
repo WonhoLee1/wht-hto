@@ -118,9 +118,10 @@ class RunJobRequest(BaseModel):
     max_stress_mpa: float | None = Field(default=None, gt=0.0)
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto"
+    preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
     pgd_preset: Literal["base", "balanced", "refined"] = "balanced"
     use_chidenn: bool = False
-    use_itd_bc: bool = False
+    use_itd_bc: bool | None = None
     use_pc_rb: bool | None = None
     use_rb_recycle: bool | None = None
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl"
@@ -506,6 +507,7 @@ def _execute_request_core(
         nz=req.nz,
         optimizer=req.optimizer,
         solver_mode=req.solver_mode,
+        preconditioner=req.preconditioner,
         pgd_preset=(req.pgd_preset if req.solver_mode == "hidenn_td" else None),
         use_chidenn=req.use_chidenn,
         use_itd_bc=req.use_itd_bc,

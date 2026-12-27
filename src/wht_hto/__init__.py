@@ -1,4 +1,48 @@
-"""WHT-HTO: Complete High-Level Python Library for 3D Static & Dynamic Topology Optimization."""
+"""WHT-HTO: High-Level Python Library for 3D Static & Dynamic Topology Optimization.
+
+Unified FP64 framework combining Matrix-Free C-HiDeNN-TD / PCG / 3D GMG,
+``+PC+RB`` Deflated/Recycled PCG, ``+ITD`` SDF blending (0.0 BC leakage),
+Intel MKL ``PyPARDISO (mtype=2/-2/11)`` with SciPy ``splu`` fallback,
+the Smart Auto-Router (``solver_mode="auto"``), NLopt/IPOPT/OC optimizers,
+OptiStruct-grade manufacturing constraints, and Kratos Multiphysics ``10.4.4``
+independent verification.
+
+Internal units are strictly ``mm - N - s - MPa - tonne``. Densities passed via
+``density_kg_m3`` are converted automatically (``x1e-12``), and MuJoCo SI CSVs
+are converted at the boundary via ``input_units="mujoco_si"``.
+
+Quickstart Cheat-Sheet:
+    1. **Zero-Config Smart Auto-Router** (recommended default):
+
+       >>> from wht_hto import DesignProblem, ForceLoadCase
+       >>> prob = DesignProblem.from_box(nx=24, ny=8, nz=10, Lx=240, Ly=80, Lz=100)
+       >>> prob.add_loadcase(ForceLoadCase(name="Tip", force_N=(0.0, 0.0, -1000.0)))
+       >>> res = prob.solve(vol_frac=0.35, n_iter=20)  # solver_mode="auto", preconditioner="auto"
+       >>> print(res.metadata["router_decision"]["reason"])
+
+    2. **External CAD / STL / OBJ with automatic ``+ITD`` sub-cell voxelization**:
+
+       >>> prob = DesignProblem.from_surface_mesh("part.stl", nx=24, ny=8, nz=10)
+       >>> res = prob.solve(vol_frac=0.40, n_iter=20)  # auto-enables +ITD (0.0 leakage)
+
+    3. **Dynamic MBD / Outer ESL (or Beyond-ESL ``modal_adjoint`` / ``direct_adjoint``)**:
+
+       >>> from wht_hto import DynamicMBDLoadCase
+       >>> dyn = DynamicMBDLoadCase.from_csv("data/profiles/shank_running_70kg.csv")
+       >>> res = DesignProblem.from_preset("M05").add_loadcase(dyn).solve(vol_frac=0.35, n_iter=16)
+
+    4. **Direct Sparse Solver (``PyPARDISO mtype=2/-2/11`` → ``SciPy splu`` fallback)**:
+
+       >>> from wht_hto import factorize_sparse
+       >>> with factorize_sparse(K_ff, matrix_type="spd") as fac:
+       ...     u = fac.solve(f_ff)
+
+    5. **Explicit GMG / Smart Router Inspection**:
+
+       >>> from wht_hto import GMGConfig, resolve_smart_solver_plan
+       >>> plan = resolve_smart_solver_plan(n_dof=18_000, nx=32, ny=12, nz=12, pardiso_available=True)
+       >>> cfg = GMGConfig(device="auto", n_pre_smooth=2, n_post_smooth=2)
+"""
 from wht_hto.api import AUTO_HIDENN_PCG_MIN_DOF, DesignProblem, KratosVerificationReport, OptimizationResult
 from wht_hto.config import (
     ComputeConfig,
@@ -122,6 +166,7 @@ from wht_hto.solvers.chidenn_td_solver import (
     solve_pgd_separated_3d,
     solve_pure_pgd_als,
 )
+from wht_hto.solvers.direct_solver import DirectSparseFactor, factorize_sparse, is_pardiso_available
 from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D, GMGConfig
 from wht_hto.solvers.greedy_rb_surrogate import (
     GreedyRBHistoryEntry,
@@ -166,6 +211,7 @@ from wht_hto.solvers.rom_inn_surrogate import (
     compute_break_even_calls,
     compute_relative_residual,
 )
+from wht_hto.solvers.smart_router import SmartSolverPlan, resolve_smart_solver_plan
 from wht_hto.studio_track_compare import (
     build_parametric_studio_problem,
     build_track_compare_preview,
@@ -215,6 +261,7 @@ __all__ = [
     "ComputeConfig",
     "CraigBamptonReductionResult",
     "DesignProblem",
+    "DirectSparseFactor",
     "DirectTransientAdjointConfig",
     "DirectTransientAdjointResult",
     "DynamicMBDLoadCase",
@@ -267,6 +314,7 @@ __all__ = [
     "SeparatedMassOperator3D",
     "SeparatedModalResult",
     "SeparatedOperator3D",
+    "SmartSolverPlan",
     "SolverConfig",
     "SpaceTimePGDConfig",
     "SpaceTimePGDSolution",
@@ -316,10 +364,12 @@ __all__ = [
     "export_unstructured_to_mdpa",
     "extract_motion_feature_vector",
     "extract_voxel_surface_mesh",
+    "factorize_sparse",
     "fit_greedy_rb",
     "generate_default_70kg_profiles",
     "heaviside_project_with_deriv",
     "is_kratos_available",
+    "is_pardiso_available",
     "list_models",
     "load_config",
     "load_surface_mesh",
@@ -329,6 +379,7 @@ __all__ = [
     "predict_and_correct_pcg",
     "register_pasteljet_colormap",
     "resolve_pgd_preset",
+    "resolve_smart_solver_plan",
     "revolve_schedule",
     "robust_three_field_projections",
     "run_full_transient_audit",

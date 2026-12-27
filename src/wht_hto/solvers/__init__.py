@@ -8,6 +8,7 @@ from wht_hto.solvers.chidenn_td_solver import (
     resolve_pgd_preset,
     solve_pgd_separated_3d,
 )
+from wht_hto.solvers.direct_solver import DirectSparseFactor, factorize_sparse, is_pardiso_available
 from wht_hto.solvers.gmg_preconditioner import (
     GeometricMultigridPreconditioner3D,
     GMGConfig,
@@ -60,13 +61,20 @@ from wht_hto.solvers.rom_inn_surrogate import (
     compute_break_even_calls,
     compute_relative_residual,
 )
+from wht_hto.solvers.smart_router import (
+    AUTO_HIDENN_PCG_MIN_DOF,
+    SmartSolverPlan,
+    resolve_smart_solver_plan,
+)
 
 __all__ = [
+    "AUTO_HIDENN_PCG_MIN_DOF",
     "PGD_PRESETS",
     "AffineLoadTerm4D",
     "AffineTerm4D",
     "AffineTerm5D",
     "CHiDeNNTDSolver3D",
+    "DirectSparseFactor",
     "GMGConfig",
     "GMGLevel",
     "GeometricMultigridPreconditioner3D",
@@ -88,6 +96,7 @@ __all__ = [
     "PredictCorrectResult",
     "RAdaptivityResult",
     "SeparatedOperator3D",
+    "SmartSolverPlan",
     "adaptive_nonneg_cp_hals_3d",
     "build_1d_element_basis",
     "build_itd_blending_from_fixed_dofs",
@@ -99,12 +108,15 @@ __all__ = [
     "decompose_load_vector_3d",
     "eval_chidenn_1d_weights",
     "evaluate_separated_strain_energy",
+    "factorize_sparse",
     "fit_greedy_rb",
+    "is_pardiso_available",
     "morphed_operator_to_separated",
     "nonneg_cp_hals_3d",
     "predict_and_correct_pcg",
     "prolong_3d_numpy",
     "resolve_pgd_preset",
+    "resolve_smart_solver_plan",
     "restrict_3d_numpy",
     "solve_itd_blended_pcg",
     "solve_itd_pure_pgd_als",

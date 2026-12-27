@@ -35,6 +35,24 @@ from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D
 class GMGConfig:
     """Configuration for ``GeometricMultigridPreconditioner3D``.
 
+    When to use GMG:
+        - Structured H8 grids with ``n_dof >= 16,000`` (CPU) or ``>= 10,000`` (CUDA),
+          at least one even axis ``>= 4``, element aspect ratio ``<= 8.0``, and
+          ``n_loadcases < 10``. Yields near-constant PCG iterations (``O(N)`` scaling).
+
+    When NOT to use GMG (prefer ``block_jacobi`` or ``factorize_sparse`` PyPARDISO):
+        - Unstructured CAD ``Tet4``/``Tet10`` meshes
+        - Indefinite / nonsymmetric systems (high-frequency FRF ``K - omega^2 M``, contact, ``u-p``)
+        - Extreme aspect ratios (thin plates/shells) or strong anisotropy
+        - Tiny grids (``< 10k DoF``) or many right-hand sides (Multi-RHS ``>= 10``)
+        - Free-Free / ungrounded BCs
+
+    Examples:
+        >>> from wht_hto import GMGConfig, solve_hybrid_pgd_pcg
+        >>> cfg = GMGConfig(n_pre_smooth=2, n_post_smooth=2, omega=0.6, device="auto")
+        >>> sol = solve_hybrid_pgd_pcg(td, E_3d, f_glob, fixed_dofs=fixed,
+        ...                            preconditioner="gmg", gmg_config=cfg)
+
     Attributes:
         n_pre_smooth: Number of pre-smoothing damped 3x3 Block-Jacobi sweeps per level.
         n_post_smooth: Number of post-smoothing sweeps (must equal ``n_pre_smooth`` for SPD V-cycle).
@@ -257,6 +275,13 @@ class GeometricMultigridPreconditioner3D:
     Builds a semi-coarsening hierarchy from ``solver`` and ``E_3d`` with zero 3D global
     matrix assembly on fine levels, exact adjoint transfers ``R = P^T``, and safeguarded
     damped 3x3 Block-Jacobi smoothing suitable for high-contrast SIMP (``1e-9``) and ``+ITD``.
+
+    Usage via high-level API (recommended — automatically enforces safety checks):
+        >>> res = prob.solve(vol_frac=0.35, n_iter=20, solver_mode="auto", preconditioner="auto")
+
+    Usage via low-level solver:
+        >>> prec = GeometricMultigridPreconditioner3D(td, E_3d, fixed_mask=fixed_mask, config=GMGConfig())
+        >>> z = prec.apply(residual)
     """
 
     def __init__(

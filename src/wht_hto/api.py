@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from scipy.sparse.linalg import splu
 
 from wht_hto.backends.device_manager import ComputeContext, resolve_compute_context
 from wht_hto.config import ComputeConfig, FrameworkConfig, ManufacturingConfig, MaterialConfig, load_config
@@ -87,6 +86,8 @@ from wht_hto.optimization.responses import (
     ks_aggregation_with_grad,
 )
 from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D, resolve_pgd_preset
+from wht_hto.solvers.direct_solver import factorize_sparse, is_pardiso_available
+from wht_hto.solvers.gmg_preconditioner import GMGConfig
 from wht_hto.solvers.greedy_rb_surrogate import OnTheFlyRBSpace
 from wht_hto.solvers.itd_sdf_blending import (
     ITDBlendingField,
@@ -94,14 +95,11 @@ from wht_hto.solvers.itd_sdf_blending import (
     solve_itd_blended_pcg,
     solve_itd_pure_pgd_als,
 )
+from wht_hto.solvers.smart_router import AUTO_HIDENN_PCG_MIN_DOF, resolve_smart_solver_plan
 from wht_hto.verification.connectivity_gate import ConnectivityReport, check_and_clean_connectivity
 from wht_hto.verification.surrogate_gap_check import SurrogateGapReport, evaluate_surrogate_gap
 from wht_hto.visualization.solid_voxel_plot import DEFAULT_CMAP_NAME, render_voxel_blocks_3d
 from wht_hto.visualization.vtk_stl_exporter import export_structured_stl, export_structured_vtk
-
-# Empirical CPU crossover where Track A+D+E (Matrix-Free Deflated PCG, 0 B 3D K)
-# beats Sparse LU with identical physics (IoU 100.0%, dC 0.00%).
-AUTO_HIDENN_PCG_MIN_DOF: int = 6_000
 
 
 def _spcd_nodal_displacements(
@@ -623,14 +621,27 @@ class OptimizationResult:
 
 
 class DesignProblem:
-    """
-    Unified high-level facade exposing every WHT-HTO capability:
-      - Geometry construction (`from_preset`, `from_box`, `from_config`, `add_void_box`, `add_non_design_box`)
-      - Multi-LoadCase registry (`ForceLoadCase`, `EnforcedMotionLoadCase`, `DynamicMBDLoadCase`)
-      - Manufacturing constraints (`set_manufacturing`)
-      - Static / Dynamic ESL optimization (`solve`), Static-vs-Dynamic comparison (`compare_static_vs_dynamic`),
-        and warm-started mass Pareto sweep (`pareto_sweep`)
-      - Compute context (`cpu`/`cuda`/`auto`), C-HiDeNN-TD operator diagnostics, and Kratos 10.4.4 export.
+    """Unified high-level facade exposing every WHT-HTO capability.
+
+    Factory constructors:
+        - ``DesignProblem.from_box(...)`` — Parametric 3D structured H8 domain.
+        - ``DesignProblem.from_preset("M01".."M14")`` — Built-in Studio benchmark models.
+        - ``DesignProblem.from_surface_mesh(path, ...)`` — External STL/OBJ/CAD with
+          sub-cell volume fractions (auto-triggers ``+ITD`` under ``use_itd_bc=None``).
+        - ``DesignProblem.from_robot_hub_link(...)`` — Dual-cylinder actuator hub link.
+        - ``DesignProblem.from_config(cfg)`` — Build from YAML / ``FrameworkConfig``.
+
+    Core workflow:
+        1. Add regions: ``add_void_box(...)``, ``add_non_design_box(...)``.
+        2. Add loads: ``add_loadcase(ForceLoadCase | EnforcedMotionLoadCase | DynamicMBDLoadCase)``.
+        3. Optional constraints: ``set_manufacturing(symmetry=..., process_constraint=..., mindim_voxels=...)``.
+        4. Solve with zero-config Smart Auto-Router: ``res = prob.solve(vol_frac=0.35, n_iter=20)``.
+        5. Inspect ``res.metadata["router_decision"]`` and ``res.metadata["smart_suggestions"]``,
+           compare via ``compare_static_vs_dynamic(...)`` / ``pareto_sweep(...)``, and export
+           via ``res.export_vtk(...)``, ``res.export_stl(...)``, ``res.export_kratos_case(...)``.
+
+    Note:
+        All internal units are fixed to ``mm - N - s - MPa - tonne``.
     """
 
     def __init__(
@@ -1157,9 +1168,11 @@ class DesignProblem:
         inn_enhanced: bool = True,
         use_chidenn: bool = False,
         chidenn_p1_finish: bool = False,
-        use_itd_bc: bool = False,
+        use_itd_bc: bool | None = None,
         use_pc_rb: bool | None = None,
         use_rb_recycle: bool | None = None,
+        preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto",
+        gmg_config: GMGConfig | None = None,
         rb_max_basis: int = 10,
         rb_tol: float = 1e-3,
         fast_iter: bool = False,
@@ -1179,30 +1192,71 @@ class DesignProblem:
         direct_adjoint_config: DirectTransientAdjointConfig | None = None,
         two_stage_esl_warmstart: bool = False,
     ) -> OptimizationResult:
-        """Solve the multi-loadcase 3D topology optimization problem in FP64.
+        """Solve the multi-loadcase 3D topology optimization problem in strict FP64.
 
-        Supports Optimality Criteria (`optimizer="oc"`), direct `NLopt`
-        (`"nlopt_ccsaq"` / `"nlopt_mma"`), Outer ESL (`dynamic_method="esl"`), and
-        Beyond-ESL exact discrete transient adjoint optimization
-        (`dynamic_method="modal_adjoint"` or `"direct_adjoint"`).
+        Zero-Config Default (``solver_mode="auto"``, ``preconditioner="auto"``, ``use_itd_bc=None``):
+            Delegates automatically to :func:`wht_hto.solvers.smart_router.resolve_smart_solver_plan`:
+            - Small grids (``< 6,000 DoF``), Multi-RHS (``>= 6`` cases & ``< 20,000 DoF``),
+              Beyond-ESL adjoints, Free-Free/Inertia Relief, NLopt stress/frequency constraints,
+              and non-ITD SPCD safely use ``"fem_3d"`` backed by ``PyPARDISO (mtype=2)``
+              (or ``scipy_splu`` when MKL/pypardiso is not installed).
+            - Medium/large grids (``>= 6,000 DoF``) use Matrix-Free ``"hidenn_pcg"`` with
+              ``+PC+RB`` (``0 B 3D K``, ``IoU 100%`` vs FEM).
+            - Large even grids (``>= 16,000 DoF`` CPU / ``>= 10,000 DoF`` CUDA, aspect ``<= 8``,
+              loadcases ``< 10``) automatically switch to ``"gmg"`` O(N) preconditioner.
+            - CAD/STL sub-cell domains (``elem_vol_frac``), non-planar/roller BCs, and SPCD on
+              iterative modes automatically enable ``+ITD`` SDF blending (``0.0`` BC leakage).
 
-        Args:
-            use_pc_rb: Enable combined ``+PC+RB`` acceleration (Predict-Correct residual
-                gate + On-the-Fly Deflated/Recycled Reduced-Basis PCG). When both
-                ``use_pc_rb`` and legacy alias ``use_rb_recycle`` are ``None`` (default),
-                ``+PC+RB`` is enabled automatically whenever ``solver_mode="auto"``
-                selects ``"hidenn_pcg"``, and disabled otherwise.
-            use_rb_recycle: Backward-compatible alias for ``use_pc_rb``. Passing
-                conflicting explicit booleans raises ``ValueError``.
-            normalize_loadcases: If True and multiple static/ESL load cases are present,
-                normalize each case's objective and sensitivity contribution by its initial
-                compliance `C_k(x_0)` for the current outer cycle (keeping reported
-                `case_compliances` and `elem_energy_3d` in physical `N*mm` units).
-            mma_obj_scale: Positive scalar factor applied to the normalized NLopt
-                objective and gradient (`f_opt = mma_obj_scale * f / f_0`). General
-                recommended range is 10~100; default `10.0` lifts the normalized
-                objective clear of the O(1e-3~1e-1) volume constraint sensitivity
-                scale without over-weighting the objective.
+        Key Parameters:
+            vol_frac: Target solid volume fraction in ``(0, 1]``.
+            n_iter: Total outer/design optimization iterations.
+            solver_mode: ``"auto"`` (recommended), ``"fem_3d"``, ``"hidenn_td"``, or ``"hidenn_pcg"``
+                (legacy aliases ``"c_hidenn_td"`` / ``"hybrid_pgd_pcg"`` are normalized automatically).
+            preconditioner: PCG preconditioner for ``"hidenn_pcg"``: ``"auto"`` (recommended),
+                ``"block_jacobi"``, or ``"gmg"`` (Matrix-Free 3D Geometric Multigrid V-cycle).
+            gmg_config: Optional :class:`~wht_hto.solvers.gmg_preconditioner.GMGConfig` tuning
+                smoothing sweeps, damping cap, and CPU/CUDA Warp kernel dispatch.
+            use_itd_bc: ``None`` (auto-detect CAD/roller/SPCD), ``True`` (always enforce ``+ITD``
+                SDF blending, ``0.0`` BC leakage), or ``False`` (standard orthogonal elimination).
+            use_pc_rb: Enable combined ``+PC+RB`` acceleration (Predict-Correct residual gate +
+                On-the-Fly Deflated/Recycled Reduced-Basis PCG). When both ``use_pc_rb`` and legacy
+                alias ``use_rb_recycle`` are ``None``, ``+PC+RB`` turns on automatically whenever
+                ``solver_mode="auto"`` selects ``"hidenn_pcg"``.
+            use_rb_recycle: Backward-compatible alias for ``use_pc_rb`` (conflicting values raise ``ValueError``).
+            pgd_preset: ``"base"`` | ``"balanced"`` | ``"refined"`` (applies to ``"hidenn_td"`` only;
+                controls PGD tensor decomposition modes ``M``, NOT eigenfrequency modes).
+            optimizer: ``"oc"`` (simple volume constraint) or ``"nlopt_ccsaq"`` / ``"nlopt_mma"``
+                (auto-promoted to ``"nlopt_ccsaq"`` for stress/frequency/MAXDIM/Beyond-ESL).
+            dynamic_method: ``"esl"`` (Outer ESL default), ``"modal_adjoint"``, or ``"direct_adjoint"``.
+            normalize_loadcases: If ``True`` with ``>= 2`` static/ESL loadcases, normalize each
+                case by its initial compliance ``C_k(x_0)`` (recommended for >10x scale gaps or Force+SPCD).
+                Reported ``case_compliances`` and ``elem_energy_3d`` remain in physical ``N*mm``.
+            mma_obj_scale: Positive scalar factor applied to normalized NLopt objective/gradient.
+
+        Metadata Returned:
+            Inspect ``res.metadata["router_decision"]`` (full :class:`SmartSolverPlan` dict),
+            ``res.metadata["smart_suggestions"]`` (tips ``S01``–``S04``), ``res.metadata["direct_backend"]``
+            (``"pypardiso"`` | ``"scipy_splu"``), ``res.metadata["effective_solver"]``, and
+            ``res.metadata["effective_preconditioner"]``.
+
+        Examples:
+            1. Zero-config static solve (auto chooses FEM+PyPARDISO or PCG+RB/GMG):
+
+               >>> res = prob.solve(vol_frac=0.35, n_iter=20)
+               >>> print(res.metadata["effective_solver"], res.metadata["direct_backend"])
+               >>> print(res.metadata["router_decision"]["reason"])
+
+            2. External CAD/STL with automatic ``+ITD`` (0.0 BC leakage):
+
+               >>> cad_prob = DesignProblem.from_surface_mesh("bracket.stl", nx=24, ny=8, nz=10)
+               >>> cad_res = cad_prob.solve(vol_frac=0.40, n_iter=20, use_itd_bc=None)
+               >>> assert cad_res.metadata["itd_bc_leakage"] == 0.0
+
+            3. Dynamic MBD/ESL + independent Kratos 10.4.4 verification:
+
+               >>> dyn = DynamicMBDLoadCase.from_csv("data/profiles/shank_running_70kg.csv")
+               >>> d_res = prob.add_loadcase(dyn).solve(vol_frac=0.35, n_iter=16, dynamic_method="esl")
+               >>> report = d_res.verify_with_kratos()
         """
         if mma_obj_scale <= 0.0:
             raise ValueError(f"mma_obj_scale must be positive, got {mma_obj_scale}.")
@@ -1302,6 +1356,8 @@ class DesignProblem:
                 use_itd_bc=use_itd_bc,
                 use_pc_rb=use_pc_rb,
                 use_rb_recycle=use_rb_recycle,
+                preconditioner=preconditioner,
+                gmg_config=gmg_config,
                 rb_max_basis=rb_max_basis,
                 rb_tol=rb_tol,
                 fast_iter=fast_iter,
@@ -1514,36 +1570,57 @@ class DesignProblem:
             self.fixed_dofs is None
             and np.array_equal(np.sort(self.fixed_nodes), np.sort(mesh.axis_A_nodes))
         )
-        _SOLVER_ALIASES: dict[str, Literal["fem_3d", "hidenn_td", "hidenn_pcg"]] = {
-            "fem_3d": "fem_3d",
-            "hidenn_td": "hidenn_td",
-            "hidenn_pcg": "hidenn_pcg",
-            "c_hidenn_td": "hidenn_td",
-            "hybrid_pgd_pcg": "hidenn_pcg",
-        }
         has_spcd_lc = any(isinstance(lc, EnforcedMotionLoadCase) for lc in self.loadcases)
-        needs_direct_lu = bool(
-            use_beyond_esl
-            or (use_nlopt and (min_freq_hz is not None or max_stress_mpa is not None))
-            or (has_spcd_lc and not use_itd_bc)
+        # Detect mixed-DOF / roller / non-planar BCs across all 3 axes (works for both fixed_dofs and fixed_nodes).
+        has_nonplanar_bc = False
+        if self.fixed_dofs is not None and fixed_dofs.size > 0:
+            fd_nodes = fixed_dofs // 3
+            uniq_n, counts_n = np.unique(fd_nodes, return_counts=True)
+            if np.any(counts_n != 3):
+                has_nonplanar_bc = True
+            else:
+                n_coords = mesh.coords[uniq_n]
+                is_planar = any(np.allclose(n_coords[:, ax], n_coords[0, ax], atol=1e-6) for ax in range(3))
+                if not is_planar:
+                    has_nonplanar_bc = True
+        elif self.fixed_nodes is not None and self.fixed_nodes.size > 0:
+            n_coords = mesh.coords[self.fixed_nodes]
+            is_planar = any(np.allclose(n_coords[:, ax], n_coords[0, ax], atol=1e-6) for ax in range(3))
+            if not is_planar:
+                has_nonplanar_bc = True
+        is_cuda_active = bool(self.compute_context.active_device.startswith("cuda"))
+
+        solver_plan = resolve_smart_solver_plan(
+            solver_mode=solver_mode,
+            preconditioner=preconditioner,
+            use_pc_rb=pc_rb_arg,
+            use_itd_bc=use_itd_bc,
+            use_chidenn=bool(use_chidenn),
+            use_beyond_esl=use_beyond_esl,
+            use_nlopt=use_nlopt,
+            has_spcd_lc=has_spcd_lc,
+            has_subcell_vol_frac=bool(self.elem_vol_frac is not None),
+            has_nonplanar_bc=has_nonplanar_bc,
+            min_freq_hz=min_freq_hz,
+            max_stress_mpa=max_stress_mpa,
+            is_free_free=bool(fixed_dofs.size == 0),
+            nx=mesh.nx,
+            ny=mesh.ny,
+            nz=mesh.nz,
+            dx=mesh.dx,
+            dy=mesh.dy,
+            dz=mesh.dz,
+            n_dof=mesh.n_dof,
+            n_loadcases=len(self.loadcases),
+            fill_ratio=float(np.mean(~self.void_mask)),
+            is_cuda=is_cuda_active,
+            pardiso_available=is_pardiso_available(),
         )
-        effective_solver: Literal["fem_3d", "hidenn_td", "hidenn_pcg"]
-        if solver_mode == "auto":
-            effective_solver = (
-                "hidenn_pcg"
-                if (mesh.n_dof >= AUTO_HIDENN_PCG_MIN_DOF and not needs_direct_lu)
-                else "fem_3d"
-            )
-        elif solver_mode in _SOLVER_ALIASES:
-            effective_solver = _SOLVER_ALIASES[solver_mode]
-        else:
-            raise ValueError(f"Unsupported solver_mode={solver_mode!r}")
-        if (use_chidenn or use_itd_bc) and effective_solver == "fem_3d" and not use_beyond_esl:
-            effective_solver = "hidenn_pcg"
-        use_rb_recycle_eff = (
-            bool(solver_mode == "auto" and effective_solver == "hidenn_pcg" and not use_beyond_esl)
-            if pc_rb_arg is None
-            else bool(pc_rb_arg and effective_solver == "hidenn_pcg" and not use_beyond_esl)
+        effective_solver: Literal["fem_3d", "hidenn_td", "hidenn_pcg"] = solver_plan.effective_solver
+        use_rb_recycle_eff = bool(solver_plan.use_pc_rb)
+        use_itd_bc_eff = bool(solver_plan.use_itd_bc)
+        eff_precond_pcg: Literal["block_jacobi", "gmg"] = (
+            "gmg" if solver_plan.effective_preconditioner == "gmg" else "block_jacobi"
         )
         in_final_polish: bool = False
 
@@ -1564,7 +1641,7 @@ class DesignProblem:
 
         use_pgd_td = effective_solver == "hidenn_td"
         use_hybrid_td = effective_solver == "hidenn_pcg"
-        itd_active = bool(use_itd_bc and (use_hybrid_td or use_pgd_td))
+        itd_active = bool(use_itd_bc_eff and (use_hybrid_td or use_pgd_td))
         itd_blending_cache: dict[str, ITDBlendingField] = {}
         last_itd_leakage: float = 0.0
         p1_finish_active = bool(chidenn_p1_finish and use_chidenn and total_iters >= 10)
@@ -1617,7 +1694,7 @@ class DesignProblem:
 
             K_loc = mesh.assemble_K(rho_field_3d, penal=penal)
             K_ff_loc = K_loc[free_dofs][:, free_dofs].tocsc()
-            lu_loc = splu(K_ff_loc)
+            lu_loc = factorize_sparse(K_ff_loc, matrix_type="spd")
 
             rf = rho_field_3d.ravel()
             E_el = E_min + (rf**penal) * (mesh.E0 - E_min)
@@ -1790,7 +1867,7 @@ class DesignProblem:
             if need_fem:
                 K_loc = mesh.assemble_K(rho_field_3d, penal=penal)
                 K_ff_loc = K_loc[free_dofs][:, free_dofs].tocsc()
-                lu_loc = splu(K_ff_loc)
+                lu_loc = factorize_sparse(K_ff_loc, matrix_type="spd")
 
             rf = rho_field_3d.ravel()
             E_el = E_min + (rf**penal) * (mesh.E0 - E_min)
@@ -1920,6 +1997,8 @@ class DesignProblem:
                             u_init=u_prev_case,
                             deflation_basis=defl_mat_itd,
                             deflation_accept_tol=defl_acc_tol_itd,
+                            preconditioner=eff_precond_pcg,
+                            gmg_config=gmg_config,
                         )
                         u = itd_sol.reconstruct_u_glob()
                         last_pcg_iters = int(itd_sol.pcg_iters)
@@ -1989,6 +2068,8 @@ class DesignProblem:
                         u_init=u_prev_case,
                         deflation_basis=defl_mat,
                         deflation_accept_tol=defl_acc_tol,
+                        preconditioner=eff_precond_pcg,
+                        gmg_config=gmg_config,
                     )
                     u = hyb_sol.reconstruct_u_glob()
                     if hyb_sol.n_modes > 0:
@@ -2685,7 +2766,7 @@ class DesignProblem:
                 cycle_f1 = _estimate_f1_hz_rayleigh(K_final, mesh.lumped_mass_vector(rho_phys)[free_dofs], lu_final)
             else:
                 k_tmp_c = mesh.assemble_K(rho_phys, penal=penal)[free_dofs][:, free_dofs].tocsc()
-                lu_tmp_c = splu(k_tmp_c)
+                lu_tmp_c = factorize_sparse(k_tmp_c, matrix_type="spd")
                 cycle_f1 = _estimate_f1_hz_rayleigh(k_tmp_c, mesh.lumped_mass_vector(rho_phys)[free_dofs], lu_tmp_c)
             outer_esl_history.append(
                 OuterESLCycleRecord(
@@ -2728,7 +2809,7 @@ class DesignProblem:
         if K_final is None or lu_final is None:
             K_tmp = mesh.assemble_K(rho_phys, penal=penal)
             K_final = K_tmp[free_dofs][:, free_dofs].tocsc()
-            lu_final = splu(K_final)
+            lu_final = factorize_sparse(K_final, matrix_type="spd")
 
         m_vec = mesh.lumped_mass_vector(rho_phys)
         if free_dofs.size > 4:
@@ -2823,6 +2904,10 @@ class DesignProblem:
                 "solver_mode": solver_mode,
                 "effective_solver": effective_solver,
                 "effective_solver_mode": effective_solver,
+                "effective_preconditioner": solver_plan.effective_preconditioner,
+                "direct_backend": solver_plan.direct_backend,
+                "router_decision": solver_plan.to_dict(),
+                "smart_suggestions": solver_plan.smart_suggestions,
                 "pgd_preset": pgd_preset_name,
                 "pgd_refined": pgd_refined_eff,
                 "inn_enhanced": pgd_refined_eff,
@@ -3011,7 +3096,7 @@ class DesignProblem:
 
             K = mesh.assemble_K(rp, penal=penal)
             K_ff = K[free_dofs][:, free_dofs].tocsc()
-            lu = splu(K_ff)
+            lu = factorize_sparse(K_ff, matrix_type="spd")
             rf = rp.ravel()
             E_el = E_min + (rf**penal) * (mesh.E0 - E_min)
             dE_dr = penal * (rf ** (penal - 1.0)) * (mesh.E0 - E_min)

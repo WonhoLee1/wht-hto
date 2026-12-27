@@ -8,10 +8,10 @@ from typing import Any
 
 import numpy as np
 from scipy.sparse import coo_matrix, csc_matrix
-from scipy.sparse.linalg import splu
 
 from wht_hto.geometry.unstructured_mesh import UnstructuredMesh3D
 from wht_hto.solvers.base_solver import BasePhysicsSolver
+from wht_hto.solvers.direct_solver import factorize_sparse
 
 _HEX_XI_N = np.array([-1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0], dtype=np.float64)
 _HEX_ET_N = np.array([-1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0], dtype=np.float64)
@@ -186,7 +186,7 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
         k_glob = self.assemble_K(rho_field)
         k_ff = k_glob[self.free_dofs][:, self.free_dofs].tocsc()
         u = np.zeros(self.n_dof, dtype=np.float64)
-        u[self.free_dofs] = splu(k_ff).solve(f_glob[self.free_dofs])
+        u[self.free_dofs] = factorize_sparse(k_ff, matrix_type="spd").solve(f_glob[self.free_dofs])
 
         ue = u[self.edofs]
         ce = np.einsum("ei,eij,ej->e", ue, self.Ke_unit_list, ue)

@@ -1,10 +1,17 @@
-"""WHT-HTO v2.0.0 High-Level Python Library Quickstart.
+"""WHT-HTO v3.26.0 High-Level Python Library Quickstart.
 
 Demonstrates end-to-end usage of the unified top-level `wht_hto` API:
-  1. Custom 3D box domain (12x6x6) with void region and manufacturing constraints
+  1. Custom 3D box domain (18x8x8) with void region and manufacturing constraints
   2. Mixed multi-loadcase setup (6-DoF Force + SPCD Enforced Motion + 70 kgf Dynamic MBD/ESL)
-  3. KS Min-Max optimization, Static vs Dynamic comparison, and Pareto volume sweep
-  4. Persistent 3D dashboard PNG, JSON summary, friendly HTML guide, and temp exports check
+  3. Zero-config Smart Auto-Router (`solver_mode="auto"`, `preconditioner="auto"`,
+     `use_itd_bc=None`, automatic `PyPARDISO mtype=2` / `SciPy splu` direct backend)
+  4. KS Min-Max optimization, Static vs Dynamic comparison, and Pareto volume sweep
+  5. Persistent 3D dashboard PNG, JSON summary, friendly HTML guide, and temp exports check
+
+Tip: After `res = problem.solve(...)`, inspect:
+  - `res.metadata["router_decision"]` (selected solver, preconditioner, +PC+RB, +ITD, rationale)
+  - `res.metadata["smart_suggestions"]` (actionable speed/accuracy tips S01~S04)
+  - `res.metadata["direct_backend"]` (`"pypardiso"` or `"scipy_splu"`)
 """
 from __future__ import annotations
 
@@ -52,9 +59,13 @@ def main() -> None:
         .add_loadcase(dyn_case)
     )
 
-    # 3. Solve with KS Min-Max aggregation across all loadcases
+    # 3. Solve with KS Min-Max aggregation across all loadcases.
+    #    Smart Auto-Router (`solver_mode="auto"`, `preconditioner="auto"`, `use_itd_bc=None`)
+    #    automatically picks PyPARDISO/SuperLU for <6k DoF or Matrix-Free +PC+RB (+GMG/+ITD) for large grids.
+    #    Here we keep explicit `solver_mode="fem_3d"` (backed by PyPARDISO when installed) for baseline parity.
     res = problem.solve(vol_frac=0.40, n_iter=18, beta_max=8.0, aggregation="ks_minmax", solver_mode="fem_3d")
-    print("Solve summary:", res.summary())
+    rd = res.metadata.get("router_decision", {})
+    print(f"Solve summary: {res.summary()} | backend={res.metadata.get('direct_backend')} | router={rd.get('reason')}")
 
     # 4. Compare Static Peak vs Dynamic ESL on preset M05 (70 kgf Robot Shank)
     shank_prob = DesignProblem.from_preset("M05").add_loadcase(dyn_case)

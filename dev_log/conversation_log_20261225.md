@@ -416,3 +416,31 @@
   - **GMG V-사이클 역할**: 미세 격자에서 고주파 잔주름 2회 다림질(Pre-Smooth) → 조대 격자로 축소(`R`)해 전체 큰 굽힘(저주파)을 직접해로 1회 해결 → 확대 보간(`P`) + 2회 마무리 다림질(Post-Smooth).
   - **GMG 비적용/불리 6대 조건**: ① 비정형 CAD Tet4/Tet10 메쉬(→ AMG/Direct LU), ② 고주파 FRF($K-\omega^2 M$)·접촉·u-p 안장점 등 비-SPD(→ Direct LU), ③ 극단적 종횡비(얇은 판재/쉘)·강한 이방성(→ 방향성 코서닝/라인 스무더), ④ 1복셀 초고대비 미로형 `0/1` 위상(→ Galerkin $P^T K P$/AMG), ⑤ 소형 격자(`< 1만 DoF`) & 다중 하중(`Multi-RHS` 수십 개 동시 해석 → Direct LU), ⑥ Free-Free/국소 점 구속 누락 경계(→ 특이치 평형화 스무딩 폴백).
 - **반영 위치**: `docs/GPU_GMG_PORTING_GUIDE.md` (`§1`·`§5`), `docs/MASTER_PLAN_PRD_TDD.md` (`§4.5.3 ⑤`·`§8.2 v3.25.1`), 본 로그. (코드 변경 없음, `233 passed, 3 CUDA deselected` 기준선 유지.)
+
+---
+
+### Turn 68 — `2026-12-27` (`v3.26.0`: `PyPARDISO mtype=2/-2/11` 통합 직접해 래퍼 · Smart Auto-Router · Studio UI 통합)
+- **사용자 질문/요청**: ① 만능 `auto` 기본 세팅 + 스마트 추천 라우터 설계/구현, ② 테트라(`Tet4`) 메쉬 및 외부 CAD(`.stl/.obj`) 입력 시 `+ITD`/배경 복셀 처리 설명, ③ `Sparse LU` 대신 `PyPARDISO` (대칭 `mtype=2/-2` 및 비대칭 `mtype=11` 포함) 적용.
+- **구현 내용**:
+  1. `pyproject.toml`: `pardiso = ["pypardiso>=0.4.6", "mkl>=2024.0"]` 선택 그룹 추가 및 로컬 Windows 설치(`pypardiso 0.4.7`, `mkl 2026.3.0`, `PARDISO_AVAILABLE: True`).
+  2. `src/wht_hto/solvers/direct_solver.py`: `factorize_sparse(A, matrix_type="spd"|"symmetric_indefinite"|"nonsymmetric")` (`mtype=2/-2/11` → `mtype=11` → `SciPy splu` 자동 폴백, 1D/2D RHS, `free_memory(everything=True)`, 컨텍스트 매니저, `mkl_rt` 1회 캐싱). `hidenn_fem_solver.py`·`api.py`의 모든 `splu(...)` 교체.
+  3. `src/wht_hto/solvers/smart_router.py`: `resolve_smart_solver_plan` (`solver_mode`, `preconditioner="auto"|"block_jacobi"|"gmg"`, `use_itd_bc=None` 자동 감지[CAD 서브셀·롤러·SPCD], Multi-RHS/Free-Free/Beyond-ESL/NLopt 가드, GMG 3대 안전 조건, `smart_suggestions` `S01~S04`).
+  4. `api.py`·`examples_catalog.py`·`app/server.py`·`app/static/{index.html,js/main.js}`: `#preconditioner`, `#itdBcMode` 3상태 셀렉터, `[AUTO ROUTER]` / `[SOLVER PLAN]` 근거·`TIP` 배너.
+  5. `tests/test_smart_router_and_direct_solver.py` (+4건).
+- **Neon 독립 감사(`Neon SmartRouter & PARDISO Auditor`: `2 P0, 3 P1, 4 P2`) 전수 수정**:
+  - `PyPardisoError` 동적 예외 포착, `mkl_rt` DLL 경로 1회 캐싱(`PyPardisoSolver.__init__` **`126.5 ms → 0.05 ms`**, `~2,500×`↑), `free_memory(everything=True)` 및 `factorize()` 실패 시 내부 해제(MKL 누수 제거), `PYI034/036` 타입 수정, `asfortranarray` 단일 복사, `scipy_splu` post-free 예외 통일.
+  - `auto` + NLopt 응력/고유진동수 보호 가드 덮어쓰기 차단, CAD 업로드 `itdBcMode="auto"`, Free-Free `+ITD` 승격 차단, 명시적 `hidenn_*` + SPCD 자동 `+ITD`, `has_nonplanar_bc` 3축 평면성 판정, `S01` 가드, 수동 `fem_3d`/`SPCD` 안내 문구 정정.
+- **실측 `PyPARDISO` (`mkl_rt` 1회 캐싱 후 warm) vs `SuperLU` vs `GMG` (`tol=1e-7`)**:
+  - `16×8×8 (4,131 DoF)`: `SuperLU 0.121s` | `PARDISO(m2) 0.025s (4.9×)` | `PARDISO(m11) 0.037s (3.2×)` | `GMG 0.036s (12it, 3.4×)`
+  - `24×8×10 (7,425 DoF)`: `SuperLU 0.273s` | `PARDISO(m2) 0.047s (5.8×)` | `PARDISO(m11) 0.061s (4.5×)` | `GMG 0.062s (14it, 4.4×)`
+  - `32×12×12 (16,731 DoF)`: `SuperLU 2.039s` | `PARDISO(m2) 0.117s (17.5×)` | `PARDISO(m11) 0.165s (12.4×)` | `GMG 0.145s (14it, 14.1×)`
+  - 변위 상대 오차 `4.7e-14 ~ 3.0e-13` (`GMG 4.9e-11 ~ 2.7e-10`).
+
+---
+
+### Turn 69 — `2026-12-27` (`v3.26.0`: 마스터플랜 전수 취소선 개정 · Smart Auto-Router 매트릭스 · 문서/API 가이드 일괄 현행화)
+- **사용자 요청**: ① 문제 종류·상태별 자동 세팅 테이블 마스터플랜 반영, ② 마스터플랜 전체 검토 및 변경·오류 항목 취소선(`~~구 내용~~ → 최신`) 개정, ③ 기타 문서 일괄 업데이트, ④ API 사용법 및 사용자 친화적 주석/독스트링 업데이트.
+- **반영 파일**:
+  - `docs/MASTER_PLAN_PRD_TDD.md`: 헤더(`v3.26.0`), §1.3(깨진 파이프 복구 + `PyPARDISO`), §2.2(`FR-07/16/17`), §4.1(Layer 3), §4.5(`H17`/`S10~S15`/`60 HTML`/`+PC+RB`), §4.5.1, §4.5.3 ⑤ & **⑥ Smart Auto-Router 14행 매트릭스 + 취소선 교훈 대장**, §5(저장소 구조), §6(`Phase G/R`), §7(`Langelaar` 표 복구 + GMG/RB/PARDISO 문헌), §8.1(`F-21~F-23`, `22/23 Done`), §8.2(`v3.26.0`).
+  - `AGENTS.md`, `README.md`, `docs/GPU_GMG_PORTING_GUIDE.md`, `examples/benchmark_guides.py` (`60 HTML` 재생성).
+  - API 독스트링·사용 예제 확충: `src/wht_hto/__init__.py`, `src/wht_hto/api.py`, `src/wht_hto/solvers/{direct_solver,smart_router,gmg_preconditioner}.py`, `examples/quickstart_high_level_api.py`.
