@@ -11,6 +11,7 @@ from app.server import (
     AnalysisCompareRequest,
     StandaloneAnalysisRequest,
     get_analysis_models,
+    get_model_preview,
     get_models,
     get_portal_reports,
     health_check,
@@ -18,6 +19,12 @@ from app.server import (
     run_standalone_analysis_endpoint,
 )
 from wht_hto.examples_catalog import preview_model_geometry
+from wht_hto.geometry.cad_tet_mesher import (
+    compute_surface_mesh_volume,
+    generate_tet4_from_surface_mesh,
+    solve_tet4_static,
+)
+from wht_hto.geometry.surface_mesh_io import load_surface_mesh
 
 
 def test_analysis_models_catalog_and_previews() -> None:
@@ -232,6 +239,160 @@ def test_health_portal_reports_and_importmap_integrity() -> None:
         assert target.exists(), f"Import specifier {spec!r} resolved to missing file: {target}"
 
 
+def test_cad_assets_and_three_mesh_previews() -> None:
+    """Verify all 5 CAD A01~A05 STL/MSH assets exist and previews work in itd_hex, tet4, and voxel modes."""
+    repo_root = Path(__file__).resolve().parents[1]
+    cad_dir = repo_root / "data" / "cad"
+    expected_stems = [
+        "a01_ribbed_lbracket",
+        "a02_holed_clevis",
+        "a03_stepped_ibeam",
+        "a04_arch_portal",
+        "a05_hollow_robot_arm",
+    ]
+    for stem in expected_stems:
+        assert (cad_dir / f"{stem}.stl").exists(), f"Missing STL for {stem}"
+        assert (cad_dir / f"{stem}_tet4.msh").exists(), f"Missing prebuilt Gmsh Tet4 MSH for {stem}"
+
+    p_itd = get_model_preview("A01", nx=20, ny=8, nz=20, mesh_mode="itd_hex", n_sub=2)
+    assert p_itd["mesh_mode"] == "itd_hex"
+    assert p_itd["has_cad"] is True and "cad_overlay" in p_itd
+    assert p_itd["metrics"]["n_cut_cells"] > 0
+    assert p_itd["metrics"]["vol_err_pct"] < 5.0
+
+    p_tet = get_model_preview("A01", nx=20, ny=8, nz=20, mesh_mode="tet4", n_sub=2)
+    assert p_tet["mesh_mode"] == "tet4"
+    assert p_tet["surface_mesh"]["n_tets"] > 500
+    assert p_tet["surface_mesh"]["n_bnd_faces"] > 100
+    assert p_tet["metrics"]["vol_err_pct"] < 5.0
+
+    p_vox = get_model_preview("A01", nx=20, ny=8, nz=20, mesh_mode="voxel", n_sub=2)
+    assert p_vox["mesh_mode"] == "voxel"
+    assert p_vox["has_cad"] is True and "cad_overlay" in p_vox
+    assert p_vox["metrics"]["n_cut_cells"] == 0
+
+
+def test_runtime_gmsh_tet4_mesher_and_static_solve() -> None:
+    """Verify runtime open-source Gmsh Tet4 meshing (with & without stl_path) and static FE solve."""
+    stl_p = Path(__file__).resolve().parents[1] / "data" / "cad" / "a02_holed_clevis.stl"
+    verts, faces = load_surface_mesh(stl_p)
+    cad_vol = compute_surface_mesh_volume(verts, faces)
+
+    tet_direct = generate_tet4_from_surface_mesh(verts, faces, target_h=24.0, stl_path=stl_p)
+    assert tet_direct.n_elems > 200 and np.all(tet_direct.elem_volumes > 0.0)
+    err_direct = abs(float(np.sum(tet_direct.elem_volumes)) - cad_vol) / cad_vol * 100.0
+    assert err_direct < 2.0
+
+    tet_mem = generate_tet4_from_surface_mesh(verts, faces, target_h=24.0, stl_path=None)
+    assert tet_mem.n_elems > 200 and np.all(tet_mem.elem_volumes > 0.0)
+    err_mem = abs(float(np.sum(tet_mem.elem_volumes)) - cad_vol) / cad_vol * 100.0
+    assert err_mem < 2.0
+
+    c = tet_direct.coords
+    fixed = np.flatnonzero(c[:, 0] <= float(c[:, 0].min()) + 0.5)
+    load = np.flatnonzero(c[:, 0] >= float(c[:, 0].max()) - 0.5)
+    sol = solve_tet4_static(tet_direct, fixed, load, np.array([1500.0, 0.0, -600.0]))
+    assert sol["compliance_Nmm"] > 0.0
+    assert sol["max_disp_mm"] > 0.0
+    assert sol["vm_p99_mpa"] > 0.0
+    assert sol["bc_leakage"] == 0.0
+
+
+def test_itd_hex_subcell_consistency_no_double_scaling() -> None:
+    """Guard against double-multiplying elem_vol_frac between assemble_K and solve_itd_blended_pcg."""
+    cmp_out = run_analysis_compare_endpoint(
+        AnalysisCompareRequest(
+            model_id="A01",
+            analysis_type="static",
+            compare_mode="vs_fem",
+            mesh_mode="itd_hex",
+            algorithms=["track_fem", "track_a_pcg_itd"],
+            nx=12,
+            ny=6,
+            nz=12,
+            preconditioner="block_jacobi",
+        )
+    )
+    by_k = {r["track_key"]: r for r in cmp_out["results"]}
+    assert cmp_out["mesh_mode"] == "itd_hex"
+    assert by_k["track_a_pcg_itd"]["u_rel_l2_pct"] < 0.05
+    assert by_k["track_a_pcg_itd"]["bc_leakage"] < 1e-12
+
+
+def test_cross_mesh_static_and_dynamic_comparison_endpoint() -> None:
+    """Verify cross_mesh compares Gmsh Tet4 vs ITD sub-cell hex vs 0/1 voxel in static & dynamic modes."""
+    cmp_s = run_analysis_compare_endpoint(
+        AnalysisCompareRequest(
+            model_id="A01",
+            analysis_type="static",
+            compare_mode="cross_mesh",
+        )
+    )
+    assert cmp_s["compare_mode"] == "cross_mesh"
+    assert cmp_s["same_mesh"] is False
+    keys_s = [r["track_key"] for r in cmp_s["results"]]
+    assert "tet4::tet4_fem" in keys_s
+    assert "itd_hex::track_a_pcg_itd" in keys_s
+    assert "voxel::track_fem" in keys_s
+    by_s = {r["track_key"]: r for r in cmp_s["results"]}
+    assert "surface_mesh" in by_s["tet4::tet4_fem"]["viewer_payload"]
+    assert len(by_s["itd_hex::track_a_pcg_itd"]["viewer_payload"]["voxels"]) > 0
+    assert by_s["itd_hex::track_a_pcg_itd"]["u_rel_l2_pct"] is None
+    assert by_s["tet4::tet4_fem"]["vol_err_pct"] < 2.0
+    for r in cmp_s["results"]:
+        assert r["max_disp_mm"] > 0.0 and r["vm_p99_mpa"] > 0.0
+
+    short_pulse = [
+        {
+            "t": float(k) * 0.004,
+            "Fx": -400.0 * float(np.sin(np.pi * k / 16.0)) if k <= 16 else 0.0,
+            "Fy": 0.0,
+            "Fz": -800.0 * float(np.sin(np.pi * k / 16.0)) if k <= 16 else 0.0,
+            "Mx": 0.0,
+            "My": 0.0,
+            "Mz": 0.0,
+        }
+        for k in range(33)
+    ]
+    cmp_d = run_analysis_compare_endpoint(
+        AnalysisCompareRequest(
+            model_id="A05",
+            analysis_type="dynamic",
+            compare_mode="cross_mesh",
+            custom_table=short_pulse,
+            damping_zeta=0.03,
+            n_modes=4,
+        )
+    )
+    keys_d = [r["track_key"] for r in cmp_d["results"]]
+    assert "tet4::dyn_tet4_modal" in keys_d
+    assert "itd_hex::dyn_fem_modal" in keys_d
+    assert "voxel::dyn_fem_modal" in keys_d
+    for r in cmp_d["results"]:
+        assert r["f1_hz"] > 0.0 and r["max_disp_mm"] > 0.0
+
+
+def test_heterogeneous_pair_ab_tet4_vs_itd_hex() -> None:
+    """Verify heterogeneous 1:1 pair_ab compares Gmsh Tet4 vs ITD hex cleanly without diff field."""
+    out = run_analysis_compare_endpoint(
+        AnalysisCompareRequest(
+            model_id="A01",
+            analysis_type="static",
+            compare_mode="pair_ab",
+            algo_a="tet4::tet4_fem",
+            algo_b="itd_hex::track_a_pcg_itd",
+        )
+    )
+    assert out["same_mesh"] is False
+    assert out["diff_viewer_payload"] is None
+    ps = out["pairwise_summary"]
+    assert ps["same_mesh"] is False
+    assert ps["algo_a"] == "tet4::tet4_fem"
+    assert ps["algo_b"] == "itd_hex::track_a_pcg_itd"
+    assert ps["u_diff_l2_pct"] is None
+    assert "vol_err_a_pct" in ps and "vol_err_b_pct" in ps
+
+
 if __name__ == "__main__":
     test_analysis_models_catalog_and_previews()
     test_standalone_static_analysis_fem_vs_pcg_on_lbracket()
@@ -239,4 +400,9 @@ if __name__ == "__main__":
     test_standalone_dynamic_analysis_and_comparison()
     test_pairwise_ab_comparison_and_diff_field()
     test_health_portal_reports_and_importmap_integrity()
+    test_cad_assets_and_three_mesh_previews()
+    test_runtime_gmsh_tet4_mesher_and_static_solve()
+    test_itd_hex_subcell_consistency_no_double_scaling()
+    test_cross_mesh_static_and_dynamic_comparison_endpoint()
+    test_heterogeneous_pair_ab_tet4_vs_itd_hex()
     print("All standalone analysis tests passed.")

@@ -22,11 +22,11 @@
   ];
 
   const OFFLINE_ANALYSIS_MODELS = [
-    {"id":"A01","name":"3D Ribbed L-Bracket (Gusset)","category":"static","description":"해석 전용 보강 리브(거셋) L-브래킷 — 내각 삼각형 보강재 + 상단 좌측 고정, 우하단 경사 하중","nx":20,"ny":8,"nz":20,"Lx":200,"Ly":80,"Lz":200,"default_force_N":[300,0,-1000],"default_moment_Nmm":[0,0,0],"default_profile":"leg_jump_landing_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_ribbed_lbracket","has_void":true},
-    {"id":"A02","name":"3D Perforated Clevis Plate (Hole)","category":"static","description":"해석 전용 중앙 대형 원형 관통홀 클레비스 플레이트 — 우단 모따기 숄더 + 인장/전단 응력 집중","nx":24,"ny":6,"nz":12,"Lx":240,"Ly":60,"Lz":120,"default_force_N":[1500,0,-600],"default_moment_Nmm":[0,0,0],"default_profile":"shank_walking_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_holed_plate","has_void":true},
-    {"id":"A03","name":"3D Stepped I-Beam Cantilever","category":"static","description":"해석 전용 계단형(Stepped) 3D I-형강 외팔보 — 플랜지·웹 3D 단면 + 굽힘·비틀림 복합 하중","nx":28,"ny":8,"nz":10,"Lx":320,"Ly":80,"Lz":100,"default_force_N":[0,200,-1000],"default_moment_Nmm":[50000,0,0],"default_profile":"thigh_running_70kg.csv","default_vol_frac":1.0,"default_symmetry":"none","geometry_kind":"analysis_stepped_ibeam","has_void":true},
-    {"id":"A04","name":"3D Arched Hollow Portal Frame","category":"static","description":"해석 전용 반타원 아치 개구부 포털 프레임 — 양단 교각 고정 + 상부 중앙 경사 하중","nx":24,"ny":8,"nz":12,"Lx":280,"Ly":80,"Lz":140,"default_force_N":[400,0,-1500],"default_moment_Nmm":[0,0,0],"default_profile":"ankle_multigait_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_arch_portal","has_void":true},
-    {"id":"A05","name":"3D Hollow Box Robot Arm (Windows)","category":"dynamic","description":"해석 전용 중공 박스 로봇 암(양측 경량화 윈도우 2개) — 6축 로봇 동하중/고유모드 벤치마크","nx":24,"ny":8,"nz":8,"Lx":300,"Ly":80,"Lz":80,"default_force_N":[-1200,200,-800],"default_moment_Nmm":[40000,80000,20000],"default_profile":"shank_running_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_hollow_arm","has_void":true},
+    {"id":"A01","name":"3D Ribbed L-Bracket (Gusset · CAD)","category":"static","description":"실제 곡면 CAD(STL) 보강 리브 L-브래킷 — Gmsh Tet4 적합 / ITD 서브셀 헥사 / 0-1 복셀 3-메쉬 비교","nx":20,"ny":8,"nz":20,"Lx":200,"Ly":80,"Lz":200,"default_force_N":[300,0,-1000],"default_moment_Nmm":[0,0,0],"default_profile":"leg_jump_landing_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_ribbed_lbracket","has_void":true,"has_cad":true},
+    {"id":"A02","name":"3D Perforated Clevis Plate (Hole · CAD)","category":"static","description":"실제 곡면 CAD(STL) 중앙 원형 관통홀 클레비스 — Gmsh Tet4 / ITD 서브셀 헥사 / 복셀 비교","nx":24,"ny":6,"nz":12,"Lx":240,"Ly":60,"Lz":120,"default_force_N":[1500,0,-600],"default_moment_Nmm":[0,0,0],"default_profile":"shank_walking_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_holed_plate","has_void":true,"has_cad":true},
+    {"id":"A03","name":"3D Stepped I-Beam Cantilever (CAD)","category":"static","description":"실제 곡면 CAD(STL) 계단형 3D I-형강 외팔보 — Gmsh Tet4 / ITD 서브셀 헥사 / 복셀 비교","nx":28,"ny":8,"nz":10,"Lx":320,"Ly":80,"Lz":100,"default_force_N":[0,200,-1000],"default_moment_Nmm":[50000,0,0],"default_profile":"thigh_running_70kg.csv","default_vol_frac":1.0,"default_symmetry":"none","geometry_kind":"analysis_stepped_ibeam","has_void":true,"has_cad":true},
+    {"id":"A04","name":"3D Arched Hollow Portal Frame (CAD)","category":"static","description":"실제 곡면 CAD(STL) 반타원 아치 포털 프레임 — Gmsh Tet4 / ITD 서브셀 헥사 / 복셀 비교","nx":24,"ny":8,"nz":12,"Lx":280,"Ly":80,"Lz":140,"default_force_N":[400,0,-1500],"default_moment_Nmm":[0,0,0],"default_profile":"ankle_multigait_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_arch_portal","has_void":true,"has_cad":true},
+    {"id":"A05","name":"3D Hollow Box Robot Arm (Windows · CAD)","category":"dynamic","description":"실제 곡면 CAD(STL) 중공 박스 로봇 암(양측 윈도우 2개) — Gmsh Tet4 / ITD 헥사 / 복셀 동·정해석 비교","nx":24,"ny":8,"nz":8,"Lx":300,"Ly":80,"Lz":80,"default_force_N":[-1200,200,-800],"default_moment_Nmm":[40000,80000,20000],"default_profile":"shank_running_70kg.csv","default_vol_frac":1.0,"default_symmetry":"1-pln-y","geometry_kind":"analysis_hollow_arm","has_void":true,"has_cad":true},
   ];
 
   const OFFLINE_PROFILES = [
@@ -192,7 +192,11 @@
         "# (B) 외부 CAD / STL (서브셀 자동 복셀화 + +ITD 누설 0.0 자동 ON)",
         "cad_prob = DesignProblem.from_surface_mesh('bracket.stl', nx=24, ny=8, nz=10)",
         "",
-        "# (C) 이중 원통 허브 로봇 링크",
+        "# (C) A01~A05 실제 곡면 CAD 3-메쉬 교차 비교 (Gmsh Tet4 vs ITD 헥사 vs 복셀)",
+        "from wht_hto.studio_analysis import run_analysis_comparison",
+        "cmp = run_analysis_comparison('A01', analysis_type='static', compare_mode='cross_mesh')",
+        "",
+        "# (D) 이중 원통 허브 로봇 링크",
         "hub_prob = DesignProblem.from_robot_hub_link(nx=36, ny=8, nz=12)",
       ].join("\n"),
     },

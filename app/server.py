@@ -189,6 +189,8 @@ class TrackCompareRequest(BaseModel):
 class StandaloneAnalysisRequest(BaseModel):
     model_id: str = "A01"
     analysis_type: Literal["static", "dynamic"] = "static"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
+    n_sub: int = Field(default=2, ge=1, le=4)
     E_mpa: float = Field(default=70000.0, gt=0.0)
     nu: float = Field(default=0.33, ge=0.0, lt=0.5)
     density_kg_m3: float = Field(default=2700.0, gt=0.0)
@@ -212,7 +214,9 @@ class StandaloneAnalysisRequest(BaseModel):
 class AnalysisCompareRequest(BaseModel):
     model_id: str = "A01"
     analysis_type: Literal["static", "dynamic"] = "static"
-    compare_mode: Literal["vs_fem", "pair_ab"] = "vs_fem"
+    compare_mode: Literal["vs_fem", "pair_ab", "cross_mesh"] = "vs_fem"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
+    n_sub: int = Field(default=2, ge=1, le=4)
     algorithms: list[str] | None = Field(default=None, max_length=10)
     algo_a: str | None = None
     algo_b: str | None = None
@@ -784,9 +788,11 @@ def get_model_preview(
     nx: int | None = Query(default=None, ge=3, le=60),
     ny: int | None = Query(default=None, ge=2, le=24),
     nz: int | None = Query(default=None, ge=2, le=30),
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = Query(default="auto"),
+    n_sub: int = Query(default=2, ge=1, le=4),
 ) -> dict[str, Any]:
     try:
-        return preview_model_geometry(model_id, nx=nx, ny=ny, nz=nz)
+        return preview_model_geometry(model_id, nx=nx, ny=ny, nz=nz, mesh_mode=mesh_mode, n_sub=n_sub)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -1087,6 +1093,8 @@ def run_standalone_analysis_endpoint(req: StandaloneAnalysisRequest) -> dict[str
         return run_standalone_analysis(
             model_id=req.model_id,
             analysis_type=req.analysis_type,
+            mesh_mode=req.mesh_mode,
+            n_sub=req.n_sub,
             E_mpa=req.E_mpa,
             nu=req.nu,
             density_kg_m3=req.density_kg_m3,
@@ -1144,6 +1152,8 @@ def run_analysis_compare_endpoint(req: AnalysisCompareRequest) -> dict[str, Any]
             model_id=req.model_id,
             analysis_type=req.analysis_type,
             compare_mode=req.compare_mode,
+            mesh_mode=req.mesh_mode,
+            n_sub=req.n_sub,
             algorithms=req.algorithms,
             algo_a=req.algo_a,
             algo_b=req.algo_b,

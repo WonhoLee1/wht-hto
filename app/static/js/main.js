@@ -620,33 +620,68 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
           : "변형 에너지 (정규화 pasteljet)";
   }
 
-  const count = viewer.renderVoxels({
-    voxels,
-    bbox: res.bbox,
-    voxelSize: res.voxel_size,
-    isPreview: state.isPreview,
-    fieldMode,
-    rhoCut: +$("slRho").value,
-    clip: getClipState(),
-    showBBox: $("chkBBox").checked,
-    showGhost: $("chkGhost").checked,
-    showEdges: $("chkEdges").checked,
-  });
+  const isTet = Boolean(res.surface_mesh);
+  let count = 0;
+  if (isTet) {
+    count = viewer.renderSurfaceMesh({
+      surfaceMesh: res.surface_mesh,
+      bbox: res.bbox,
+      isPreview: state.isPreview,
+      fieldMode,
+      clip: getClipState(),
+      showBBox: $("chkBBox").checked,
+      showEdges: $("chkEdges").checked,
+    });
+    viewer.renderCadOverlay(null, false);
+  } else {
+    count = viewer.renderVoxels({
+      voxels,
+      bbox: res.bbox,
+      voxelSize: res.voxel_size,
+      isPreview: state.isPreview,
+      fieldMode,
+      rhoCut: +$("slRho").value,
+      clip: getClipState(),
+      showBBox: $("chkBBox").checked,
+      showGhost: $("chkGhost").checked,
+      showEdges: $("chkEdges").checked,
+    });
+    viewer.renderCadOverlay(res.cad_overlay || null, Boolean($("chkCadOverlay")?.checked ?? true));
+  }
 
+  const mmBadge = res.mesh_mode === "tet4"
+    ? "Tet4(Gmsh)"
+    : res.mesh_mode === "itd_hex"
+      ? "ITD 헥사"
+      : res.mesh_mode === "voxel"
+        ? "0/1 복셀"
+        : "";
+  const volErrTxt = (res.has_cad && res.metrics?.vol_err_pct != null)
+    ? ` · ΔVol: ${escapeHtml(res.metrics.vol_err_pct)}%`
+    : "";
   if (state.isPreview) {
-    $("hud").innerHTML =
-      `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
-      + ` · [초기 설계영역] 활성 복셀: ${count} (파랑=설계영역, 주황=비설계)`
-      + (res.metrics?.mass_g ? ` · 원질량: ${escapeHtml(res.metrics.mass_g)} g` : "");
+    if (isTet) {
+      $("hud").innerHTML =
+        `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)}</b>`
+        + ` · [${mmBadge}] ${res.surface_mesh.n_tets} tets / ${res.surface_mesh.n_nodes} nodes (표시면 ${count})${volErrTxt}`
+        + (res.metrics?.mass_g ? ` · 원질량: ${escapeHtml(res.metrics.mass_g)} g` : "");
+    } else {
+      const cutTxt = res.metrics?.n_cut_cells ? ` (컷셀 ${res.metrics.n_cut_cells})` : "";
+      $("hud").innerHTML =
+        `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)} (${res.model.nx}×${res.model.ny}×${res.model.nz})</b>`
+        + ` · [${mmBadge || "초기 설계영역"}] 활성 복셀: ${count}${cutTxt}${volErrTxt}`
+        + (res.metrics?.mass_g ? ` · 원질량: ${escapeHtml(res.metrics.mass_g)} g` : "");
+    }
   } else if (res.is_standalone_analysis) {
     const si = res.solver_info;
     const m = res.metrics || {};
     const f1Txt = m.f1_hz != null ? ` · f1: ${escapeHtml(m.f1_hz)} Hz` : "";
     const dafTxt = m.daf != null ? ` · DAF: ${escapeHtml(m.daf)}×` : "";
     const vmTxt = m.vm_p99_mpa != null ? ` · σ_P99: ${escapeHtml(m.vm_p99_mpa)} MPa` : "";
+    const elemLbl = isTet ? `표면 ${count}△ (${res.surface_mesh.n_tets} tets)` : `활성 복셀: ${count}`;
     $("hud").innerHTML =
       `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)}</b>`
-      + ` · 활성 복셀: ${count} · |u|max: ${escapeHtml(m.max_disp_mm)} mm${vmTxt}${f1Txt}${dafTxt}`
+      + ` · ${mmBadge ? `[${mmBadge}] ` : ""}${elemLbl}${volErrTxt} · |u|max: ${escapeHtml(m.max_disp_mm)} mm${vmTxt}${f1Txt}${dafTxt}`
       + (si ? ` · ${escapeHtml(si.effective_solver)} (${escapeHtml(si.elapsed_s)}s)` : "");
   } else {
     const si = res.solver_info;
@@ -668,8 +703,9 @@ async function loadModelPreview(modelId, forceFit = true) {
   if (nx * ny * nz > 20000) return;
 
   let data = null;
+  const meshMode = $("meshMode")?.value || "auto";
   try {
-    data = await fetchPreview(modelId, nx, ny, nz);
+    data = await fetchPreview(modelId, nx, ny, nz, meshMode, 2);
   } catch {
     data = buildClientFallbackPreview(m, nx, ny, nz);
   }
@@ -1295,7 +1331,8 @@ $("slRho").oninput = (e) => {
     else renderCurrentScene();
   };
 });
-["flipX", "flipY", "flipZ", "chkBBox", "chkGhost", "chkEdges"].forEach((id) => {
+["flipX", "flipY", "flipZ", "chkBBox", "chkGhost", "chkEdges", "chkCadOverlay"].forEach((id) => {
+  if (!$(id)) return;
   $(id).onchange = () => {
     if (state.activeFrameIdx >= 0 && state.frameCache.has(state.activeFrameIdx)) selectFrame(state.activeFrameIdx);
     else renderCurrentScene();
@@ -1605,6 +1642,8 @@ if ($("btnAnalyze")) {
       const res = await runStandaloneAnalysis({
         model_id: p.model_id,
         analysis_type: p.analysis_type,
+        mesh_mode: $("meshMode")?.value || "auto",
+        n_sub: 2,
         E_mpa: p.E_mpa,
         nu: p.nu,
         density_kg_m3: p.density_kg_m3,
@@ -2049,6 +2088,9 @@ async function init() {
       $(id).onchange = handleVoxelInputChange;
     });
     $("btnApplyMesh").onclick = handleVoxelInputChange;
+    if ($("meshMode")) {
+      $("meshMode").onchange = () => loadModelPreview(state.activeModelId, false);
+    }
 
     const btnCad = $("btnTriggerCadUpload");
     const cadInput = $("cadFileInput");
@@ -2551,15 +2593,40 @@ function initAnalysisCompareUI(catalogData) {
 
   const syncModeUI = () => {
     const isDyn = $("acAnalysisType").value === "dynamic";
-    const isPair = $("acCompareMode").value === "pair_ab";
+    const cmpMode = $("acCompareMode").value;
+    const isCross = cmpMode === "cross_mesh";
+    const isPair = cmpMode === "pair_ab";
+    const mInfo = state.modelsMap[selM.value] || {};
+    const hasCad = Boolean(mInfo.cad_path || mInfo.is_uploaded_cad || mInfo.has_cad);
     if ($("acStaticLoadBox")) $("acStaticLoadBox").style.display = isDyn ? "none" : "";
     if ($("acDynZetaBox")) $("acDynZetaBox").style.display = isDyn ? "" : "none";
     if ($("acDynSourceBox")) $("acDynSourceBox").style.display = isDyn ? "" : "none";
+    if ($("acCrossMeshBox")) $("acCrossMeshBox").style.display = isCross ? "" : "none";
+    if ($("acCrossStaticChks")) $("acCrossStaticChks").style.display = isDyn ? "none" : "grid";
+    if ($("acCrossDynChks")) $("acCrossDynChks").style.display = isDyn ? "grid" : "none";
     if ($("acStaticChks")) $("acStaticChks").style.display = isDyn ? "none" : "grid";
     if ($("acDynChks")) $("acDynChks").style.display = isDyn ? "grid" : "none";
-    if ($("acVsFemBox")) $("acVsFemBox").style.display = isPair ? "none" : "";
+    if ($("acVsFemBox")) $("acVsFemBox").style.display = (!isPair && !isCross) ? "" : "none";
     if ($("acPairBox")) $("acPairBox").style.display = isPair ? "" : "none";
-    const list = isDyn ? _AC_DYNAMIC_ALGOS : _AC_STATIC_ALGOS;
+    const baseList = isDyn ? _AC_DYNAMIC_ALGOS : _AC_STATIC_ALGOS;
+    const list = hasCad
+      ? (isDyn
+        ? [
+          ["tet4::dyn_tet4_modal", "[Tet4 Gmsh] 모달 (Newmark-β)"],
+          ["itd_hex::dyn_fem_modal", "[ITD헥사] FEM 모달"],
+          ["itd_hex::dyn_td_modal", "[ITD헥사] 1D-TD 모달"],
+          ["voxel::dyn_fem_modal", "[0/1복셀] FEM 모달"],
+          ...baseList,
+        ]
+        : [
+          ["tet4::tet4_fem", "[Tet4 Gmsh] 적합 FEM"],
+          ["itd_hex::track_a_pcg_itd", "[ITD헥사] Track A+ITD"],
+          ["itd_hex::track_fem", "[ITD헥사] Track FEM"],
+          ["voxel::track_fem", "[0/1복셀] Track FEM"],
+          ["voxel::track_a_pcg", "[0/1복셀] Track A (PCG)"],
+          ...baseList,
+        ])
+      : baseList;
     const fillSel = (el, defIdx) => {
       if (!el) return;
       el.innerHTML = list.map(([k, lbl]) => `<option value="${k}">${escapeHtml(lbl)}</option>`).join("");
@@ -2577,8 +2644,9 @@ function initAnalysisCompareUI(catalogData) {
     const nx = Math.max(4, Math.min(40, parseInt($("acNx")?.value || "20", 10)));
     const ny = Math.max(3, Math.min(18, parseInt($("acNy")?.value || "8", 10)));
     const nz = Math.max(3, Math.min(24, parseInt($("acNz")?.value || "20", 10)));
+    const acMesh = $("acMeshMode")?.value || "auto";
     try {
-      const data = await fetchPreview(mid, nx, ny, nz);
+      const data = await fetchPreview(mid, nx, ny, nz, acMesh, 2);
       enterCompareViewportState(true);
       state.lastResult = data;
       state.regionByElem = new Map((data.voxels || []).filter((v) => v.elem_idx != null).map((v) => [v.elem_idx, v.region || "design"]));
@@ -2589,12 +2657,18 @@ function initAnalysisCompareUI(catalogData) {
       refreshSpiderFromSelection();
       refreshLoadVectorDisplay(0);
       if (forceFit) viewer?.fitToView(data.bbox);
-      if ($("acStatus")) $("acStatus").textContent = `[${mid}] ${data.model.name} · 활성 복셀 ${data.voxels.length.toLocaleString()}개 프리뷰 표시`;
+      if ($("acStatus")) {
+        const countTxt = data.surface_mesh
+          ? `Tet4 ${data.surface_mesh.n_tets} tets (ΔVol ${data.metrics?.vol_err_pct ?? 0}%)`
+          : `활성 복셀 ${data.voxels.length.toLocaleString()}개${data.has_cad ? ` (ΔVol ${data.metrics?.vol_err_pct ?? 0}%)` : ""}`;
+        $("acStatus").textContent = `[${mid}] ${data.model.name} · ${countTxt} 프리뷰 표시`;
+      }
     } catch (err) {
       if ($("acStatus")) $("acStatus").textContent = `프리뷰 오류: ${err.message}`;
     }
   };
-  selM.addEventListener("change", () => { syncMeshFromModel(); loadAcPreview(true); });
+  selM.addEventListener("change", () => { syncMeshFromModel(); syncModeUI(); loadAcPreview(true); });
+  $("acMeshMode")?.addEventListener("change", () => loadAcPreview(false));
   $("btnAcPreview")?.addEventListener("click", () => loadAcPreview(true));
   document.querySelector('.itab[data-tab="tabCompare"]')?.addEventListener("click", () => {
     if ($("btnCmpSubAna")?.classList.contains("active")) loadAcPreview(true);
@@ -2608,7 +2682,12 @@ function initAnalysisCompareUI(catalogData) {
     const isDyn = $("acAnalysisType").value === "dynamic";
     const mode = $("acCompareMode").value;
     const algos = [];
-    if (mode === "vs_fem") {
+    if (mode === "cross_mesh") {
+      algos.push(isDyn ? "tet4::dyn_tet4_modal" : "tet4::tet4_fem");
+      document.querySelectorAll(isDyn ? ".ac-cross-dyn-chk" : ".ac-cross-chk").forEach((c) => {
+        if (c.checked) algos.push(c.value);
+      });
+    } else if (mode === "vs_fem") {
       document.querySelectorAll(isDyn ? ".ac-dyn-chk" : ".ac-algo-chk").forEach((c) => {
         if (c.checked) algos.push(c.value);
       });
@@ -2617,7 +2696,9 @@ function initAnalysisCompareUI(catalogData) {
       model_id: selM.value || "A01",
       analysis_type: isDyn ? "dynamic" : "static",
       compare_mode: mode,
-      algorithms: mode === "vs_fem" ? algos : null,
+      mesh_mode: $("acMeshMode")?.value || "auto",
+      n_sub: 2,
+      algorithms: (mode === "vs_fem" || mode === "cross_mesh") ? algos : null,
       algo_a: mode === "pair_ab" ? $("acAlgoA").value : null,
       algo_b: mode === "pair_ab" ? $("acAlgoB").value : null,
       E_mpa: +(parseFloat($("eMpa")?.value) || 70000),
@@ -2637,21 +2718,27 @@ function initAnalysisCompareUI(catalogData) {
     $("btnAcRun").disabled = true;
     $("btnRun").disabled = true;
     if ($("btnAnalyze")) $("btnAnalyze").disabled = true;
-    if ($("acStatus")) $("acStatus").textContent = `${payload.model_id} ${isDyn ? "동해석" : "정해석"} 비교 실행 중...`;
+    if ($("acStatus")) $("acStatus").textContent = `${payload.model_id} ${isDyn ? "동해석" : "정해석"} ${mode === "cross_mesh" ? "3-메쉬 교차 비교" : "비교"} 실행 중...`;
     try {
       const data = await runAnalysisCompare(payload);
       state.lastAnaCompare = data;
       // Reuse bottom Track comparison table & SVG bar chart
       setChartTab("compare");
       const tbody = $("cmpTableBody");
-      if ($("cmpAccHdr")) $("cmpAccHdr").textContent = isDyn ? "f1 / u_L2%" : "u_L2%";
+      if ($("cmpAccHdr")) $("cmpAccHdr").textContent = isDyn ? "f1 / ΔVol%" : (data.same_mesh ? "u_L2%" : "ΔVol% / Δ|u|%");
       if (tbody) {
         tbody.innerHTML = "";
         (data.results || []).forEach((rec, idx) => {
           const tr = document.createElement("tr");
-          const accCell = isDyn
-            ? `${rec.f1_hz != null ? rec.f1_hz.toFixed(1) + "Hz" : "-"} / ${rec.u_rel_l2_pct.toFixed(2)}%`
-            : `${rec.u_rel_l2_pct.toFixed(3)}%`;
+          let accCell = "";
+          if (isDyn) {
+            accCell = `${rec.f1_hz != null ? rec.f1_hz.toFixed(1) + "Hz" : "-"} / ${Number(rec.vol_err_pct ?? 0).toFixed(2)}%`;
+          } else if (rec.u_rel_l2_pct != null) {
+            accCell = `${rec.u_rel_l2_pct.toFixed(3)}%`;
+          } else {
+            const du = rec.max_disp_diff_pct ?? 0;
+            accCell = `${Number(rec.vol_err_pct ?? 0).toFixed(2)}% / ${du >= 0 ? "+" : ""}${du.toFixed(1)}%`;
+          }
           const kCell = rec.k_mem_mb <= 0 ? "0 B" : `${rec.k_mem_mb.toFixed(1)}M`;
           const leakCell = rec.bc_leakage === 0 ? "0.0" : rec.bc_leakage.toExponential(1);
           tr.innerHTML =
@@ -2679,24 +2766,28 @@ function initAnalysisCompareUI(catalogData) {
         renderDynamicResponseChart($("convSvg"), data.dynamic_response);
       }
 
-      // Show A/B pairwise summary card & |B-A| diff field button
+      // Show A/B pairwise summary card & |B-A| diff field button (only when same_mesh hex)
       const pCard = $("acPairSummary");
       if (pCard) {
-        if (data.pairwise_summary && data.diff_viewer_payload) {
+        if (data.pairwise_summary) {
           const ps = data.pairwise_summary;
+          const hasDiff = Boolean(data.diff_viewer_payload);
+          const uTxt = ps.u_diff_l2_pct != null
+            ? `u_L2: <b>${ps.u_diff_l2_pct.toFixed(3)}%</b>`
+            : `ΔVol A/B: <b>${Number(ps.vol_err_a_pct ?? 0).toFixed(2)}% / ${Number(ps.vol_err_b_pct ?? 0).toFixed(2)}%</b> · Δ|u|: <b>${Number(ps.max_disp_diff_pct ?? 0).toFixed(2)}%</b>`;
           pCard.style.display = "block";
           pCard.innerHTML =
             `<b>1:1 비교:</b> ${escapeHtml(ps.algo_a_name)} vs ${escapeHtml(ps.algo_b_name)}<br>`
-            + `속도비 B/A: <b>${ps.speedup_b_vs_a.toFixed(2)}×</b> · u_L2: <b>${ps.u_diff_l2_pct.toFixed(3)}%</b> · ΔC: <b>${ps.dc_diff_pct.toFixed(3)}%</b> · Δσ_P99: <b>${ps.vm_p99_diff_pct.toFixed(3)}%</b>`
+            + `속도비 B/A: <b>${ps.speedup_b_vs_a.toFixed(2)}×</b> · ${uTxt} · ΔC: <b>${ps.dc_diff_pct.toFixed(3)}%</b> · Δσ_P99: <b>${ps.vm_p99_diff_pct.toFixed(3)}%</b>`
             + (ps.f1_diff_pct != null ? ` · Δf1: <b>${ps.f1_diff_pct.toFixed(2)}%</b>` : "")
             + `<div class="pair-ab-btns">`
             + `<button type="button" class="ghost" id="btnViewPairA">A 보기</button>`
             + `<button type="button" class="ghost" id="btnViewPairB">B 보기</button>`
-            + `<button type="button" class="primary" id="btnViewPairDiff" style="padding:3px 6px;font-size:10px">|B-A| 차이장</button>`
+            + (hasDiff ? `<button type="button" class="primary" id="btnViewPairDiff" style="padding:3px 6px;font-size:10px">|B-A| 차이장</button>` : `<span class="hint" style="align-self:center">이종 메쉬(차이장 비활성)</span>`)
             + `</div>`;
           $("btnViewPairA").onclick = () => _displayAnaComparePayload(data.results[0].viewer_payload, `[A] ${ps.algo_a_name}`);
           $("btnViewPairB").onclick = () => _displayAnaComparePayload(data.results[1].viewer_payload, `[B] ${ps.algo_b_name}`);
-          $("btnViewPairDiff").onclick = () => _displayAnaComparePayload(data.diff_viewer_payload, "[|B-A| 차이장]");
+          if (hasDiff) $("btnViewPairDiff").onclick = () => _displayAnaComparePayload(data.diff_viewer_payload, "[|B-A| 차이장]");
           _displayAnaComparePayload(data.results[1].viewer_payload, `[B] ${ps.algo_b_name}`);
         } else {
           pCard.style.display = "none";
@@ -2705,7 +2796,8 @@ function initAnalysisCompareUI(catalogData) {
         }
       }
       if ($("acStatus")) {
-        $("acStatus").textContent = `완료 (${data.total_elapsed_s}s) · ${data.meta.n_elems_active.toLocaleString()} 활성 복셀 · ${data.results.length}개 알고리즘 비교됨`;
+        const refTag = data.same_mesh ? `${data.meta.n_elems_active.toLocaleString()} 요소` : `3-메쉬 (기준 ${data.reference_label})`;
+        $("acStatus").textContent = `완료 (${data.total_elapsed_s}s) · ${refTag} · ${data.results.length}건 비교됨`;
       }
       showToast(`해석 비교 완료 (${data.results.length}종, ${data.total_elapsed_s}s)`, "success");
     } catch (err) {

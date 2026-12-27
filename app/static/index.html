@@ -11,9 +11,9 @@
     <div class="brand">
       <button class="tb-btn" id="btnToggleSidebar" type="button" title="좌측 패널 접기/펼치기 (단축키 [)">◧</button>
       <div class="brand-mark">WH</div>
-      <h1>WHT-HTO Studio <span style="font-weight:500;color:var(--accent);font-size:11px">v4.6</span></h1>
+      <h1>WHT-HTO Studio <span style="font-weight:500;color:var(--accent);font-size:11px">v4.7</span></h1>
       <span id="backendStatusBadge" class="badge INFO" style="font-size:9.5px;white-space:nowrap">연결 확인 중...</span>
-      <span class="brand-sub">v3.33.0 · Standalone Static/Dynamic Analysis · A01~A05 · 0 B 3D K</span>
+      <span class="brand-sub">v3.34.0 · CAD(STL) · ITD Hex / Gmsh Tet4 / Voxel · Cross-Mesh Compare</span>
     </div>
     <div class="toolbar-group">
       <button class="tb-btn" id="btnViewXY" type="button" title="XY 평면 뷰 (단축키 1)">XY</button>
@@ -98,6 +98,15 @@
             <div><label>복셀 nx</label><input id="meshNx" type="number" min="3" max="60" value="28" /></div>
             <div><label>복셀 ny</label><input id="meshNy" type="number" min="2" max="24" value="8" /></div>
             <div><label>복셀 nz</label><input id="meshNz" type="number" min="2" max="30" value="8" /></div>
+          </div>
+          <div class="mt6">
+            <label title="CAD 기반 모델(A01~A05, 업로드 STL)의 메쉬 표현 및 솔버 연계 방식">메쉬 표현 (CAD 3-메쉬 선택)</label>
+            <select id="meshMode">
+              <option value="auto" selected>Auto (CAD→ITD 헥사 / 일반→복셀)</option>
+              <option value="itd_hex">ITD 헥사 + 외형 서브셀 (Meshfree / 0 B K)</option>
+              <option value="tet4">Tet4 체적적합 메쉬 (Gmsh 오픈소스)</option>
+              <option value="voxel">0/1 계단 복셀 메쉬 (기준선 비교)</option>
+            </select>
           </div>
           <div id="meshInfo" class="info-pill"><span>계산 중...</span></div>
           <div id="meshCost" class="hint mt4"></div>
@@ -468,7 +477,8 @@
               <div>
                 <label>비교 방식</label>
                 <select id="acCompareMode">
-                  <option value="vs_fem" selected>FEM vs 다중 알고리즘</option>
+                  <option value="cross_mesh" selected>3-메쉬 교차 비교 (Tet4 vs ITD vs 복셀)</option>
+                  <option value="vs_fem">FEM vs 다중 알고리즘 (동일 메쉬)</option>
                   <option value="pair_ab">알고리즘 A vs B (1:1)</option>
                 </select>
               </div>
@@ -480,6 +490,15 @@
             </div>
             <div class="row2 mt6">
               <div>
+                <label>기준 메쉬 (프리뷰/동일메쉬 비교)</label>
+                <select id="acMeshMode">
+                  <option value="auto" selected>Auto (CAD→ITD 헥사)</option>
+                  <option value="itd_hex">ITD 헥사 + 서브셀</option>
+                  <option value="tet4">Tet4 체적적합 (Gmsh)</option>
+                  <option value="voxel">0/1 계단 복셀</option>
+                </select>
+              </div>
+              <div>
                 <label>PCG 전처리기</label>
                 <select id="acPrec">
                   <option value="auto" selected>Auto (GMG/BJ)</option>
@@ -487,6 +506,8 @@
                   <option value="gmg">GMG (다중격자)</option>
                 </select>
               </div>
+            </div>
+            <div class="row2 mt6">
               <div id="acStaticLoadBox">
                 <label>하중 회전각 θ (°)</label>
                 <input id="acLoadAngle" type="number" min="-75" max="75" step="5" value="0" />
@@ -495,26 +516,41 @@
                 <label>감쇠비 ζ</label>
                 <input id="acZeta" type="number" min="0" max="0.5" step="0.01" value="0.03" />
               </div>
-            </div>
-            <div id="acDynSourceBox" class="mt6" style="display:none">
-              <label>동하중 프로파일</label>
-              <select id="acDynSource">
-                <option value="half_sine" selected>20 ms 반사인 충격파</option>
-                <option value="shank_running_70kg.csv">70 kgf 종아리 주행 CSV</option>
-                <option value="leg_jump_landing_70kg.csv">70 kgf 점프 착지 CSV</option>
-                <option value="thigh_running_70kg.csv">70 kgf 허벅지 주행 CSV</option>
-              </select>
+              <div id="acDynSourceBox" style="display:none">
+                <label>동하중 프로파일</label>
+                <select id="acDynSource">
+                  <option value="half_sine" selected>20 ms 반사인 충격파</option>
+                  <option value="shank_running_70kg.csv">70 kgf 종아리 주행 CSV</option>
+                  <option value="leg_jump_landing_70kg.csv">70 kgf 점프 착지 CSV</option>
+                  <option value="thigh_running_70kg.csv">70 kgf 허벅지 주행 CSV</option>
+                </select>
+              </div>
             </div>
             <div class="mt6" style="display:flex;gap:4px">
-              <button class="ghost" id="btnAcPreview" type="button" style="flex:1">👁 3D 복셀 프리뷰</button>
+              <button class="ghost" id="btnAcPreview" type="button" style="flex:1">👁 3D 메쉬 프리뷰</button>
               <button class="primary" id="btnAcRun" type="button" style="flex:1.4">▶ 해석 비교 실행</button>
             </div>
-            <div id="acStatus" class="hint mt4">모델 선택 시 3D 복셀 프리뷰가 즉시 갱신됩니다.</div>
+            <div id="acStatus" class="hint mt4">모델 선택 시 3D CAD·메쉬 프리뷰가 즉시 갱신됩니다.</div>
           </div>
 
           <div class="card">
-            <h2>2. 알고리즘 선택</h2>
-            <div id="acVsFemBox">
+            <h2>2. 알고리즘 · 메쉬 선택</h2>
+            <div id="acCrossMeshBox">
+              <div id="acCrossStaticChks" class="chk-grid">
+                <label class="chk-row"><input type="checkbox" checked disabled /> [Tet4] Gmsh 적합 FEM (기준)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="itd_hex::track_a_pcg_itd" checked /> [ITD헥사] Track A+ITD</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="itd_hex::track_fem" checked /> [ITD헥사] Track FEM</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="voxel::track_fem" checked /> [0/1복셀] Track FEM</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="voxel::track_a_pcg" /> [0/1복셀] Track A (PCG)</label>
+              </div>
+              <div id="acCrossDynChks" class="chk-grid" style="display:none">
+                <label class="chk-row"><input type="checkbox" checked disabled /> [Tet4] Gmsh 모달 (기준)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-dyn-chk" value="itd_hex::dyn_fem_modal" checked /> [ITD헥사] FEM 모달</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-dyn-chk" value="itd_hex::dyn_td_modal" checked /> [ITD헥사] 1D-TD 모달</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-dyn-chk" value="voxel::dyn_fem_modal" checked /> [0/1복셀] FEM 모달</label>
+              </div>
+            </div>
+            <div id="acVsFemBox" style="display:none">
               <div id="acStaticChks" class="chk-grid">
                 <label class="chk-row"><input type="checkbox" checked disabled /> Track FEM (기준)</label>
                 <label class="chk-row"><input type="checkbox" class="ac-algo-chk" value="track_a_pcg" checked /> Track A (PCG)</label>
@@ -687,6 +723,7 @@
             <label class="chk-row"><input id="chkBBox" type="checkbox" checked /> 경계박스</label>
             <label class="chk-row"><input id="chkGhost" type="checkbox" /> 설계 고스트</label>
             <label class="chk-row"><input id="chkEdges" type="checkbox" checked /> 요소 엣지</label>
+            <label class="chk-row"><input id="chkCadOverlay" type="checkbox" checked /> CAD 외형</label>
             <label class="chk-row"><input id="chkAllArrows" type="checkbox" /> 전체 화살표</label>
             <label class="chk-row"><input id="chkGrid" type="checkbox" /> 바닥 그리드</label>
             <button class="ghost" id="btnCapturePng" type="button" style="padding:2px 6px;font-size:10px">📷 PNG</button>
@@ -707,6 +744,7 @@
         <div id="regionLegend" style="display:none;margin-top:4px;font-size:10px;line-height:1.5">
           <span><i style="display:inline-block;width:9px;height:9px;background:#ef4444;border:1px solid #0003"></i> Load (하중 접촉 요소)</span>
           <span><i style="display:inline-block;width:9px;height:9px;background:#06b6d4;border:1px solid #0003"></i> BC (고정 접촉 요소)</span>
+          <span><i style="display:inline-block;width:9px;height:9px;background:#a855f7;border:1px solid #0003"></i> ITD 컷셀</span>
           <span><i style="display:inline-block;width:9px;height:9px;background:#f59e0b;border:1px solid #0003"></i> 비설계</span>
           <span><i style="display:inline-block;width:9px;height:9px;background:#60a5fa;border:1px solid #0003"></i> 설계</span>
         </div>

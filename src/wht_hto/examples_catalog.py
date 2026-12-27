@@ -11,9 +11,20 @@ import numpy as np
 
 from wht_hto.api import DesignProblem
 from wht_hto.config import MaterialConfig
+from wht_hto.geometry.cad_tet_mesher import (
+    build_tet4_surface_payload,
+    compute_surface_mesh_volume,
+    generate_tet4_from_surface_mesh,
+)
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
+from wht_hto.geometry.surface_mesh_io import compute_surface_subcell_volume_fractions, load_surface_mesh
+from wht_hto.geometry.unstructured_mesh import UnstructuredMesh3D, load_unstructured_mesh
+from wht_hto.geometry.voxel_sdf import voxelize_surface_triangles
 from wht_hto.loadcases import DynamicMBDLoadCase, EnforcedMotionLoadCase, ForceLoadCase
 from wht_hto.mbd.base_adapter import MBDTimeSeries
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+MeshMode = Literal["auto", "voxel", "itd_hex", "tet4"]
 
 
 @dataclass(frozen=True)
@@ -38,6 +49,8 @@ class ModelPreset:
     r_sleeve_mm: float | None = None
     geometry_kind: str = "box"
     has_void: bool = False
+    cad_path: str | None = None
+    tet4_msh_path: str | None = None
 
 
 MODEL_CATALOG: dict[str, ModelPreset] = {
@@ -151,44 +164,54 @@ MODEL_CATALOG: dict[str, ModelPreset] = {
 
 ANALYSIS_MODEL_CATALOG: dict[str, ModelPreset] = {
     "A01": ModelPreset(
-        id="A01", name="3D Ribbed L-Bracket (Gusset)", category="static",
-        description="해석 전용 보강 리브(거셋) L-브래킷 — 내각 삼각형 보강재 + 상단 좌측 고정, 우하단 경사 하중",
+        id="A01", name="3D Ribbed L-Bracket (CAD)", category="static",
+        description="실제 OCC CAD 보강 리브(거셋)+원형 보어 L-브래킷 — Tet4 / ITD 헥사+외형 / 0-1 복셀 교차 비교",
         nx=20, ny=8, nz=20, Lx=200.0, Ly=80.0, Lz=200.0,
         default_force_N=(300.0, 0.0, -1000.0), default_moment_Nmm=(0.0, 0.0, 0.0),
         default_profile="leg_jump_landing_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
         geometry_kind="analysis_ribbed_lbracket", has_void=True,
+        cad_path="data/cad/a01_ribbed_lbracket.stl",
+        tet4_msh_path="data/cad/a01_ribbed_lbracket_tet4.msh",
     ),
     "A02": ModelPreset(
-        id="A02", name="3D Perforated Clevis Plate (Hole)", category="static",
-        description="해석 전용 중앙 대형 원형 관통홀 클레비스 플레이트 — 우단 모따기 숄더 + 인장/전단 응력 집중",
+        id="A02", name="3D Perforated Clevis Plate (CAD)", category="static",
+        description="실제 OCC CAD 중앙 원형 관통 보어+경사 숄더 클레비스 플레이트 — 인장/전단 응력 집중",
         nx=24, ny=6, nz=12, Lx=240.0, Ly=60.0, Lz=120.0,
         default_force_N=(1500.0, 0.0, -600.0), default_moment_Nmm=(0.0, 0.0, 0.0),
         default_profile="shank_walking_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
         geometry_kind="analysis_holed_plate", has_void=True,
+        cad_path="data/cad/a02_holed_clevis.stl",
+        tet4_msh_path="data/cad/a02_holed_clevis_tet4.msh",
     ),
     "A03": ModelPreset(
-        id="A03", name="3D Stepped I-Beam Cantilever", category="static",
-        description="해석 전용 계단형(Stepped) 3D I-형강 외팔보 — 플랜지·웹 3D 단면 + 굽힘·비틀림 복합 하중",
+        id="A03", name="3D Stepped I-Beam Cantilever (CAD)", category="static",
+        description="실제 OCC CAD 계단형 테이퍼 3D I-형강 외팔보 — 굽힘·비틀림 복합 하중",
         nx=28, ny=8, nz=10, Lx=320.0, Ly=80.0, Lz=100.0,
         default_force_N=(0.0, 200.0, -1000.0), default_moment_Nmm=(50000.0, 0.0, 0.0),
         default_profile="thigh_running_70kg.csv", default_vol_frac=1.0, default_symmetry="none",
         geometry_kind="analysis_stepped_ibeam", has_void=True,
+        cad_path="data/cad/a03_stepped_ibeam.stl",
+        tet4_msh_path="data/cad/a03_stepped_ibeam_tet4.msh",
     ),
     "A04": ModelPreset(
-        id="A04", name="3D Arched Hollow Portal Frame", category="static",
-        description="해석 전용 반타원 아치 개구부 포털 프레임 — 양단 교각 고정 + 상부 중앙 경사 하중",
+        id="A04", name="3D Arched Hollow Portal Frame (CAD)", category="static",
+        description="실제 OCC CAD 반타원 곡면 아치 포털 프레임 — 상부 모따기 숄더 + 양단 교각 고정",
         nx=24, ny=8, nz=12, Lx=280.0, Ly=80.0, Lz=140.0,
         default_force_N=(400.0, 0.0, -1500.0), default_moment_Nmm=(0.0, 0.0, 0.0),
         default_profile="ankle_multigait_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
         geometry_kind="analysis_arch_portal", has_void=True,
+        cad_path="data/cad/a04_arch_portal.stl",
+        tet4_msh_path="data/cad/a04_arch_portal_tet4.msh",
     ),
     "A05": ModelPreset(
-        id="A05", name="3D Hollow Box Robot Arm (Windows)", category="dynamic",
-        description="해석 전용 중공 박스 로봇 암(양측 경량화 윈도우 2개) — 6축 로봇 동하중/고유모드 벤치마크",
+        id="A05", name="3D Hollow Box Robot Arm (CAD)", category="dynamic",
+        description="실제 OCC CAD 중공 박스 로봇 암(양측 원형 경량화 윈도우 2개) — 6축 로봇 동하중/고유모드",
         nx=24, ny=8, nz=8, Lx=300.0, Ly=80.0, Lz=80.0,
         default_force_N=(-1200.0, 200.0, -800.0), default_moment_Nmm=(40000.0, 80000.0, 20000.0),
         default_profile="shank_running_70kg.csv", default_vol_frac=1.0, default_symmetry="1-pln-y",
         geometry_kind="analysis_hollow_arm", has_void=True,
+        cad_path="data/cad/a05_hollow_robot_arm.stl",
+        tet4_msh_path="data/cad/a05_hollow_robot_arm_tet4.msh",
     ),
 }
 
@@ -272,12 +295,120 @@ def list_analysis_models() -> list[dict[str, Any]]:
     return [asdict(m) for m in ANALYSIS_MODEL_CATALOG.values()]
 
 
+def _resolve_preset_cad_files(model_id: str) -> tuple[Path | None, Path | None]:
+    """Return resolved ``(stl_path, tet4_msh_path)`` for built-in CAD models or uploaded CADs."""
+    with _UPLOADED_CADS_LOCK:
+        uploaded_entry = _UPLOADED_CADS.get(model_id)
+    if uploaded_entry is not None:
+        return Path(uploaded_entry["path"]), None
+    preset = MODEL_CATALOG.get(model_id) or ANALYSIS_MODEL_CATALOG.get(model_id)
+    if preset is None:
+        return None, None
+    stl_p = (_REPO_ROOT / preset.cad_path).resolve() if preset.cad_path else None
+    msh_p = (_REPO_ROOT / preset.tet4_msh_path).resolve() if preset.tet4_msh_path else None
+    return (
+        stl_p if (stl_p and stl_p.exists()) else None,
+        msh_p if (msh_p and msh_p.exists()) else None,
+    )
+
+
+def _select_cad_bc_nodes(
+    geometry_kind: str,
+    coords: np.ndarray,
+    *,
+    tol_mm: float = 1e-3,
+) -> tuple[np.ndarray, np.ndarray, list[float]]:
+    """Select consistent physical fixed/load boundary nodes and arrow origin across voxel, itd_hex, and tet4."""
+    x_min, x_max = float(coords[:, 0].min()), float(coords[:, 0].max())
+    z_min, z_max = float(coords[:, 2].min()), float(coords[:, 2].max())
+    lx = max(x_max - x_min, 1e-6)
+    tol = max(float(tol_mm), 1e-3 * lx)
+    if geometry_kind == "analysis_ribbed_lbracket":
+        fixed = np.flatnonzero((coords[:, 2] >= z_max - tol) & (coords[:, 0] <= x_min + 90.0 + tol))
+        load = np.flatnonzero((coords[:, 0] >= x_max - tol) & (coords[:, 2] <= z_min + 90.0 + tol))
+    elif geometry_kind == "analysis_arch_portal":
+        fixed = np.flatnonzero(coords[:, 2] <= z_min + tol)
+        load = np.flatnonzero((coords[:, 2] >= z_max - tol) & (np.abs(coords[:, 0] - (x_min + 0.5 * lx)) <= 35.0 + tol))
+    else:
+        fixed = np.flatnonzero(coords[:, 0] <= x_min + tol)
+        load = np.flatnonzero(coords[:, 0] >= x_max - tol)
+    if fixed.size < 3:
+        fixed = np.flatnonzero(coords[:, 0] <= x_min + max(tol, 0.05 * lx))
+    if load.size < 1:
+        load = np.flatnonzero(coords[:, 0] >= x_max - max(tol, 0.05 * lx))
+    origin = [float(v) for v in np.mean(coords[load], axis=0)]
+    return np.asarray(fixed, dtype=np.int64), np.asarray(load, dtype=np.int64), origin
+
+
+def build_cad_overlay_payload(stl_path: Path) -> dict[str, Any]:
+    """Serialize a CAD surface mesh into a compact overlay payload for Three.js wireframe/ghost rendering."""
+    verts, faces = load_surface_mesh(stl_path)
+    return {
+        "vertices": [round(float(v), 2) for v in verts.ravel()],
+        "faces": [int(i) for i in faces.ravel()],
+        "cad_vol_mm3": round(compute_surface_mesh_volume(verts, faces), 1),
+    }
+
+
+def build_tet4_problem_from_preset(
+    model_id: str,
+    E_mpa: float = 70000.0,
+    nu: float = 0.33,
+    density_kg_m3: float = 2700.0,
+    *,
+    nx: int | None = None,
+    ny: int | None = None,
+    nz: int | None = None,
+) -> tuple[ModelPreset, UnstructuredMesh3D, np.ndarray, np.ndarray, list[float], float]:
+    """Load or generate a conforming ``tet4`` mesh and consistent BC nodes for a CAD preset."""
+    with _UPLOADED_CADS_LOCK:
+        uploaded_entry = _UPLOADED_CADS.get(model_id)
+    if uploaded_entry is not None:
+        preset = uploaded_entry["preset"]
+    elif model_id in MODEL_CATALOG:
+        preset = MODEL_CATALOG[model_id]
+    elif model_id in ANALYSIS_MODEL_CATALOG:
+        preset = ANALYSIS_MODEL_CATALOG[model_id]
+    else:
+        raise ValueError(f"Unknown model_id {model_id!r}.")
+
+    stl_p, msh_p = _resolve_preset_cad_files(model_id)
+    if stl_p is None:
+        raise ValueError(f"Model {model_id!r} does not have an attached CAD surface mesh for tet4 meshing.")
+    verts, faces = load_surface_mesh(stl_p)
+    cad_vol = compute_surface_mesh_volume(verts, faces)
+    rho_t = float(density_kg_m3) * 1e-12
+
+    use_prebuilt = (
+        msh_p is not None
+        and (nx is None or int(nx) == preset.nx)
+        and (ny is None or int(ny) == preset.ny)
+        and (nz is None or int(nz) == preset.nz)
+    )
+    if use_prebuilt and msh_p is not None:
+        tet_mesh = load_unstructured_mesh(msh_p, E0=float(E_mpa), nu=float(nu), rho_mat=rho_t)
+    else:
+        nx_e = int(nx) if nx is not None else preset.nx
+        ny_e = int(ny) if ny is not None else preset.ny
+        nz_e = int(nz) if nz is not None else preset.nz
+        bbox_span = np.max(verts, axis=0) - np.min(verts, axis=0)
+        target_h = float(max(np.mean(bbox_span / np.array([nx_e, ny_e, nz_e])), np.min(bbox_span) / 14.0))
+        tet_mesh = generate_tet4_from_surface_mesh(
+            verts, faces, target_h=target_h, E0=float(E_mpa), nu=float(nu), rho_mat=rho_t, stl_path=stl_p
+        )
+
+    fixed_nodes, load_nodes, origin = _select_cad_bc_nodes(preset.geometry_kind, tet_mesh.coords, tol_mm=0.5)
+    return preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol
+
+
 def preview_model_geometry(
     model_id: str,
     *,
     nx: int | None = None,
     ny: int | None = None,
     nz: int | None = None,
+    mesh_mode: MeshMode = "auto",
+    n_sub: int = 2,
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
     pgd_preset: Literal["base", "balanced", "refined"] | None = None,
@@ -285,22 +416,86 @@ def preview_model_geometry(
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
     fast_iter: bool = False,
 ) -> dict[str, Any]:
-    """Return initial active voxel geometry (design vs non-design) for instant 3D preview."""
-    preset, prob = build_problem_from_preset(model_id, nx=nx, ny=ny, nz=nz)
+    """Return initial geometry preview in ``voxel``, ``itd_hex`` (sub-cell), or ``tet4`` surface mode."""
+    stl_p, _ = _resolve_preset_cad_files(model_id)
+    eff_mode: Literal["voxel", "itd_hex", "tet4"]
+    if mesh_mode == "auto":
+        eff_mode = "itd_hex" if stl_p is not None else "voxel"
+    else:
+        eff_mode = mesh_mode
+
+    if eff_mode == "tet4" and stl_p is not None:
+        preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol = build_tet4_problem_from_preset(
+            model_id, nx=nx, ny=ny, nz=nz
+        )
+        surf_payload = build_tet4_surface_payload(
+            tet_mesh,
+            fixed_nodes=fixed_nodes,
+            load_nodes=load_nodes,
+            cad_vol_mm3=cad_vol,
+        )
+        bmin = tet_mesh.bbox_min
+        bmax = tet_mesh.bbox_max
+        span = bmax - bmin
+        mass_g = float(np.sum(tet_mesh.elem_volumes) * tet_mesh.rho_mat * 1e6)
+        return {
+            "preview": True,
+            "mesh_mode": "tet4",
+            "has_cad": True,
+            "model": asdict(preset),
+            "bbox": [round(float(span[0]), 2), round(float(span[1]), 2), round(float(span[2]), 2)],
+            "voxel_size": [round(float(span[0] / max(preset.nx, 1)), 2), round(float(span[1] / max(preset.ny, 1)), 2), round(float(span[2] / max(preset.nz, 1)), 2)],
+            "voxels": [],
+            "surface_mesh": surf_payload,
+            "load_arrows": [
+                {
+                    "origin": origin,
+                    "force": list(preset.default_force_N),
+                    "moment": list(preset.default_moment_Nmm),
+                    "label": "Default Load",
+                }
+            ],
+            "rbe_origin": [round(float(v), 2) for v in origin],
+            "load_points": [[round(float(tet_mesh.coords[n, 0]), 2), round(float(tet_mesh.coords[n, 1]), 2), round(float(tet_mesh.coords[n, 2]), 2)] for n in load_nodes],
+            "fixed_points": [[round(float(tet_mesh.coords[n, 0]), 2), round(float(tet_mesh.coords[n, 1]), 2), round(float(tet_mesh.coords[n, 2]), 2)] for n in fixed_nodes],
+            "metrics": {
+                "solid_voxels": int(tet_mesh.n_elems),
+                "n_tets": int(tet_mesh.n_elems),
+                "n_nodes": int(tet_mesh.n_nodes),
+                "mass_g": round(mass_g, 1),
+                "cad_vol_mm3": surf_payload["cad_vol_mm3"],
+                "mesh_vol_mm3": surf_payload["mesh_vol_mm3"],
+                "vol_err_pct": surf_payload["vol_err_pct"],
+                "f1_hz": None,
+                "max_disp_mm": None,
+            },
+        }
+
+    preset, prob = build_problem_from_preset(
+        model_id, nx=nx, ny=ny, nz=nz, mesh_mode=eff_mode, n_sub=n_sub
+    )
     mesh = prob.mesh
     void_flat = prob.void_mask.ravel()
     nd_flat = prob.non_design_mask.ravel()
+    evf_flat = prob.elem_vol_frac.ravel() if prob.elem_vol_frac is not None else None
     centers = mesh.elem_centers
     load_elem_flat = mesh.elements_touching_nodes(prob.load_nodes)
     bc_elem_flat = mesh.elements_touching_nodes(prob.fixed_nodes)
     voxels: list[dict[str, Any]] = []
+    mesh_vol = 0.0
+    n_cut = 0
     for e in range(mesh.n_elems):
         if void_flat[e]:
             continue
+        vf_e = float(evf_flat[e]) if evf_flat is not None else 1.0
+        is_cut = bool(evf_flat is not None and 1e-4 < vf_e < 0.9999)
+        if is_cut:
+            n_cut += 1
+        mesh_vol += vf_e * mesh.elem_vol
         is_nd = bool(nd_flat[e])
         is_load = bool(load_elem_flat[e])
         is_bc = bool(bc_elem_flat[e])
-        region = "load" if is_load else ("bc" if is_bc else ("non_design" if is_nd else "design"))
+        region = "load" if is_load else ("bc" if is_bc else ("cut_cell" if is_cut else ("non_design" if is_nd else "design")))
         ii, rem = divmod(e, mesh.ny * mesh.nz)
         jj, kk = divmod(rem, mesh.nz)
         voxels.append({
@@ -312,15 +507,22 @@ def preview_model_geometry(
             "y": round(float(centers[e, 1]), 2),
             "z": round(float(centers[e, 2]), 2),
             "rho": 1.0,
-            "val": 0.85 if is_nd else 0.25,
+            "val": 0.85 if is_nd else (0.55 if is_cut else 0.25),
+            "vol_frac": round(vf_e, 4),
+            "is_cut_cell": is_cut,
             "role": "non_design" if is_nd else "design",
             "region": region,
             "is_load": is_load,
             "is_bc": is_bc,
         })
-    full_mass_g = len(voxels) * mesh.elem_vol * mesh.rho_mat * 1e6
-    return {
+    full_mass_g = mesh_vol * mesh.rho_mat * 1e6
+    cad_overlay = build_cad_overlay_payload(stl_p) if stl_p is not None else None
+    cad_vol_mm3 = float(cad_overlay["cad_vol_mm3"]) if cad_overlay is not None else mesh_vol
+    vol_err_pct = round(abs(mesh_vol - cad_vol_mm3) / max(abs(cad_vol_mm3), 1e-12) * 100.0, 3) if cad_overlay is not None else 0.0
+    out: dict[str, Any] = {
         "preview": True,
+        "mesh_mode": eff_mode,
+        "has_cad": stl_p is not None,
         "model": asdict(preset),
         "bbox": [mesh.Lx, mesh.Ly, mesh.Lz],
         "voxel_size": [mesh.dx, mesh.dy, mesh.dz],
@@ -344,11 +546,18 @@ def preview_model_geometry(
         ],
         "metrics": {
             "solid_voxels": len(voxels),
+            "n_cut_cells": int(n_cut),
             "mass_g": round(float(full_mass_g), 1),
+            "cad_vol_mm3": round(cad_vol_mm3, 1),
+            "mesh_vol_mm3": round(mesh_vol, 1),
+            "vol_err_pct": vol_err_pct,
             "f1_hz": None,
             "max_disp_mm": None,
         },
     }
+    if cad_overlay is not None:
+        out["cad_overlay"] = cad_overlay
+    return out
 
 
 def build_problem_from_preset(
@@ -360,8 +569,10 @@ def build_problem_from_preset(
     nx: int | None = None,
     ny: int | None = None,
     nz: int | None = None,
+    mesh_mode: MeshMode = "auto",
+    n_sub: int = 2,
 ) -> tuple[ModelPreset, DesignProblem]:
-    """Instantiate a ready-to-configure `DesignProblem` from a preset or uploaded CAD mesh."""
+    """Instantiate a ready-to-configure `DesignProblem` from a preset, CAD analysis model, or uploaded CAD."""
     with _UPLOADED_CADS_LOCK:
         uploaded_entry = _UPLOADED_CADS.get(model_id)
     if uploaded_entry is None and model_id not in MODEL_CATALOG and model_id not in ANALYSIS_MODEL_CATALOG:
@@ -383,13 +594,53 @@ def build_problem_from_preset(
         raise ValueError(f"Total voxel count {nx_eff * ny_eff * nz_eff:,} exceeds interactive limit of 20,000.")
     eff_preset = replace(preset, nx=nx_eff, ny=ny_eff, nz=nz_eff)
     if uploaded_entry is not None:
+        use_sub = 1 if mesh_mode == "voxel" else int(uploaded_entry["n_sub"] if mesh_mode == "auto" else n_sub)
         prob = DesignProblem.from_surface_mesh(
             uploaded_entry["path"],
             nx=nx_eff,
             ny=ny_eff,
             nz=nz_eff,
-            n_sub=int(uploaded_entry["n_sub"]),
+            n_sub=use_sub,
             material=MaterialConfig(E_mpa=float(E_mpa), nu=float(nu), density_kg_m3=float(density_kg_m3)),
+        )
+        if mesh_mode == "voxel":
+            prob.elem_vol_frac = None
+        return eff_preset, prob
+    if eff_preset.cad_path is not None and (_REPO_ROOT / eff_preset.cad_path).exists():
+        stl_p = (_REPO_ROOT / eff_preset.cad_path).resolve()
+        verts, faces = load_surface_mesh(stl_p)
+        vox = voxelize_surface_triangles(
+            verts, faces, nx=nx_eff, ny=ny_eff, nz=nz_eff,
+            E0=float(E_mpa), nu=float(nu), rho_mat=float(density_kg_m3) * 1e-12,
+        )
+        bmin = np.min(verts, axis=0)
+        bmax = np.max(verts, axis=0)
+        mesh = vox.mesh
+        eff_hex_mode = "itd_hex" if mesh_mode in ("auto", "itd_hex", "tet4") else "voxel"
+        if eff_hex_mode == "itd_hex":
+            evf = compute_surface_subcell_volume_fractions(
+                verts, faces, vox, bmin=bmin, bmax=bmax, n_sub=max(2, int(n_sub)), alpha_min=1e-6
+            )
+            void_mask = evf <= 1e-4
+        else:
+            evf = None
+            void_mask = vox.void_mask
+        active_flat = np.flatnonzero(~void_mask.ravel())
+        act_nodes = np.unique(mesh.conn[active_flat].ravel())
+        f_cand, l_cand, origin = _select_cad_bc_nodes(eff_preset.geometry_kind, mesh.coords[act_nodes], tol_mm=0.5)
+        fixed_nodes = act_nodes[f_cand]
+        load_nodes = act_nodes[l_cand]
+        nd_mask = (mesh.elements_touching_nodes(fixed_nodes) | mesh.elements_touching_nodes(load_nodes)).reshape(
+            mesh.nx, mesh.ny, mesh.nz
+        ) & (~void_mask)
+        prob = DesignProblem(
+            mesh=mesh,
+            void_mask=void_mask,
+            non_design_mask=nd_mask,
+            fixed_nodes=fixed_nodes,
+            load_nodes=load_nodes,
+            arrow_origin=origin,
+            elem_vol_frac=evf,
         )
         return eff_preset, prob
     if eff_preset.robot_hub_link:

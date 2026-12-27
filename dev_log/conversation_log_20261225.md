@@ -571,3 +571,16 @@
   4. `index.html`, `style.css`, `api.js`, `viewer3d.js`, `charts.js`, `main.js`, `guide_wizard_data.js`, `guide_wizard.js`, `offline_studio_boot.js`: `#btnAnalyze`(단독 정/동해석), `von_mises`/`disp_mag` + 실제 `MPa`/`mm` 컬러바, `[단독 해석 비교 (A01~A05)]` 서브탭 + `[A]/[B]/[|B-A|]` 버튼 + 동적 `U(t)` 차트, `GET /api/portal/reports` + `#btnOpenReports` 60 HTML 검색·필터 브라우저, 오프라인 depth-sorted 3D 표면 복셀 프리뷰 렌더러.
   5. `tests/test_studio_standalone_analysis.py` 신설 (+6건, `importmap` 실파일 검증 포함).
 - **검증**: JS 7파일 `node --check` `EXIT=0`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, **`255 passed, 4 deselected in 161.24s`** (`39`개 모듈).
+
+## Turn 79 (2026-12-28) — `v3.34.0`: 실제 곡면 CAD(`A01~A05`) · 오픈소스 `Gmsh` Tet4 적합 / ITD 서브셀 헥사 / 0-1 복셀 3-메쉬 선택 & 교차 비교 (`Studio v4.7`)
+- **사용자 요청**: `A01~A05`를 실제 곡면 CAD 기반으로 준비하고, ITD 헥사+외형 서브셀 / 테트라 메쉬 / 0-1 복셀 3-메쉬 선택 및 비교 기능 탑재. 테트라 메싱은 오픈소스 전문 라이브러리(`gmsh`) 사용 지시.
+- **주요 구현**:
+  1. `scripts/generate_cad_benchmarks.py` + `data/cad/a01~a05.{stl,_tet4.msh}` (10개 파일, OCC 체적 대비 `0.00~0.39%`).
+  2. `pyproject.toml`(`"gmsh>=4.13"` → `gmsh 5.0.0`) + `src/wht_hto/geometry/cad_tet_mesher.py`: 임시 SciPy Delaunay 제거 및 thread-safe 오픈소스 `gmsh`(`_GMSH_LOCK`, `interruptible=False`, `stl_path` 직독/임시 Binary STL 폴백) 전면 교체.
+  3. `src/wht_hto/examples_catalog.py` + `src/wht_hto/studio_analysis.py` + `app/server.py`: `mesh_mode="auto"|"itd_hex"|"tet4"|"voxel"`, `compare_mode="cross_mesh"` 및 이종 `pair_ab`(`"<mesh>::<algo>"`), ITD `elem_vol_frac` 단일 스케일링 보장(이중 곱셈 차단), `cad_overlay`/`vol_err_pct`/`n_cut_cells` 연동.
+  4. Studio v4.7 (`viewer3d.js`, `api.js`, `index.html`, `main.js`, `guide_wizard_data.js`): `renderSurfaceMesh`·`renderCadOverlay`·ITD 컷셀 하이라이트, `#meshMode`/`#chkCadOverlay`/`#acMeshMode`/`cross_mesh` UI 및 행 클릭 3-메쉬 전환.
+  5. CLI 실증(`examples/stage0_fe_validation/cad_itd_vs_tet4_comparison.py`) + PRD/TDD 단위·통합 테스트 5건(`tests/test_studio_standalone_analysis.py`: `6 → 11`).
+- **실측 벤치마크**:
+  - `A01` 정해석(CAD `2,243,522.0 mm³`): `Tet4(Gmsh)` `C=4.86 (ΔVol 0.14%, 16.9ms)` vs `ITD+ITD` `C=5.31 (ΔVol 1.00%, 0 B K)` vs `ITD FEM` `C=5.31 (0.00% 차이)` vs `0/1 복셀` `C=5.88 (ΔVol 0.51%)`; 동해석 `f1`: `923.2 / 833.0 / 796.4 Hz`.
+  - `A02` 정해석(CAD `1,454,973.7 mm³`): `Tet4(Gmsh)` `C=5.02 (ΔVol 0.39%, 12.5ms)` vs `ITD+ITD` `C=5.70 (ΔVol 0.00%, 131.3ms, 0 B K)` vs `0/1 복셀` `C=5.95 (ΔVol 1.03%)`; 동해석 `f1`: `958.6 / 840.5 (1D-TD 894.9) / 836.8 Hz`.
+- **검증**: JS 7파일 `node --check` `EXIT=0`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, 전체 CPU 회귀 **`260 passed, 4 deselected in 199.11s`** (`39`개 모듈).

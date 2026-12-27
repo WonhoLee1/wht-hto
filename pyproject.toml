@@ -20,6 +20,7 @@ dependencies = [
     "warp-lang>=1.6.0",
     "jax>=0.4.30",
     "meshio>=5.3",
+    "gmsh>=4.13",
 ]
 
 [project.scripts]

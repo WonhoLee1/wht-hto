@@ -6,8 +6,14 @@ export async function fetchModels() {
   return res.json();
 }
 
-export async function fetchPreview(modelId, nx, ny, nz) {
-  const q = new URLSearchParams({ nx: String(nx), ny: String(ny), nz: String(nz) });
+export async function fetchPreview(modelId, nx, ny, nz, meshMode = "auto", nSub = 2) {
+  const q = new URLSearchParams({
+    nx: String(nx),
+    ny: String(ny),
+    nz: String(nz),
+    mesh_mode: String(meshMode || "auto"),
+    n_sub: String(nSub || 2),
+  });
   const res = await fetch(`/api/preview/${encodeURIComponent(modelId)}?${q.toString()}`);
   if (!res.ok) throw new Error(`프리뷰 조회 실패 (${res.status})`);
   return res.json();

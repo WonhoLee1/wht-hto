@@ -130,9 +130,13 @@ export class CAEViewer3D {
     this.arrowGroup = new THREE.Group();
     this.spiderGroup = new THREE.Group();
     this.spcGroup = new THREE.Group();
+    this.surfaceGroup = new THREE.Group();
+    this.cadOverlayGroup = new THREE.Group();
     this.scene.add(this.arrowGroup);
     this.scene.add(this.spiderGroup);
     this.scene.add(this.spcGroup);
+    this.scene.add(this.surfaceGroup);
+    this.scene.add(this.cadOverlayGroup);
 
     this.bbox = [400, 80, 100];
     this.voxelSize = [20, 20, 20];
@@ -492,6 +496,7 @@ export class CAEViewer3D {
   }) {
     this.bbox = bbox;
     this.voxelSize = voxelSize;
+    this._clearGroup(this.surfaceGroup);
 
     const [Lx, Ly, Lz] = bbox;
     const xThresh = clip.flipX ? Lx * (1 - clip.x) : Lx * clip.x;
@@ -531,11 +536,12 @@ export class CAEViewer3D {
           const reg = v.region || v.role || "design";
           const hex = reg === "load" ? 0xef4444
             : reg === "bc" ? 0x06b6d4
+            : reg === "cut_cell" ? 0xa855f7
             : reg === "non_design" ? 0xf59e0b
             : 0x60a5fa;
           this._tmpColor.setHex(hex);
         } else if (isPreview) {
-          this._tmpColor.setHex(v.role === "non_design" ? 0xf59e0b : 0x60a5fa);
+          this._tmpColor.setHex(v.role === "non_design" ? 0xf59e0b : (v.is_cut_cell ? 0x38bdf8 : 0x60a5fa));
         } else if (fieldMode === "density") {
           pasteljetColor(v.rho ?? 1.0, this._tmpColor);
         } else if (fieldMode === "von_mises") {
@@ -631,6 +637,178 @@ export class CAEViewer3D {
     this._renderSelectionOverlay();
     this.requestRender();
     return visible.length;
+  }
+
+  renderSurfaceMesh({
+    surfaceMesh,
+    bbox,
+    isPreview = false,
+    fieldMode = "von_mises",
+    clip = { x: 1, y: 1, z: 1, flipX: false, flipY: false, flipZ: false },
+    showBBox = true,
+    showEdges = true,
+  }) {
+    if (this.voxelMesh) this.voxelMesh.visible = false;
+    if (this.edgeLines) {
+      this.scene.remove(this.edgeLines);
+      this.edgeLines.geometry.dispose();
+      this.edgeLines.material.dispose();
+      this.edgeLines = null;
+    }
+    if (this.ghostMesh) {
+      this.scene.remove(this.ghostMesh);
+      this.ghostMesh.geometry.dispose();
+      this.ghostMesh.material.dispose();
+      this.ghostMesh.dispose();
+      this.ghostMesh = null;
+    }
+    if (this.selectionMesh) {
+      this.scene.remove(this.selectionMesh);
+      this.selectionMesh.geometry.dispose();
+      this.selectionMesh.material.dispose();
+      this.selectionMesh.dispose();
+      this.selectionMesh = null;
+    }
+    this._clearGroup(this.surfaceGroup);
+    if (!surfaceMesh || !surfaceMesh.vertices || !surfaceMesh.faces) {
+      this.requestRender();
+      return 0;
+    }
+
+    this.bbox = bbox;
+    const [Lx, Ly, Lz] = bbox;
+    const verts = surfaceMesh.vertices;
+    const faces = surfaceMesh.faces;
+    const roles = surfaceMesh.face_roles || [];
+    const vmArr = surfaceMesh.face_vm_norm || null;
+    const dispArr = surfaceMesh.face_disp_norm || null;
+    const valArr = surfaceMesh.face_val_norm || null;
+
+    // Derive world-space bounds for accurate clipping regardless of origin offset.
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < verts.length; i += 3) {
+      const vx = verts[i], vy = verts[i + 1], vz = verts[i + 2];
+      if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
+      if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
+      if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
+    }
+    const sx = Math.max(maxX - minX, 1e-6);
+    const sy = Math.max(maxY - minY, 1e-6);
+    const sz = Math.max(maxZ - minZ, 1e-6);
+    const xThresh = clip.flipX ? minX + sx * (1 - clip.x) : minX + sx * clip.x;
+    const yThresh = clip.flipY ? minY + sy * (1 - clip.y) : minY + sy * clip.y;
+    const zThresh = clip.flipZ ? minZ + sz * (1 - clip.z) : minZ + sz * clip.z;
+
+    const nFaces = Math.floor(faces.length / 3);
+    const posList = [];
+    const colList = [];
+    let visCount = 0;
+    for (let t = 0; t < nFaces; t++) {
+      const i0 = faces[3 * t] * 3;
+      const i1 = faces[3 * t + 1] * 3;
+      const i2 = faces[3 * t + 2] * 3;
+      const cx = (verts[i0] + verts[i1] + verts[i2]) / 3;
+      const cy = (verts[i0 + 1] + verts[i1 + 1] + verts[i2 + 1]) / 3;
+      const cz = (verts[i0 + 2] + verts[i1 + 2] + verts[i2 + 2]) / 3;
+      if (clip.flipX ? cx < xThresh - 1e-6 : cx > xThresh + 1e-6) continue;
+      if (clip.flipY ? cy < yThresh - 1e-6 : cy > yThresh + 1e-6) continue;
+      if (clip.flipZ ? cz < zThresh - 1e-6 : cz > zThresh + 1e-6) continue;
+
+      posList.push(
+        verts[i0], verts[i0 + 1], verts[i0 + 2],
+        verts[i1], verts[i1 + 1], verts[i1 + 2],
+        verts[i2], verts[i2 + 1], verts[i2 + 2],
+      );
+      if (fieldMode === "regions") {
+        const r = roles[t] || 0;
+        this._tmpColor.setHex(r === 3 ? 0xef4444 : (r === 2 ? 0x06b6d4 : 0x60a5fa));
+      } else if (isPreview) {
+        const r = roles[t] || 0;
+        this._tmpColor.setHex(r === 3 ? 0xef4444 : (r === 2 ? 0x06b6d4 : 0x38bdf8));
+      } else if (fieldMode === "von_mises" && vmArr) {
+        pasteljetColor(vmArr[t] ?? 0.5, this._tmpColor);
+      } else if (fieldMode === "disp_mag" && dispArr) {
+        pasteljetColor(dispArr[t] ?? 0.5, this._tmpColor);
+      } else {
+        pasteljetColor((valArr ? valArr[t] : 0.5) ?? 0.5, this._tmpColor);
+      }
+      for (let k = 0; k < 3; k++) {
+        colList.push(this._tmpColor.r, this._tmpColor.g, this._tmpColor.b);
+      }
+      visCount++;
+    }
+
+    if (visCount > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(posList, 3));
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(colList, 3));
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.40,
+        metalness: 0.12,
+        side: THREE.DoubleSide,
+      });
+      this.surfaceGroup.add(new THREE.Mesh(geo, mat));
+
+      if (showEdges) {
+        const wGeo = new THREE.WireframeGeometry(geo);
+        const wMat = new THREE.LineBasicMaterial({
+          color: this.theme === "light" ? 0x334155 : 0x0f172a,
+          transparent: true,
+          opacity: 0.28,
+        });
+        this.surfaceGroup.add(new THREE.LineSegments(wGeo, wMat));
+      }
+    }
+
+    if (this.bboxWire) {
+      this.scene.remove(this.bboxWire);
+      this.bboxWire.geometry.dispose();
+      this.bboxWire.material.dispose();
+      this.bboxWire = null;
+    }
+    if (showBBox) {
+      const tmpBox = new THREE.BoxGeometry(sx, sy, sz);
+      const bgeo = new THREE.EdgesGeometry(tmpBox);
+      tmpBox.dispose();
+      const bmat = new THREE.LineBasicMaterial({ color: this.theme === "light" ? 0x64748b : 0x475569 });
+      this.bboxWire = new THREE.LineSegments(bgeo, bmat);
+      this.bboxWire.position.set(0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ));
+      this.scene.add(this.bboxWire);
+    }
+
+    this.originAxes.scale.setScalar(Math.max(0.5, Math.min(Lx, Ly, Lz) / 80));
+    this.requestRender();
+    return visCount;
+  }
+
+  renderCadOverlay(cadOverlay, visible = true) {
+    this._clearGroup(this.cadOverlayGroup);
+    if (!cadOverlay || !visible || !cadOverlay.vertices || !cadOverlay.faces) {
+      this.requestRender();
+      return;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(cadOverlay.vertices, 3));
+    geo.setIndex(cadOverlay.faces);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshPhongMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.cadOverlayGroup.add(new THREE.Mesh(geo, mat));
+    const edgeGeo = new THREE.EdgesGeometry(geo, 22);
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.72,
+    });
+    this.cadOverlayGroup.add(new THREE.LineSegments(edgeGeo, edgeMat));
+    this.requestRender();
   }
 
   renderSpcCones(points, scaleHint = 10) {
