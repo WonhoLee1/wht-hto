@@ -14,6 +14,7 @@ All computations execute strictly in FP64 with zero mocking.
 """
 from __future__ import annotations
 
+import base64
 import math
 import time
 from pathlib import Path
@@ -231,6 +232,19 @@ def _fmt_sig5(v: float) -> float:
     return 0.0 if abs(fv) < 1e-18 else float(f"{fv:.5g}")
 
 
+def _encode_node_disp_f32_b64(u_glob: np.ndarray) -> str:
+    """Encode nodal displacement vector ``(3 * n_nodes,)`` as little-endian float32 Base64.
+
+    Args:
+        u_glob: Flat FP64 global nodal displacement vector in mm.
+
+    Returns:
+        ASCII Base64 string of IEEE 754 little-endian float32 nodal displacements.
+    """
+    arr = np.asarray(u_glob, dtype="<f4").ravel()
+    return base64.b64encode(arr.tobytes()).decode("ascii")
+
+
 def _element_disp_vectors(mesh: StructuredHexMesh3D, u_glob: np.ndarray) -> np.ndarray:
     """Compute element-centroid 3D displacement vectors ``(n_elems, 3)`` from global nodal DOFs."""
     u_nodes = np.asarray(u_glob, dtype=np.float64).reshape(mesh.n_nodes, 3)
@@ -285,6 +299,7 @@ def _build_analysis_viewer_payload(
     cad_overlay: dict[str, Any] | None = None,
     mesh_mode: str = "voxel",
     u_elem_vec: np.ndarray | None = None,
+    u_glob: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Build Studio Three.js-compatible payload carrying energy, von Mises, displacement, and cut-cell fields."""
     void_flat = void_mask.ravel()
@@ -361,6 +376,9 @@ def _build_analysis_viewer_payload(
     }
     if cad_overlay is not None:
         payload["cad_overlay"] = cad_overlay
+    if u_glob is not None and np.asarray(u_glob).size == mesh.n_dof:
+        payload["grid_shape"] = [int(mesh.nx), int(mesh.ny), int(mesh.nz)]
+        payload["grid_node_disp_b64"] = _encode_node_disp_f32_b64(u_glob)
     if dynamic_response is not None:
         payload["dynamic_response"] = dynamic_response
     return payload
@@ -1402,6 +1420,7 @@ def run_standalone_analysis(
             analysis_type="static_analysis", esl_table=esl_table,
             elem_vol_frac=evf_act, cad_overlay=cad_overlay, mesh_mode=eff_mesh,
             u_elem_vec=_element_disp_vectors(mesh, u_dom_hex) if u_dom_hex is not None else None,
+            u_glob=u_dom_hex,
         )
 
     # Dynamic standalone analysis (hex)
@@ -1473,6 +1492,7 @@ def run_standalone_analysis(
         analysis_type="dynamic_analysis", esl_table=esl_table, dynamic_response=dyn_resp,
         elem_vol_frac=evf_act, cad_overlay=cad_overlay, mesh_mode=eff_mesh,
         u_elem_vec=_element_disp_vectors(mesh, sol_d["u"]),
+        u_glob=sol_d["u"],
     )
 
 
@@ -1793,6 +1813,7 @@ def run_analysis_comparison(
                     _build_audit_5(label=disp_name, max_disp_mm=float(metrics["max_disp_mm"]), vm_p99_mpa=float(metrics["vm_p99_mpa"]), bc_leakage=leak, k_mem_mb=k_mem, extra_note=f"ΔVol {metrics['vol_err_pct']:.2f}%"),
                     analysis_type="static_analysis", elem_vol_frac=evf_a, cad_overlay=cad_overlay, mesh_mode=m_mode,
                     u_elem_vec=_element_disp_vectors(hm, u_sol),
+                    u_glob=u_sol,
                 )
             else:
                 assert ts_common is not None
@@ -1827,6 +1848,7 @@ def run_analysis_comparison(
                     _build_audit_5(label=disp_name, max_disp_mm=float(metrics["max_disp_mm"]), vm_p99_mpa=float(metrics["vm_p99_mpa"]), bc_leakage=leak, k_mem_mb=k_mem, extra_note=note_str),
                     analysis_type="dynamic_analysis", elem_vol_frac=evf_a, cad_overlay=cad_overlay, mesh_mode=m_mode,
                     u_elem_vec=_element_disp_vectors(hm, u_sol),
+                    u_glob=u_sol,
                 )
                 dyn_series_out.append({"label": disp_name, "color": palette[idx % len(palette)], "values": sol_d["u_dyn_energy"], "dashed": (idx == 0 and len(ordered_specs) > 1)})
             max_d = float(metrics["max_disp_mm"])

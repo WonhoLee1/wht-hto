@@ -28,7 +28,7 @@ import {
   renderEmptyDynamicNotice,
   renderThreeAxisChart,
 } from "./charts.js";
-import { CAEViewer3D, decodeUint8Base64 } from "./viewer3d.js";
+import { CAEViewer3D, decodeFloat32Base64, decodeUint8Base64 } from "./viewer3d.js";
 
 const $ = (id) => document.getElementById(id);
 // Mark ESM booted immediately at module evaluation to avoid race with offline_studio_boot.js fallback.
@@ -596,8 +596,9 @@ function computeDeformScale(res, customVoxels = null) {
   const voxels = customVoxels || res.voxels || [];
   const nd = res.surface_mesh?.node_disp;
   const hasTetDisp = Array.isArray(nd) && nd.length > 0;
-  const hasVoxDisp = !hasTetDisp && voxels.some((v) => v.ux != null);
-  if (!hasTetDisp && !hasVoxDisp) {
+  const hasGridDisp = Boolean(res.grid_node_disp_b64);
+  const hasVoxDisp = !hasTetDisp && !hasGridDisp && voxels.some((v) => v.ux != null);
+  if (!hasTetDisp && !hasGridDisp && !hasVoxDisp) {
     return { scale: 0, maxDisp: 0, maxSpan: 1, hasDisp: false };
   }
   const maxSpan = Math.max(...(res.bbox || [100, 100, 100]), 1e-6);
@@ -607,6 +608,15 @@ function computeDeformScale(res, customVoxels = null) {
       for (let i = 0; i < nd.length; i += 3) {
         const d = Math.hypot(nd[i], nd[i + 1], nd[i + 2]);
         if (d > maxDisp) maxDisp = d;
+      }
+    } else if (hasGridDisp) {
+      if (!res._decodedGridDisp) res._decodedGridDisp = decodeFloat32Base64(res.grid_node_disp_b64);
+      const gd = res._decodedGridDisp;
+      if (gd) {
+        for (let i = 0; i < gd.length; i += 3) {
+          const d = Math.hypot(gd[i], gd[i + 1], gd[i + 2]);
+          if (d > maxDisp) maxDisp = d;
+        }
       }
     } else {
       for (let i = 0; i < voxels.length; i++) {
@@ -665,6 +675,12 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
   const deformInfo = computeDeformScale(res, customVoxels);
   syncDeformUI(deformInfo);
   const showUndeformed = Boolean($("chkUndeformed")?.checked ?? true);
+  const contourOpacity = Math.max(20, Math.min(100, parseFloat($("slOpacity")?.value || "100"))) / 100.0;
+  if ($("lblOpacity")) {
+    $("lblOpacity").textContent = contourOpacity >= 0.995
+      ? "100% (불투명)"
+      : `${Math.round(contourOpacity * 100)}% (반투명)`;
+  }
   const isRegions = fieldMode === "regions";
   $("regionLegend").style.display = isRegions ? "block" : "none";
   $("cbBar").style.background = isRegions
@@ -707,9 +723,13 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
       showEdges: $("chkEdges").checked,
       deformScale: deformInfo.scale,
       showUndeformed,
+      contourOpacity,
     });
     viewer.renderCadOverlay(null, false);
   } else {
+    if (res.grid_node_disp_b64 && !res._decodedGridDisp) {
+      res._decodedGridDisp = decodeFloat32Base64(res.grid_node_disp_b64);
+    }
     count = viewer.renderVoxels({
       voxels,
       bbox: res.bbox,
@@ -723,6 +743,9 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
       showEdges: $("chkEdges").checked,
       deformScale: deformInfo.scale,
       showUndeformed,
+      gridShape: res.grid_shape || null,
+      gridNodeDisp: res._decodedGridDisp || null,
+      contourOpacity,
     });
     viewer.renderCadOverlay(res.cad_overlay || null, Boolean($("chkCadOverlay")?.checked ?? true));
   }
@@ -2205,6 +2228,21 @@ async function init() {
       $("btnDeformAuto").onclick = () => {
         state.deformMode = "pct";
         state.deformPct = 10.0;
+        renderCurrentScene();
+      };
+    }
+    if ($("slOpacity")) {
+      $("slOpacity").oninput = () => renderCurrentScene();
+    }
+    if ($("btnOpacitySolid")) {
+      $("btnOpacitySolid").onclick = () => {
+        if ($("slOpacity")) $("slOpacity").value = "100";
+        renderCurrentScene();
+      };
+    }
+    if ($("btnOpacityXray")) {
+      $("btnOpacityXray").onclick = () => {
+        if ($("slOpacity")) $("slOpacity").value = "55";
         renderCurrentScene();
       };
     }

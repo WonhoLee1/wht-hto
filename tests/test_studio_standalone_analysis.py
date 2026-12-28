@@ -394,7 +394,9 @@ def test_heterogeneous_pair_ab_tet4_vs_itd_hex() -> None:
 
 
 def test_deformation_displacement_vectors_hex_tet4_and_to() -> None:
-    """Verify exact physical displacement vectors are emitted for ITD hex, Gmsh Tet4, TO results, and UI."""
+    """Verify exact nodal displacement fields (grid_node_disp_b64 + ux/uy/uz + Tet4 node_disp) and UI."""
+    import base64
+
     from wht_hto import DesignProblem, ForceLoadCase
 
     # 1. Standalone ITD hex static analysis
@@ -410,6 +412,10 @@ def test_deformation_displacement_vectors_hex_tet4_and_to() -> None:
         )
     )
     assert res_hex["has_displacement"] is True
+    assert res_hex["grid_shape"] == [10, 4, 10]
+    u_hex_b64 = np.frombuffer(base64.b64decode(res_hex["grid_node_disp_b64"]), dtype="<f4")
+    assert u_hex_b64.size == 3 * 11 * 5 * 11
+    assert np.all(np.isfinite(u_hex_b64)) and float(np.max(np.abs(u_hex_b64))) > 0.0
     norms_hex = [float(np.linalg.norm([v["ux"], v["uy"], v["uz"]])) for v in res_hex["voxels"]]
     assert all(np.isfinite(norms_hex)) and max(norms_hex) > 0.0
 
@@ -433,12 +439,19 @@ def test_deformation_displacement_vectors_hex_tet4_and_to() -> None:
     to_res = prob.solve(vol_frac=0.45, n_iter=2, solver_mode="fem_3d")
     wp = to_res.to_web_payload({"id": "BOX", "name": "Box"}, "static")
     assert wp["has_displacement"] is True
+    assert wp["grid_shape"] == [6, 3, 3]
+    u_to_b64 = np.frombuffer(base64.b64decode(wp["grid_node_disp_b64"]), dtype="<f4")
+    assert u_to_b64.size == 3 * 7 * 4 * 4
+    assert np.all(np.isfinite(u_to_b64)) and float(np.max(np.abs(u_to_b64))) > 0.0
+    # Fixed x=0 plane nodes (i=0) must remain identically 0.0 mm
+    u_to_grid = u_to_b64.reshape(7, 4, 4, 3)
+    assert float(np.max(np.abs(u_to_grid[0]))) == 0.0
     norms_to = [float(np.linalg.norm([v["ux"], v["uy"], v["uz"]])) for v in wp["voxels"]]
     assert all(np.isfinite(norms_to)) and max(norms_to) > 0.0
 
     # 4. Studio UI deformation scaling controls present
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
-    for token in ('id="slDeformPct"', 'id="deformFactor"', 'id="btnDeformZero"', 'id="btnDeformTrue"', 'id="btnDeformAuto"', 'id="chkUndeformed"'):
+    for token in ('id="slDeformPct"', 'id="deformFactor"', 'id="btnDeformZero"', 'id="btnDeformTrue"', 'id="btnDeformAuto"', 'id="chkUndeformed"', 'id="slOpacity"', 'id="btnOpacitySolid"', 'id="btnOpacityXray"'):
         assert token in html, f"Missing deformation control token: {token}"
 
 

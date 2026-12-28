@@ -1,6 +1,7 @@
 """Complete High-Level Python Library API for WHT-HTO (Geometry, Multi-LoadCase, Solvers, Kratos, Pareto, Viz)."""
 from __future__ import annotations
 
+import base64
 import json
 import threading
 from collections.abc import Callable, Sequence
@@ -705,7 +706,7 @@ class OptimizationResult:
             if self.load_arrows and "origin" in self.load_arrows[0]
             else [round(float(self.mesh.Lx), 2), 0.0, 0.0]
         )
-        return {
+        out_payload: dict[str, Any] = {
             "model": model_info,
             "analysis_type": analysis_type,
             "has_displacement": u_elem_vec is not None,
@@ -721,6 +722,12 @@ class OptimizationResult:
             "metrics": self.summary(),
             "timeseries": self.timeseries_preview,
         }
+        if self.u_glob is not None and self.u_glob.size == self.mesh.n_dof:
+            out_payload["grid_shape"] = [int(self.mesh.nx), int(self.mesh.ny), int(self.mesh.nz)]
+            out_payload["grid_node_disp_b64"] = base64.b64encode(
+                np.asarray(self.u_glob, dtype="<f4").ravel().tobytes()
+            ).decode("ascii")
+        return out_payload
 
 
 class DesignProblem:

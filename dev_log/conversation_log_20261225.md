@@ -593,3 +593,15 @@
   3. Studio UI(`index.html`, `main.js`): `#viewTools`에 `#slDeformPct`(0~25%), `#deformFactor`(직접 배율 입력 양방향 동기), `0×`/`1×`/`자동 10%` 프리셋 버튼, `#chkUndeformed`(원형 고스트) 추가.
   4. 회귀 테스트 추가: `tests/test_studio_standalone_analysis.py::test_deformation_displacement_vectors_hex_tet4_and_to` (`11→12`).
 - **검증**: JS 7파일 `node --check` `OK`, `ruff check src tests examples app` `All checks passed!`, `BOM_FILES: 0`, Studio 4모듈 **`41 passed` (`78.42s`)**, 전체 CPU 회귀 실행 중(`261 passed, 4 CUDA deselected` 확인 후 커밋·푸시).
+
+## Turn 81 (2026-12-29) — `v3.34.2`: 진성 8절점 H8 연속 요소 변형 렌더링 (강체 블럭 이동 → 실제 굽힘·전단·비틀림 왜곡)
+- **사용자 피드백**: "변형 스케일을 하니까 요소의 변형이 표현되지 않고 사각 블럭가 이동되는 그런 모양으로만 나오네?"
+- **원인**: 헥사(`itd_hex`/`voxel`/TO)에서 `InstancedMesh` 박스 중심만 요소 평균 변위(`ux, uy, uz`)만큼 강체 평행이동시켰기 때문에 요소 8코너 왜곡이 표현되지 않고 틈새가 발생함.
+- **조치**:
+  1. `studio_analysis.py`·`api.py`: `grid_shape` + little-endian `float32` Base64 전체 절점 변위장 `grid_node_disp_b64` 추가.
+  2. `viewer3d.js`: `decodeFloat32Base64` (`DataView` 엔디안 안전) + `deformedHexGroup` 신설. `deformScale > 0`일 때 강체 `InstancedMesh`를 숨기고 공유 코너 절점을 직접 이동한 외향 CCW 6면 노출면 스킨(`BufferGeometry`) + 변형 사각 엣지(`LineSegments`) + `disp_mag` 정점별 부드러운 `pasteljet` 컨투어 + 반투명 원형 고스트 렌더링.
+  3. `main.js`: `res._decodedGridDisp` 지연 캐싱 후 `renderVoxels`로 전달.
+  4. `tests/test_studio_standalone_analysis.py`: `grid_node_disp_b64` 길이·유한성·고정단 `0.0` 검증 추가.
+- **추가 요청 (컨투어 불투명도)**: "그리고 컨투어가 투명한 상태로 나오는데 안투명하게도 되어야지."
+  - 원인: (1) `BoxGeometry(voxelSize * 0.965)`의 3.5% 틈새로 배경/내부선 비침, (2) `renderCadOverlay`·`undeformedGroup`의 반투명 채움(`opacity: 0.11~0.14`)이 컨투어 위를 덮음, (3) 컨투어 불투명도 UI 부재.
+  - 조치: 복셀 박스 `1.000×` 밀착 + `polygonOffset`, CAD/원형 오버레이를 **외곽선 전용**으로 변경, `#slOpacity`(20~100%, 기본 100% 완전 불투명) + `불투명`/`투명(55%)` 버튼 추가(`viewer3d.js`, `index.html`, `main.js`).

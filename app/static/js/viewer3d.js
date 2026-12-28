@@ -37,6 +37,18 @@ export function decodeUint8Base64(b64) {
   return out;
 }
 
+export function decodeFloat32Base64(b64) {
+  if (!b64) return null;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const n = Math.floor(bytes.byteLength / 4);
+  const out = new Float32Array(n);
+  for (let k = 0; k < n; k++) out[k] = view.getFloat32(4 * k, true);
+  return out;
+}
+
 export class CAEViewer3D {
   constructor(container, triadCanvas) {
     this.container = container;
@@ -133,12 +145,14 @@ export class CAEViewer3D {
     this.surfaceGroup = new THREE.Group();
     this.cadOverlayGroup = new THREE.Group();
     this.undeformedGroup = new THREE.Group();
+    this.deformedHexGroup = new THREE.Group();
     this.scene.add(this.arrowGroup);
     this.scene.add(this.spiderGroup);
     this.scene.add(this.spcGroup);
     this.scene.add(this.surfaceGroup);
     this.scene.add(this.cadOverlayGroup);
     this.scene.add(this.undeformedGroup);
+    this.scene.add(this.deformedHexGroup);
 
     this.bbox = [400, 80, 100];
     this.voxelSize = [20, 20, 20];
@@ -475,8 +489,14 @@ export class CAEViewer3D {
     }
     if (count <= 0) return;
     const cap = Math.max(count, Math.ceil(count * 1.15));
-    const geo = new THREE.BoxGeometry(voxelSize[0] * 0.965, voxelSize[1] * 0.965, voxelSize[2] * 0.965);
-    const mat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.14 });
+    const geo = new THREE.BoxGeometry(voxelSize[0], voxelSize[1], voxelSize[2]);
+    const mat = new THREE.MeshStandardMaterial({
+      roughness: 0.42,
+      metalness: 0.10,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
     this.voxelMesh = new THREE.InstancedMesh(geo, mat, cap);
     this.voxelMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.voxelCap = cap;
@@ -497,11 +517,17 @@ export class CAEViewer3D {
     showEdges = true,
     deformScale = 0.0,
     showUndeformed = false,
+    gridShape = null,
+    gridNodeDisp = null,
+    contourOpacity = 1.0,
   }) {
     this.bbox = bbox;
     this.voxelSize = voxelSize;
     this._clearGroup(this.surfaceGroup);
     this._clearGroup(this.undeformedGroup);
+    this._clearGroup(this.deformedHexGroup);
+    const op = Math.max(0.15, Math.min(1.0, Number(contourOpacity) || 1.0));
+    const isTrans = op < 0.995;
 
     const [Lx, Ly, Lz] = bbox;
     const xThresh = clip.flipX ? Lx * (1 - clip.x) : Lx * clip.x;
@@ -529,6 +555,238 @@ export class CAEViewer3D {
       const id = v.elem_idx ?? v.elemIdx;
       if (id != null) this._voxelByIdAll.set(parseInt(id, 10), v);
     }
+    const useContinuousH8 = !isPreview
+      && deformScale > 0
+      && Array.isArray(gridShape)
+      && gridShape.length === 3
+      && gridNodeDisp
+      && gridNodeDisp.length === 3 * (gridShape[0] + 1) * (gridShape[1] + 1) * (gridShape[2] + 1)
+      && visible.length > 0;
+
+    if (useContinuousH8) {
+      if (this.voxelMesh) this.voxelMesh.visible = false;
+      if (this.edgeLines) {
+        this.scene.remove(this.edgeLines);
+        this.edgeLines.geometry.dispose();
+        this.edgeLines.material.dispose();
+        this.edgeLines = null;
+      }
+      if (this.ghostMesh) {
+        this.scene.remove(this.ghostMesh);
+        this.ghostMesh.geometry.dispose();
+        this.ghostMesh.material.dispose();
+        this.ghostMesh.dispose();
+        this.ghostMesh = null;
+      }
+      if (this.selectionMesh) {
+        this.scene.remove(this.selectionMesh);
+        this.selectionMesh.geometry.dispose();
+        this.selectionMesh.material.dispose();
+        this.selectionMesh.dispose();
+        this.selectionMesh = null;
+      }
+
+      const [nx, ny, nz] = gridShape;
+      const nny = ny + 1;
+      const nnz = nz + 1;
+      const dx = Lx / nx;
+      const dy = Ly / ny;
+      const dz = Lz / nz;
+      const y0 = -0.5 * Ly;
+      const z0 = -0.5 * Lz;
+
+      const visSet = new Set();
+      for (let m = 0; m < visible.length; m++) {
+        const v = visible[m];
+        if (v.i != null && v.j != null && v.k != null) {
+          visSet.add((v.i * ny + v.j) * nz + v.k);
+        }
+      }
+
+      // Compute max nodal displacement magnitude once for smooth disp_mag contours
+      let maxDispNode = 1e-18;
+      if (fieldMode === "disp_mag") {
+        for (let nid = 0; nid < gridNodeDisp.length; nid += 3) {
+          const dm = Math.hypot(gridNodeDisp[nid], gridNodeDisp[nid + 1], gridNodeDisp[nid + 2]);
+          if (dm > maxDispNode) maxDispNode = dm;
+        }
+      }
+
+      const nodePos = (a, b, c, sc) => {
+        const id = (a * nny + b) * nnz + c;
+        const o = 3 * id;
+        return [
+          a * dx + sc * gridNodeDisp[o],
+          y0 + b * dy + sc * gridNodeDisp[o + 1],
+          z0 + c * dz + sc * gridNodeDisp[o + 2],
+        ];
+      };
+      const nodeColor = (a, b, c, target) => {
+        const o = 3 * ((a * nny + b) * nnz + c);
+        const dm = Math.hypot(gridNodeDisp[o], gridNodeDisp[o + 1], gridNodeDisp[o + 2]);
+        return pasteljetColor(dm / maxDispNode, target);
+      };
+
+      const posList = [];
+      const colList = [];
+      const edgePosList = showEdges ? [] : null;
+      const origPosList = showUndeformed ? [] : null;
+      const tmpNodeCol = new THREE.Color();
+
+      for (let m = 0; m < visible.length; m++) {
+        const v = visible[m];
+        const i = v.i;
+        const j = v.j;
+        const k = v.k;
+        if (i == null || j == null || k == null) continue;
+
+        if (fieldMode === "regions") {
+          const reg = v.region || v.role || "design";
+          const hex = reg === "load" ? 0xef4444
+            : reg === "bc" ? 0x06b6d4
+            : reg === "cut_cell" ? 0xa855f7
+            : reg === "non_design" ? 0xf59e0b
+            : 0x60a5fa;
+          this._tmpColor.setHex(hex);
+        } else if (fieldMode === "density") {
+          pasteljetColor(v.rho ?? 1.0, this._tmpColor);
+        } else if (fieldMode === "von_mises") {
+          pasteljetColor(v.vm_norm ?? v.val ?? 0.5, this._tmpColor);
+        } else if (fieldMode === "disp_mag") {
+          pasteljetColor(v.disp_norm ?? v.val ?? 0.5, this._tmpColor);
+        } else {
+          pasteljetColor(v.val ?? 0.5, this._tmpColor);
+        }
+
+        // 6 faces with strictly outward CCW winding: (n0, n1, n2, n3)
+        const faces = [
+          { nb: i - 1 >= 0 && visSet.has(((i - 1) * ny + j) * nz + k), n: [[i, j, k], [i, j, k + 1], [i, j + 1, k + 1], [i, j + 1, k]] },
+          { nb: i + 1 < nx && visSet.has(((i + 1) * ny + j) * nz + k), n: [[i + 1, j, k], [i + 1, j + 1, k], [i + 1, j + 1, k + 1], [i + 1, j, k + 1]] },
+          { nb: j - 1 >= 0 && visSet.has((i * ny + (j - 1)) * nz + k), n: [[i, j, k], [i + 1, j, k], [i + 1, j, k + 1], [i, j, k + 1]] },
+          { nb: j + 1 < ny && visSet.has((i * ny + (j + 1)) * nz + k), n: [[i, j + 1, k], [i, j + 1, k + 1], [i + 1, j + 1, k + 1], [i + 1, j + 1, k]] },
+          { nb: k - 1 >= 0 && visSet.has((i * ny + j) * nz + (k - 1)), n: [[i, j, k], [i, j + 1, k], [i + 1, j + 1, k], [i + 1, j, k]] },
+          { nb: k + 1 < nz && visSet.has((i * ny + j) * nz + (k + 1)), n: [[i, j, k + 1], [i + 1, j, k + 1], [i + 1, j + 1, k + 1], [i, j + 1, k + 1]] },
+        ];
+
+        for (let fi = 0; fi < 6; fi++) {
+          const f = faces[fi];
+          if (f.nb) continue;
+          const [n0, n1, n2, n3] = f.n;
+          const p0 = nodePos(n0[0], n0[1], n0[2], deformScale);
+          const p1 = nodePos(n1[0], n1[1], n1[2], deformScale);
+          const p2 = nodePos(n2[0], n2[1], n2[2], deformScale);
+          const p3 = nodePos(n3[0], n3[1], n3[2], deformScale);
+
+          posList.push(
+            p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2],
+            p0[0], p0[1], p0[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2],
+          );
+
+          if (fieldMode === "disp_mag") {
+            const c0 = nodeColor(n0[0], n0[1], n0[2], tmpNodeCol);
+            const c0r = c0.r, c0g = c0.g, c0b = c0.b;
+            const c1 = nodeColor(n1[0], n1[1], n1[2], tmpNodeCol);
+            const c1r = c1.r, c1g = c1.g, c1b = c1.b;
+            const c2 = nodeColor(n2[0], n2[1], n2[2], tmpNodeCol);
+            const c2r = c2.r, c2g = c2.g, c2b = c2.b;
+            const c3 = nodeColor(n3[0], n3[1], n3[2], tmpNodeCol);
+            colList.push(
+              c0r, c0g, c0b, c1r, c1g, c1b, c2r, c2g, c2b,
+              c0r, c0g, c0b, c2r, c2g, c2b, c3.r, c3.g, c3.b,
+            );
+          } else {
+            const r = this._tmpColor.r, g = this._tmpColor.g, b = this._tmpColor.b;
+            colList.push(
+              r, g, b, r, g, b, r, g, b,
+              r, g, b, r, g, b, r, g, b,
+            );
+          }
+
+          if (edgePosList) {
+            edgePosList.push(
+              p0[0], p0[1], p0[2], p1[0], p1[1], p1[2],
+              p1[0], p1[1], p1[2], p2[0], p2[1], p2[2],
+              p2[0], p2[1], p2[2], p3[0], p3[1], p3[2],
+              p3[0], p3[1], p3[2], p0[0], p0[1], p0[2],
+            );
+          }
+          if (origPosList) {
+            const o0 = nodePos(n0[0], n0[1], n0[2], 0);
+            const o1 = nodePos(n1[0], n1[1], n1[2], 0);
+            const o2 = nodePos(n2[0], n2[1], n2[2], 0);
+            const o3 = nodePos(n3[0], n3[1], n3[2], 0);
+            origPosList.push(
+              o0[0], o0[1], o0[2], o1[0], o1[1], o1[2], o2[0], o2[1], o2[2],
+              o0[0], o0[1], o0[2], o2[0], o2[1], o2[2], o3[0], o3[1], o3[2],
+            );
+          }
+        }
+      }
+
+      if (posList.length > 0) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(posList, 3));
+        geo.setAttribute("color", new THREE.Float32BufferAttribute(colList, 3));
+        geo.computeVertexNormals();
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.42,
+          metalness: 0.10,
+          side: THREE.DoubleSide,
+          transparent: isTrans,
+          opacity: op,
+          depthWrite: !isTrans,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+        this.deformedHexGroup.add(new THREE.Mesh(geo, mat));
+      }
+      if (edgePosList && edgePosList.length > 0) {
+        const eGeo = new THREE.BufferGeometry();
+        eGeo.setAttribute("position", new THREE.Float32BufferAttribute(edgePosList, 3));
+        const eMat = new THREE.LineBasicMaterial({
+          color: this.theme === "light" ? 0x334155 : 0x0f172a,
+          transparent: true,
+          opacity: 0.40,
+        });
+        this.deformedHexGroup.add(new THREE.LineSegments(eGeo, eMat));
+      }
+      if (origPosList && origPosList.length > 0) {
+        // Wireframe silhouette edges ONLY so the solid deformed contour stays crisp & opaque.
+        const uGeo = new THREE.BufferGeometry();
+        uGeo.setAttribute("position", new THREE.Float32BufferAttribute(origPosList, 3));
+        const uEdgeGeo = new THREE.EdgesGeometry(uGeo, 25);
+        uGeo.dispose();
+        const uEdgeMat = new THREE.LineBasicMaterial({
+          color: 0x94a3b8,
+          transparent: true,
+          opacity: 0.58,
+        });
+        this.undeformedGroup.add(new THREE.LineSegments(uEdgeGeo, uEdgeMat));
+      }
+
+      if (this.bboxWire) {
+        this.scene.remove(this.bboxWire);
+        this.bboxWire.geometry.dispose();
+        this.bboxWire.material.dispose();
+        this.bboxWire = null;
+      }
+      if (showBBox) {
+        const tmpBox = new THREE.BoxGeometry(Lx, Ly, Lz);
+        const bgeo = new THREE.EdgesGeometry(tmpBox);
+        tmpBox.dispose();
+        const bmat = new THREE.LineBasicMaterial({ color: this.theme === "light" ? 0x64748b : 0x475569 });
+        this.bboxWire = new THREE.LineSegments(bgeo, bmat);
+        this.bboxWire.position.set(Lx * 0.5, 0, 0);
+        this.scene.add(this.bboxWire);
+      }
+
+      this.originAxes.scale.setScalar(Math.max(0.5, Math.min(Lx, Ly, Lz) / 80));
+      this.requestRender();
+      return visible.length;
+    }
+
     const hasDisp = !isPreview && deformScale > 0 && visible.some((v) => v.ux != null);
     this._ensureVoxelMesh(visible.length, voxelSize);
     if (this.voxelMesh) {
@@ -564,6 +822,10 @@ export class CAEViewer3D {
       }
       this.voxelMesh.instanceMatrix.needsUpdate = true;
       if (this.voxelMesh.instanceColor) this.voxelMesh.instanceColor.needsUpdate = true;
+      this.voxelMesh.material.transparent = isTrans;
+      this.voxelMesh.material.opacity = op;
+      this.voxelMesh.material.depthWrite = !isTrans;
+      this.voxelMesh.material.needsUpdate = true;
       this.voxelMesh.visible = visible.length > 0;
     }
 
@@ -575,7 +837,7 @@ export class CAEViewer3D {
       this.edgeLines = null;
     }
     if (showEdges && visible.length > 0 && visible.length <= 20000) {
-      const [dx, dy, dz] = [voxelSize[0] * 0.968, voxelSize[1] * 0.968, voxelSize[2] * 0.968];
+      const [dx, dy, dz] = [voxelSize[0] * 1.001, voxelSize[1] * 1.001, voxelSize[2] * 1.001];
       const hx = dx * 0.5, hy = dy * 0.5, hz = dz * 0.5;
       const boxEdges = [
         [-hx, -hy, -hz, hx, -hy, -hz], [hx, -hy, -hz, hx, hy, -hz], [hx, hy, -hz, -hx, hy, -hz], [-hx, hy, -hz, -hx, -hy, -hz],
@@ -602,23 +864,28 @@ export class CAEViewer3D {
       this.scene.add(this.edgeLines);
     }
 
-    // Optional undeformed reference ghost when deformation scaling is active.
+    // Optional undeformed reference wireframe when fallback rigid deformation is active.
     if (hasDisp && showUndeformed && visible.length > 0 && visible.length <= 12000) {
-      const uGeo = new THREE.BoxGeometry(voxelSize[0] * 0.99, voxelSize[1] * 0.99, voxelSize[2] * 0.99);
-      const uMat = new THREE.MeshBasicMaterial({
-        color: 0x94a3b8,
-        transparent: true,
-        opacity: 0.14,
-        depthWrite: false,
-      });
-      const uMesh = new THREE.InstancedMesh(uGeo, uMat, visible.length);
+      const [ux, uy, uz] = [voxelSize[0] * 0.5, voxelSize[1] * 0.5, voxelSize[2] * 0.5];
+      const boxEdges = [
+        [-ux, -uy, -uz, ux, -uy, -uz], [ux, -uy, -uz, ux, uy, -uz], [ux, uy, -uz, -ux, uy, -uz], [-ux, uy, -uz, -ux, -uy, -uz],
+        [-ux, -uy, uz, ux, -uy, uz], [ux, -uy, uz, ux, uy, uz], [ux, uy, uz, -ux, uy, uz], [-ux, uy, uz, -ux, -uy, uz],
+        [-ux, -uy, -uz, -ux, -uy, uz], [ux, -uy, -uz, ux, -uy, uz], [ux, uy, -uz, ux, uy, uz], [-ux, uy, -uz, -ux, uy, uz],
+      ];
+      const uPos = new Float32Array(visible.length * 12 * 6);
+      let q = 0;
       for (let i = 0; i < visible.length; i++) {
-        this._dummy.position.set(visible[i].x, visible[i].y, visible[i].z);
-        this._dummy.updateMatrix();
-        uMesh.setMatrixAt(i, this._dummy.matrix);
+        const { x, y, z } = visible[i];
+        for (let e = 0; e < 12; e++) {
+          const seg = boxEdges[e];
+          uPos[q++] = x + seg[0]; uPos[q++] = y + seg[1]; uPos[q++] = z + seg[2];
+          uPos[q++] = x + seg[3]; uPos[q++] = y + seg[4]; uPos[q++] = z + seg[5];
+        }
       }
-      uMesh.instanceMatrix.needsUpdate = true;
-      this.undeformedGroup.add(uMesh);
+      const uGeo = new THREE.BufferGeometry();
+      uGeo.setAttribute("position", new THREE.BufferAttribute(uPos, 3));
+      const uMat = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.35 });
+      this.undeformedGroup.add(new THREE.LineSegments(uGeo, uMat));
     }
 
     // Optional translucent design-domain ghost.
@@ -680,7 +947,10 @@ export class CAEViewer3D {
     showEdges = true,
     deformScale = 0.0,
     showUndeformed = false,
+    contourOpacity = 1.0,
   }) {
+    const op = Math.max(0.15, Math.min(1.0, Number(contourOpacity) || 1.0));
+    const isTrans = op < 0.995;
     if (this.voxelMesh) this.voxelMesh.visible = false;
     if (this.edgeLines) {
       this.scene.remove(this.edgeLines);
@@ -704,6 +974,7 @@ export class CAEViewer3D {
     }
     this._clearGroup(this.surfaceGroup);
     this._clearGroup(this.undeformedGroup);
+    this._clearGroup(this.deformedHexGroup);
     if (!surfaceMesh || !surfaceMesh.vertices || !surfaceMesh.faces) {
       this.requestRender();
       return 0;
@@ -797,9 +1068,15 @@ export class CAEViewer3D {
       geo.computeVertexNormals();
       const mat = new THREE.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.40,
-        metalness: 0.12,
+        roughness: 0.42,
+        metalness: 0.10,
         side: THREE.DoubleSide,
+        transparent: isTrans,
+        opacity: op,
+        depthWrite: !isTrans,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
       });
       this.surfaceGroup.add(new THREE.Mesh(geo, mat));
 
@@ -808,28 +1085,21 @@ export class CAEViewer3D {
         const wMat = new THREE.LineBasicMaterial({
           color: this.theme === "light" ? 0x334155 : 0x0f172a,
           transparent: true,
-          opacity: 0.28,
+          opacity: 0.34,
         });
         this.surfaceGroup.add(new THREE.LineSegments(wGeo, wMat));
       }
 
       if (origPosList && origPosList.length > 0) {
+        // Wireframe silhouette edges ONLY so the solid deformed contour stays crisp & opaque.
         const uGeo = new THREE.BufferGeometry();
         uGeo.setAttribute("position", new THREE.Float32BufferAttribute(origPosList, 3));
-        uGeo.computeVertexNormals();
-        const uMat = new THREE.MeshBasicMaterial({
-          color: 0x94a3b8,
-          transparent: true,
-          opacity: 0.12,
-          depthWrite: false,
-          side: THREE.DoubleSide,
-        });
-        this.undeformedGroup.add(new THREE.Mesh(uGeo, uMat));
         const uEdgeGeo = new THREE.EdgesGeometry(uGeo, 25);
+        uGeo.dispose();
         const uEdgeMat = new THREE.LineBasicMaterial({
           color: 0x94a3b8,
           transparent: true,
-          opacity: 0.45,
+          opacity: 0.58,
         });
         this.undeformedGroup.add(new THREE.LineSegments(uEdgeGeo, uEdgeMat));
       }
@@ -865,20 +1135,13 @@ export class CAEViewer3D {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(cadOverlay.vertices, 3));
     geo.setIndex(cadOverlay.faces);
-    geo.computeVertexNormals();
-    const mat = new THREE.MeshPhongMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.14,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.cadOverlayGroup.add(new THREE.Mesh(geo, mat));
+    // Crisp CAD feature edge lines ONLY (no milky translucent fill washing out opaque contours).
     const edgeGeo = new THREE.EdgesGeometry(geo, 22);
+    geo.dispose();
     const edgeMat = new THREE.LineBasicMaterial({
       color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
     });
     this.cadOverlayGroup.add(new THREE.LineSegments(edgeGeo, edgeMat));
     this.requestRender();

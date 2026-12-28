@@ -719,7 +719,18 @@
               <button class="ghost" id="btnDeformTrue" type="button" style="padding:2px 5px;font-size:10px;width:auto" title="실제 변형 (1×)">1×</button>
               <button class="ghost" id="btnDeformAuto" type="button" style="padding:2px 5px;font-size:10px;flex:1" title="모델 크기의 10%로 자동 스케일링">자동 10%</button>
             </div>
-            <label class="chk-row mt4"><input id="chkUndeformed" type="checkbox" checked /> 변형 시 원형 고스트 표시</label>
+            <label class="chk-row mt4"><input id="chkUndeformed" type="checkbox" checked /> 변형 시 원형 외곽선 표시</label>
+          </div>
+          <div>
+            <label style="display:flex;justify-content:space-between;align-items:center">
+              <span>컨투어 불투명도</span>
+              <b id="lblOpacity">100% (불투명)</b>
+            </label>
+            <div style="display:flex;gap:4px;align-items:center">
+              <input id="slOpacity" type="range" min="20" max="100" step="5" value="100" style="flex:1" title="3D 컨투어 불투명도 (100%=완전 불투명 솔리드, 낮추면 내부 투시)" />
+              <button class="ghost" id="btnOpacitySolid" type="button" style="padding:2px 5px;font-size:10px;width:auto" title="완전 불투명 (100%)">불투명</button>
+              <button class="ghost" id="btnOpacityXray" type="button" style="padding:2px 5px;font-size:10px;width:auto" title="반투명 투시 (55%)">투명</button>
+            </div>
           </div>
           <div>
             <label style="display:flex;justify-content:space-between"><span>X 단면: <b id="lblClipX">100%</b></span><span style="display:flex;gap:3px;align-items:center"><input id="flipX" type="checkbox" />반전</span></label>
