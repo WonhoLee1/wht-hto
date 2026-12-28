@@ -1578,6 +1578,9 @@ class DesignProblem:
             else:
                 warm_start_rho = stage1_res.rho_3d.copy()
                 warm_start_is_design = False
+            stage1_cont = stage1_res.metadata.get("continue_state")
+            if isinstance(stage1_cont, dict):
+                continue_state = {**stage1_cont, "last_c_scale": 0.0}
             stage1_outer_history = list(stage1_res.metadata.get("outer_esl_history", []))
             total_iters = max(2, total_iters - stage1_iters_used)
 
@@ -1767,11 +1770,16 @@ class DesignProblem:
 
         def _project_rho_preview(rho_in: np.ndarray, global_it: int) -> np.ndarray:
             rt, _ = _filter_forward_and_vjp(rho_in)
-            beta_p = (
-                beta_continuation_value(global_it, beta_total_ref, beta_min=reg.beta_init, beta_max=reg.beta_max)
-                if reg.enable_beta_continuation
-                else reg.beta_init
-            )
+            if not reg.enable_beta_continuation:
+                beta_p = reg.beta_init
+            elif use_nlopt and prev_beta_cont is not None:
+                beta_p = float(min(reg.beta_max, max(reg.beta_init, prev_beta_cont)))
+            else:
+                beta_p = beta_continuation_value(
+                    global_it, beta_total_ref, beta_min=reg.beta_init, beta_max=reg.beta_max
+                )
+                if prev_beta_cont is not None:
+                    beta_p = float(min(reg.beta_max, max(beta_p, prev_beta_cont)))
             if reg.enable_robust_projection:
                 rp_raw, drp_raw = robust_three_field_projections(
                     rt,
@@ -2911,7 +2919,7 @@ class DesignProblem:
                 rho[self.void_mask] = rho_min
 
                 if cancelled_flag:
-                    global_it += n_inner
+                    global_it += max(1, int(opt_nl.last_eval_count))
                     break
 
                 in_final_polish = True
@@ -2976,6 +2984,8 @@ class DesignProblem:
                         if reg.enable_beta_continuation
                         else reg.beta_init
                     )
+                    if reg.enable_beta_continuation and prev_beta_cont is not None:
+                        beta = float(min(reg.beta_max, max(beta, prev_beta_cont)))
                     last_beta_used = float(beta)
 
                     if reg.enable_robust_projection:
@@ -3116,6 +3126,26 @@ class DesignProblem:
                                 _,
                             ) = _eval_field(rho_phys, solver_cases, total_w)
                             comp_history[-1] = float(obj_c_post)
+                            is_best_post = False
+                            if obj_c_post < best_state_track["obj"]:
+                                best_state_track["obj"] = float(obj_c_post)
+                                best_state_track["rho_phys"] = rho_phys.copy()
+                                best_state_track["rho_design"] = rho.copy()
+                                best_state_track["elem_energy"] = elem_energy.copy()
+                                is_best_post = True
+                            if on_step is not None:
+                                on_step({
+                                    "outer_cycle": outer_m,
+                                    "eval_idx": eval_step_counter,
+                                    "beta": beta,
+                                    "obj": float(obj_c_post),
+                                    "vf": float(np.mean(rho_phys[nonvoid_mask])),
+                                    "mnd": compute_grayness_mnd(rho_phys, design_mask),
+                                    "is_best": is_best_post,
+                                    "rho_phys_flat": rho_phys.ravel().copy(),
+                                    "val_flat": elem_energy.copy(),
+                                    "replace_last": True,
+                                })
                     else:
                         rho = oc_update_step(
                             rho,
@@ -3142,6 +3172,26 @@ class DesignProblem:
                                 _,
                             ) = _eval_field(rho_phys, solver_cases, total_w)
                             comp_history[-1] = float(obj_c_post)
+                            is_best_post = False
+                            if obj_c_post < best_state_track["obj"]:
+                                best_state_track["obj"] = float(obj_c_post)
+                                best_state_track["rho_phys"] = rho_phys.copy()
+                                best_state_track["rho_design"] = rho.copy()
+                                best_state_track["elem_energy"] = elem_energy.copy()
+                                is_best_post = True
+                            if on_step is not None:
+                                on_step({
+                                    "outer_cycle": outer_m,
+                                    "eval_idx": eval_step_counter,
+                                    "beta": beta,
+                                    "obj": float(obj_c_post),
+                                    "vf": float(np.mean(rho_phys[nonvoid_mask])),
+                                    "mnd": compute_grayness_mnd(rho_phys, design_mask),
+                                    "is_best": is_best_post,
+                                    "rho_phys_flat": rho_phys.ravel().copy(),
+                                    "val_flat": elem_energy.copy(),
+                                    "replace_last": True,
+                                })
                     global_it += 1
                 if cancelled_flag:
                     break

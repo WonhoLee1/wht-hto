@@ -84,7 +84,18 @@
         pgdPreset: $("pgdPreset")?.value || "balanced",
         dynamicMethod: $("dynamicMethod")?.value || "esl",
         dynamicSource: $("dynSource")?.value || m.default_profile,
-        symmetry: $("symCyclic")?.checked ? "cyclic" : ($("symY")?.checked ? "1-pln-y" : "none"),
+        symmetry: (() => {
+          if ($("symCyclic")?.checked) return "cyclic";
+          const xs = $("symX")?.checked, ys = $("symY")?.checked, zs = $("symZ")?.checked;
+          if (xs && ys && zs) return "3-pln-xyz";
+          if (xs && ys) return "2-pln-xy";
+          if (xs && zs) return "2-pln-xz";
+          if (ys && zs) return "2-pln-yz";
+          if (xs) return "1-pln-x";
+          if (ys) return "1-pln-y";
+          if (zs) return "1-pln-z";
+          return "none";
+        })(),
         processConstraint: document.querySelector(".grp1-chk:checked")?.value || "none",
         mindimVoxels: $("chkMindim")?.checked ? parseInt($("mindimVoxels")?.value || "1", 10) : 1,
         minFreqHz: $("chkMinFreq")?.checked ? parseFloat($("minFreqHz")?.value || "80") : null,
@@ -108,6 +119,7 @@
           assume_pardiso: true,
         });
         $("autoRouterLiveText").textContent = `${plan.recommended_label} · 임계 50,000 DoF (PyPARDISO 가정)`;
+        if ($("activeSolverSummary")) $("activeSolverSummary").textContent = `${plan.recommended_label} · 오프라인`;
       }
     };
 

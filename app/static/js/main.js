@@ -1096,8 +1096,11 @@ if ($("tabSolverAdvice")) $("tabSolverAdvice").onclick = () => setChartTab("advi
 function _formatAppliedSolverTag(si) {
   if (!si) return "-";
   const base = si.effective_solver || "-";
+  const isTd = base === "hidenn_td" || String(si.effective_solver_key || "").startsWith("track_a_td");
   const extras = [];
-  if (si.pgd_preset && (base === "hidenn_td" || String(base).includes("TD"))) extras.push(si.pgd_preset);
+  if (isTd && si.pgd_preset && !String(base).toLowerCase().includes(String(si.pgd_preset).toLowerCase())) {
+    extras.push(si.pgd_preset);
+  }
   if (si.effective_preconditioner && si.effective_preconditioner !== "none" && si.effective_preconditioner !== "auto") {
     extras.push(si.effective_preconditioner === "gmg" ? "GMG" : "BJ");
   }
@@ -1166,11 +1169,29 @@ function _refreshSolverAdviceHighlights() {
   });
 }
 
+function _matchesAppliedCandidate(c) {
+  if (!c || !c.solve_kwargs) return false;
+  const kw = c.solve_kwargs;
+  const expSolver = kw.solver_mode || "auto";
+  const expPrec = expSolver === "fem_3d" ? "auto" : (kw.preconditioner || "auto");
+  const expPgd = kw.pgd_preset || "balanced";
+  const expItd = kw.use_itd_bc === true ? "on" : (kw.use_itd_bc === false ? "off" : "auto");
+  const expPcRb = Boolean(kw.use_pc_rb);
+  const expChidenn = Boolean(kw.use_chidenn);
+  if (($("solverMode")?.value || "auto") !== expSolver) return false;
+  if (expSolver !== "fem_3d" && ($("preconditioner")?.value || "auto") !== expPrec) return false;
+  if (expSolver === "hidenn_td" && ($("pgdPreset")?.value || "balanced") !== expPgd) return false;
+  if (($("itdBcMode")?.value || "auto") !== expItd) return false;
+  if (Boolean($("chkPcRb")?.checked) !== expPcRb) return false;
+  if (Boolean($("chkChidenn")?.checked) !== expChidenn) return false;
+  return true;
+}
+
 function applySolverCandidateToSidebar(c) {
   if (!c || !c.solve_kwargs) return;
   const kw = c.solve_kwargs;
   const nextSolver = kw.solver_mode || "auto";
-  const nextPrec = kw.preconditioner || "auto";
+  const nextPrec = nextSolver === "fem_3d" ? "auto" : (kw.preconditioner || "auto");
   const nextPgd = kw.pgd_preset || "balanced";
   const nextItd = kw.use_itd_bc === true ? "on" : (kw.use_itd_bc === false ? "off" : "auto");
   const nextPcRb = Boolean(kw.use_pc_rb);
@@ -1196,9 +1217,9 @@ function applySolverCandidateToSidebar(c) {
 
   const parts = [nextSolver];
   if (nextSolver === "hidenn_td") parts.push(nextPgd);
-  if (nextPrec !== "auto") parts.push(`prec=${nextPrec}`);
+  if (nextSolver !== "fem_3d" && nextPrec !== "auto") parts.push(`prec=${nextPrec}`);
   if (nextPcRb) parts.push("+PC+RB");
-  if (nextItd !== "auto") parts.push(`ITD=${nextItd}`);
+  if (nextSolver !== "fem_3d" && nextItd !== "auto") parts.push(`ITD=${nextItd}`);
   if (nextChidenn) parts.push("C-HiDeNN");
   showToast(`수동 적용 완료: ${c.name} → ${parts.join(" · ")}`, "success", 4200);
 }
@@ -1241,6 +1262,10 @@ function _wireSolverContextMenu() {
   document.addEventListener("click", (e) => {
     if (!menu.classList.contains("open")) return;
     if (!menu.contains(e.target)) closeSolverContextMenu();
+  });
+  document.addEventListener("contextmenu", (e) => {
+    if (!menu.classList.contains("open")) return;
+    if (!e.target.closest("#solverAdviceBody tr")) closeSolverContextMenu();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeSolverContextMenu();
@@ -2132,16 +2157,22 @@ function _collectActiveSolverSummary() {
   if (st.solverMode && st.solverMode !== "auto") {
     overrides.push(st.solverMode === "hidenn_td" ? `hidenn_td(${st.pgdPreset})` : st.solverMode);
   }
-  if (st.preconditioner && st.preconditioner !== "auto") {
+  if (st.solverMode !== "fem_3d" && st.preconditioner && st.preconditioner !== "auto") {
     overrides.push(st.preconditioner === "gmg" ? "GMG" : "BJ");
   }
   if (st.chkPcRb) overrides.push("+PC+RB");
-  if (st.itdBcMode && st.itdBcMode !== "auto") overrides.push(`ITD=${st.itdBcMode.toUpperCase()}`);
+  if (st.solverMode !== "fem_3d" && st.itdBcMode && st.itdBcMode !== "auto") {
+    overrides.push(`ITD=${st.itdBcMode.toUpperCase()}`);
+  }
   if ($("chkChidenn")?.checked) overrides.push("C-HiDeNN");
   const isManual = overrides.length > 0;
   const optMap = { nlopt_mma: "MMA", nlopt_ccsaq: "CCSAQ", oc: "OC" };
   const optTag = optMap[st.optimizer] || st.optimizer;
-  return { st, overrides, isManual, optTag };
+  const dynMap = { esl: "ESL", modal_adjoint: "ModalAdj", direct_adjoint: "DirectAdj" };
+  const modeSuffix = st.analysisType === "dynamic"
+    ? `${optTag}·${dynMap[st.dynamicMethod] || st.dynamicMethod}`
+    : optTag;
+  return { st, overrides, isManual, optTag: modeSuffix };
 }
 
 function _updateAutoRouterLiveCard() {
@@ -2153,12 +2184,17 @@ function _updateAutoRouterLiveCard() {
   const barTxt = $("activeSolverSummary");
   const D = window.WHT_STUDIO_DATA;
   const { st, overrides, isManual, optTag } = _collectActiveSolverSummary();
+  const hasCadSubcell = Boolean(st.model?.has_cad && ($("meshMode")?.value || "auto") !== "voxel");
+  const hasSpcd = st.analysisType === "static"
+    && [...document.querySelectorAll("#lcContainer .lc-type")].some((el) => el.value === "displacement");
   const rec = D
     ? D.computeOfflineWizardRecommendation({
-      goal: st.analysisType === "dynamic" ? "dynamic_to" : "static_to",
+      goal: st.analysisType === "dynamic" ? "dynamic_to" : (hasCadSubcell ? "cad_to" : "static_to"),
       nx: st.nx,
       ny: st.ny,
       nz: st.nz,
+      has_cad_or_nonplanar_bc: hasCadSubcell,
+      has_spcd: hasSpcd,
       has_stress_or_freq: Boolean(st.minFreqHz || st.maxStressMpa),
       use_beyond_esl: st.dynamicMethod !== "esl",
       priority: st.solverMode === "auto" ? "auto_safe" : (st.solverMode === "hidenn_td" ? "research_td" : "low_memory"),
@@ -2187,9 +2223,12 @@ function _updateAutoRouterLiveCard() {
       ? `${overrides.join(" · ")} · ${optTag}`
       : `${rec?.recommended_label || "Auto-Router"} · ${optTag}`;
   }
-  if (!isManual && state.appliedSolverId) {
-    state.appliedSolverId = null;
-    _refreshSolverAdviceHighlights();
+  if (state.appliedSolverId) {
+    const matched = (state.lastAdviceRows || []).find((r) => (r.solver_id || r.name) === state.appliedSolverId);
+    if (!isManual || (matched && !_matchesAppliedCandidate(matched))) {
+      state.appliedSolverId = null;
+      _refreshSolverAdviceHighlights();
+    }
   }
 }
 
@@ -2217,7 +2256,12 @@ function _wireWorkspaceChrome() {
     if (e.target === $("shortcutModal")) $("shortcutModal").classList.remove("open");
   });
 
-  $("btnSolverSimple")?.addEventListener("click", () => _setSolverUxMode("simple"));
+  $("btnSolverSimple")?.addEventListener("click", () => {
+    _setSolverUxMode("simple");
+    if (_collectActiveSolverSummary().isManual) {
+      showToast("수동 설정이 활성 상태입니다. 자동 라우터로 돌아가려면 [↺ Auto로 되돌리기]를 누르세요.", "warn", 4200);
+    }
+  });
   $("btnSolverExpert")?.addEventListener("click", () => _setSolverUxMode("expert"));
   $("btnResetSolverAuto")?.addEventListener("click", resetSolverSettingsToAuto);
   $("activeSolverBadgeBar")?.addEventListener("click", () => {
@@ -2273,11 +2317,14 @@ function _wireWorkspaceChrome() {
         if (cfg.preconditioner && $("preconditioner")) $("preconditioner").value = cfg.preconditioner;
         if (cfg.itdBcMode && $("itdBcMode")) $("itdBcMode").value = cfg.itdBcMode;
         if (cfg.chkPcRb != null && $("chkPcRb")) $("chkPcRb").checked = Boolean(cfg.chkPcRb);
+        if ($("chkChidenn")) $("chkChidenn").checked = Boolean(cfg.chkChidenn);
         if (cfg.pgdPreset && $("pgdPreset")) $("pgdPreset").value = cfg.pgdPreset;
         if (cfg.optimizer && $("optimizer")) $("optimizer").value = cfg.optimizer;
         if (cfg.dynamicMethod && $("dynamicMethod")) $("dynamicMethod").value = cfg.dynamicMethod;
         if (cfg.solverMode && cfg.solverMode !== "auto") _setSolverUxMode("expert");
         if ($("pgdPresetRow")) $("pgdPresetRow").style.display = $("solverMode")?.value === "hidenn_td" ? "" : "none";
+        state.appliedSolverId = null;
+        _refreshSolverAdviceHighlights();
         _updateAutoRouterLiveCard();
       },
       notify: showToast,
@@ -2290,7 +2337,7 @@ function _wireWorkspaceChrome() {
   [
     "meshNx", "meshNy", "meshNz", "meshMode", "analysisType", "solverMode",
     "preconditioner", "itdBcMode", "chkPcRb", "pgdPreset", "optimizer",
-    "chkChidenn", "chkNormLoadcases", "mmaObjScale", "chkMinFreq", "chkMaxStress", "dynamicMethod",
+    "chkChidenn", "chkNormLoadcases", "mmaObjScale", "chkMinFreq", "chkMaxStress", "dynamicMethod", "dynAlgo",
   ].forEach((id) => {
     $(id)?.addEventListener("change", _updateAutoRouterLiveCard);
     $(id)?.addEventListener("input", _updateAutoRouterLiveCard);
@@ -2536,6 +2583,7 @@ async function init() {
             nx: dims.nx,
             ny: dims.ny,
             nz: dims.nz,
+            mesh_mode: $("meshMode")?.value || "auto",
             analysis_type: mode,
             optimizer: $("optimizer").value,
             dynamic_method: $("dynamicMethod") ? $("dynamicMethod").value : "esl",

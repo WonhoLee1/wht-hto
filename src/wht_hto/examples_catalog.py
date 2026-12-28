@@ -1085,19 +1085,21 @@ def run_interactive_to_job(
     )
     elapsed_s = time.perf_counter() - t0
     payload = result.to_web_payload(asdict(preset), analysis_type=analysis_type)
+    eff_solver_out = result.metadata.get("effective_solver", solver_mode)
+    resolved_mesh_mode = "itd_hex" if prob.elem_vol_frac is not None else "voxel"
     payload["solver_info"] = {
-        "effective_solver": result.metadata.get("effective_solver", solver_mode),
+        "effective_solver": eff_solver_out,
         "effective_preconditioner": result.metadata.get("effective_preconditioner", "none"),
         "direct_backend": result.metadata.get("direct_backend", "scipy_splu"),
         "auto_crossover_dof": (result.metadata.get("router_decision") or {}).get("auto_crossover_dof"),
         "router_decision": result.metadata.get("router_decision"),
         "smart_suggestions": list(result.metadata.get("smart_suggestions", [])),
         "solver_rankings": list(result.metadata.get("solver_rankings", [])),
-        "pgd_preset": result.metadata.get("pgd_preset"),
-        "pgd_refined": bool(result.metadata.get("pgd_refined", False)),
+        "pgd_preset": (result.metadata.get("pgd_preset") if eff_solver_out == "hidenn_td" else None),
+        "pgd_refined": bool(result.metadata.get("pgd_refined", False)) if eff_solver_out == "hidenn_td" else False,
         "optimizer": result.metadata.get("constraints", {}).get("optimizer", optimizer),
         "dynamic_method": dynamic_method,
-        "use_chidenn": bool(use_chidenn),
+        "use_chidenn": bool(use_chidenn and eff_solver_out != "fem_3d"),
         "use_itd_bc": bool(result.metadata.get("use_itd_bc", False)),
         "use_pc_rb": bool(result.metadata.get("use_pc_rb", result.metadata.get("use_rb_recycle", False))),
         "use_rb_recycle": bool(result.metadata.get("use_rb_recycle", False)),
@@ -1110,7 +1112,7 @@ def run_interactive_to_job(
         "mma_obj_scale": float(mma_obj_scale),
         "initial_density": initial_density,
         "warm_start": bool(warm_start_rho is not None),
-        "mesh_mode": eff_to_mesh_mode,
+        "mesh_mode": resolved_mesh_mode,
         "requested_mesh_mode": mesh_mode,
         "continue_state": result.metadata.get("continue_state"),
         "load_element_count": 0 if load_element_indices is None else len(load_element_indices),

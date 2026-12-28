@@ -46,7 +46,7 @@
       whenToUse: "특별히 고민할 필요 없이 solver_mode='auto'로 시작하면 됩니다.",
       metrics: "사전 점검 시간 < 1 ms · 저정밀(TD-Base, Zero-Shot) 자동 선택 금지",
       apiSnippet: "res = prob.solve(vol_frac=0.35, n_iter=20)  # 기본값 auto!",
-      studioSettings: { solverMode: "auto", preconditioner: "auto", itdBcMode: "auto", chkPcRb: true },
+      studioSettings: { solverMode: "auto", preconditioner: "auto", itdBcMode: "auto", chkPcRb: false },
     },
     guard_direct: {
       title: "보호 가드 → 직접해 필수?",
@@ -66,7 +66,7 @@
       whenToUse: "CPU PyPARDISO < 50,000 DoF, SuperLU/CUDA < 6,000 DoF, 다중 하중(≥6개) 또는 보호 가드 발동 시.",
       metrics: "48×16×16 (42k DoF) TO: 6.50s / 370.8 MB (PyPARDISO) · 기준선 IoU 100%",
       apiSnippet: "prob.solve(solver_mode='fem_3d', vol_frac=0.35, n_iter=20)",
-      studioSettings: { solverMode: "fem_3d", preconditioner: "block_jacobi", itdBcMode: "off", chkPcRb: false },
+      studioSettings: { solverMode: "fem_3d", preconditioner: "auto", itdBcMode: "off", chkPcRb: false },
     },
     crossover: {
       title: "이원 자동 임계치 판단",
@@ -76,7 +76,7 @@
       whenToUse: "solver_mode='auto'일 때 자동 계산되어 [AUTO ROUTER] 배너와 추천 순위표에 표시됩니다.",
       metrics: "48×16×16(42k) 피크: FEM 370.8 MB vs PCG 20.2~58.4 MB (6.3~18.4×↓)",
       apiSnippet: "from wht_hto import resolve_smart_solver_plan\nplan = resolve_smart_solver_plan(n_dof=60_000, nx=48, ny=20, nz=20, pardiso_available=True)",
-      studioSettings: { solverMode: "auto", preconditioner: "auto", itdBcMode: "auto", chkPcRb: true },
+      studioSettings: { solverMode: "auto", preconditioner: "auto", itdBcMode: "auto", chkPcRb: false },
     },
     track_pcg_bj: {
       title: "Track A+PC+RB (Block-Jacobi)",
@@ -146,7 +146,7 @@
       whenToUse: "치수/물성 소수 변수 DOE (자유 0/1 SIMP 위상최적화에는 수학적으로 적용 불가).",
       metrics: "스냅샷 0회 · 온라인 0.2~0.3 ms (Stage P 12/12 FEM 정합 통과)",
       apiSnippet: "# examples/stage_p_mechanical_doe_opt/ 참고 (자유 SIMP TO 비대상)",
-      studioSettings: { solverMode: "auto", preconditioner: "auto", itdBcMode: "auto", chkPcRb: true },
+      studioSettings: { solverMode: "auto", preconditioner: "auto", itdBcMode: "auto", chkPcRb: false },
     },
   };
 

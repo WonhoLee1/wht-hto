@@ -565,20 +565,106 @@ def test_nlopt_plus_one_continuation_takes_real_step_and_a01_supported() -> None
 
 
 def test_ui_mesh_mode_wiring_in_to_request() -> None:
-    """Verify mesh_mode propagates into TO requests and maps tet4 safely to itd_hex."""
-    from app.server import _execute_request_core
+    """Verify honest mesh_mode reporting, CAD subcell difference, and warm-start mismatch guard."""
+    from app.server import _JOBS, _JOBS_LOCK, JobState, _execute_request_core
 
-    p_vox, _, _ = _execute_request_core(
-        RunJobRequest(model_id="A01", analysis_type="static", nx=10, ny=4, nz=10, n_iter=2, mesh_mode="voxel", optimizer="oc")
+    # Non-CAD M01 always resolves to voxel even when itd_hex is requested
+    p_m01, _, _ = _execute_request_core(
+        RunJobRequest(model_id="M01", analysis_type="static", nx=8, ny=4, nz=4, n_iter=1, mesh_mode="itd_hex", optimizer="oc")
     )
-    assert p_vox["solver_info"]["mesh_mode"] == "voxel"
-    assert p_vox["solver_info"]["requested_mesh_mode"] == "voxel"
+    assert p_m01["solver_info"]["mesh_mode"] == "voxel"
+    assert p_m01["solver_info"]["requested_mesh_mode"] == "itd_hex"
 
-    p_tet, _, _ = _execute_request_core(
+    # CAD A01 reflects actual sub-cell vol frac difference between voxel and itd_hex/tet4
+    req_vox = RunJobRequest(model_id="A01", analysis_type="static", nx=10, ny=4, nz=10, n_iter=2, mesh_mode="voxel", optimizer="oc")
+    p_vox, r_vox, _ = _execute_request_core(req_vox)
+    assert p_vox["solver_info"]["mesh_mode"] == "voxel"
+    assert r_vox.metadata["has_subcell_vol_frac"] is False
+
+    p_tet, r_tet, _ = _execute_request_core(
         RunJobRequest(model_id="A01", analysis_type="static", nx=10, ny=4, nz=10, n_iter=2, mesh_mode="tet4", optimizer="oc")
     )
     assert p_tet["solver_info"]["mesh_mode"] == "itd_hex"
     assert p_tet["solver_info"]["requested_mesh_mode"] == "tet4"
+    assert r_tet.metadata["has_subcell_vol_frac"] is True
+
+    # Warm-start mismatch between voxel and itd_hex must be rejected
+    jid = "test_mesh_mismatch_src"
+    with _JOBS_LOCK:
+        _JOBS[jid] = JobState(job_id=jid, request=req_vox, status="done", result_payload=p_vox, result_obj=r_vox)
+    try:
+        with pytest.raises(ValueError, match="mesh_mode mismatch"):
+            _execute_request_core(
+                RunJobRequest(
+                    model_id="A01", analysis_type="static", nx=10, ny=4, nz=10, n_iter=1,
+                    mesh_mode="itd_hex", optimizer="oc", warm_start_job_id=jid,
+                )
+            )
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(jid, None)
+
+
+def test_oc_continue_beta_monotonic_and_final_frame_matches_rho() -> None:
+    """Verify OC beta never regresses across multi-step resume and final on_step frame matches res.rho_3d."""
+    from wht_hto.optimization.regularization import RegularizationConfig
+
+    reg = RegularizationConfig(enable_beta_continuation=True, beta_init=1.0, beta_max=16.0)
+    prob = DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=180.0, Ly=60.0, Lz=60.0).add_loadcase(
+        ForceLoadCase(name="LC", force_N=(0.0, 0.0, -1000.0))
+    )
+    r4 = prob.solve(vol_frac=0.40, n_iter=4, optimizer="oc", regularization=reg)
+    b4 = float(r4.metadata["continue_state"]["last_beta"])
+    frames: list[dict] = []
+
+    def _on_step(info: dict) -> None:
+        if info.get("replace_last") and frames:
+            frames[-1] = info
+        else:
+            frames.append(info)
+
+    r7 = prob.solve(
+        vol_frac=0.40,
+        n_iter=3,
+        optimizer="oc",
+        regularization=reg,
+        warm_start_rho=r4.rho_design_3d,
+        warm_start_is_design=True,
+        continue_state=r4.metadata["continue_state"],
+        on_step=_on_step,
+    )
+    b7 = float(r7.metadata["continue_state"]["last_beta"])
+    assert b7 >= b4 - 1e-12
+    assert len(frames) == 3
+    assert np.allclose(frames[-1]["rho_phys_flat"], r7.rho_3d.ravel(), atol=1e-12)
+
+
+def test_nlopt_chained_plus_one_and_cancel_completed_iters() -> None:
+    """Verify chained NLopt +1 -> +1 updates design cleanly and cancel records actual evals."""
+    prob = DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=180.0, Ly=60.0, Lz=60.0).add_loadcase(
+        ForceLoadCase(name="LC", force_N=(0.0, 0.0, -1000.0))
+    )
+    r4 = prob.solve(vol_frac=0.40, n_iter=4, optimizer="nlopt_mma")
+    r5 = prob.solve(
+        vol_frac=0.40, n_iter=1, optimizer="nlopt_mma",
+        warm_start_rho=r4.rho_design_3d, warm_start_is_design=True,
+        continue_state=r4.metadata["continue_state"],
+    )
+    r6 = prob.solve(
+        vol_frac=0.40, n_iter=1, optimizer="nlopt_mma",
+        warm_start_rho=r5.rho_design_3d, warm_start_is_design=True,
+        continue_state=r5.metadata["continue_state"],
+    )
+    assert r6.metadata["continue_state"]["completed_iters"] == 6
+    assert np.all(np.isfinite(r6.rho_3d))
+    assert r6.actual_vol_frac <= 0.45
+
+    # Pre-cancelled event must NOT inflate completed_iters to full n_iter=50
+    ev = threading.Event()
+    ev.set()
+    r_can = prob.solve(vol_frac=0.40, n_iter=50, optimizer="nlopt_mma", cancel_event=ev)
+    assert r_can.metadata["cancelled"] is True
+    assert r_can.metadata["continue_state"]["completed_iters"] < 5
 
 
 def test_studio_solver_context_menu_and_active_bar_contract() -> None:

@@ -547,6 +547,7 @@ def _solve_static_single_algo(
     free_dofs: np.ndarray,
     *,
     preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto",
+    pgd_preset: Literal["base", "balanced", "refined"] = "balanced",
     spcd_dofs: np.ndarray | None = None,
     spcd_vals: np.ndarray | None = None,
 ) -> dict[str, Any]:
@@ -681,14 +682,23 @@ def _solve_static_single_algo(
         elapsed = float(time.perf_counter() - t0)
         pgd_modes = int(sol_pgd.n_modes)
     elif algo_key == "track_a_td_bal_itd":
+        pcfg_itd = resolve_pgd_preset(pgd_preset)
         t0 = time.perf_counter()
         blending = build_itd_blending_from_fixed_dofs(
             fixed_dofs, mesh.nnx, mesh.nny, mesh.nnz, mesh.coords,
             delta_mm=max(mesh.dx, mesh.dy, mesh.dz), profile="tanh",
         )
         sol_itd_pgd = solve_itd_pure_pgd_als(
-            td, e_3d, f_glob, blending, max_modes=16, n_als=3, pgd_tol=2e-3,
-            backfit_passes=1, backfit_top_k=3, inn_enhanced=True,
+            td,
+            e_3d,
+            f_glob,
+            blending,
+            max_modes=int(pcfg_itd["max_modes"]),
+            n_als=3,
+            pgd_tol=float(pcfg_itd["pgd_tol"]),
+            backfit_passes=int(pcfg_itd["backfit_passes"]),
+            backfit_top_k=int(pcfg_itd["backfit_top_k"]),
+            inn_enhanced=bool(pcfg_itd["inn_enhanced"]),
         )
         u_sol = sol_itd_pgd.reconstruct_u_glob()
         elapsed = float(time.perf_counter() - t0)
@@ -726,6 +736,7 @@ def _solve_dynamic_single_algo(
     elem_vol_frac: np.ndarray | None = None,
     damping_zeta: float = 0.03,
     n_modes: int = 6,
+    use_chidenn: bool = False,
 ) -> dict[str, Any]:
     """Solve one dynamic transient case using the specified solver key in FP64."""
     active_db = "pypardiso" if is_pardiso_available() else "scipy_splu"
@@ -806,7 +817,7 @@ def _solve_dynamic_single_algo(
         t0 = time.perf_counter()
         td = CHiDeNNTDSolver3D(
             nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
-            E0=mesh.E0, nu=mesh.nu, use_chidenn=False,
+            E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn),
         )
         rho_m_3d = mesh.rho_mat * np.maximum(mass_field_3d, 1e-4)
         sep_mod = solve_3d_separated_td_eigenmodes(
@@ -840,7 +851,7 @@ def _solve_dynamic_single_algo(
         t0 = time.perf_counter()
         td = CHiDeNNTDSolver3D(
             nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
-            E0=mesh.E0, nu=mesh.nu, use_chidenn=False,
+            E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn),
         )
         rho_m_3d = mesh.rho_mat * np.maximum(mass_field_3d, 1e-4)
         active_cols = [c for c in range(6) if float(np.max(np.abs(loads_6[:, c]))) > 1e-12]
@@ -1284,6 +1295,7 @@ def run_standalone_analysis(
                 solver_mode="auto",
                 preconditioner=preconditioner,
                 use_itd_bc=True if eff_mesh == "itd_hex" and use_itd_bc is None else use_itd_bc,
+                use_chidenn=bool(use_chidenn),
                 has_subcell_vol_frac=(evf_act is not None),
                 nx=mesh.nx, ny=mesh.ny, nz=mesh.nz,
                 dx=mesh.dx, dy=mesh.dy, dz=mesh.dz,
@@ -1340,7 +1352,7 @@ def run_standalone_analysis(
                         spcd_vals_list.append(float(u_nd[c]))
                 sol = _solve_static_single_algo(
                     eff_key, mesh, rho_k, e_3d, td, np.zeros(mesh.n_dof, dtype=np.float64),
-                    fixed_dofs, free_dofs, preconditioner=preconditioner,
+                    fixed_dofs, free_dofs, preconditioner=preconditioner, pgd_preset=pgd_preset,
                     spcd_dofs=np.asarray(spcd_dofs_list, dtype=np.int64),
                     spcd_vals=np.asarray(spcd_vals_list, dtype=np.float64),
                 )
@@ -1352,7 +1364,8 @@ def run_standalone_analysis(
                 mv = np.asarray(lc.get("moment_Nmm", preset.default_moment_Nmm), dtype=np.float64) * float(load_scale)
                 f_glob = b_rbe @ np.concatenate([fv, mv])
                 sol = _solve_static_single_algo(
-                    eff_key, mesh, rho_k, e_3d, td, f_glob, fixed_dofs, free_dofs, preconditioner=preconditioner,
+                    eff_key, mesh, rho_k, e_3d, td, f_glob, fixed_dofs, free_dofs,
+                    preconditioner=preconditioner, pgd_preset=pgd_preset,
                 )
                 c_val = float(f_glob @ sol["u"])
                 arrows.append({"origin": list(prob.arrow_origin), "force": [float(v) for v in fv], "moment": [float(v) for v in mv], "label": name})
@@ -1416,8 +1429,8 @@ def run_standalone_analysis(
             "k_mem_mb": round(max_k_mem, 3),
             "n_loadcases": len(cases),
             "mesh_mode": eff_mesh,
-            "pgd_preset": pgd_preset,
-            "use_chidenn": bool(use_chidenn),
+            "pgd_preset": (pgd_preset if eff_key.startswith("track_a_td") else None),
+            "use_chidenn": bool(use_chidenn and eff_key != "track_fem"),
         }
         audits = _build_audit_5(
             label=ALGO_LABELS.get(eff_key, eff_key),
@@ -1445,7 +1458,8 @@ def run_standalone_analysis(
     )
     sol_d = _solve_dynamic_single_algo(
         dynamic_algo, mesh, rho_solid, rho_k, e_3d, prob.void_mask, load_nodes, fixed_nodes,
-        fixed_dofs, free_dofs, b_rbe, ts, elem_vol_frac=evf_act, damping_zeta=damping_zeta, n_modes=n_modes,
+        fixed_dofs, free_dofs, b_rbe, ts, elem_vol_frac=evf_act, damping_zeta=damping_zeta,
+        n_modes=n_modes, use_chidenn=bool(use_chidenn),
     )
     e_elem, vm_elem, disp_elem, metrics = _summarize_field_metrics(
         mesh, prob.void_mask, sol_d["u"], edofs,
@@ -1482,6 +1496,7 @@ def run_standalone_analysis(
         "k_mem_mb": round(sol_d["k_mem_mb"], 3),
         "note": sol_d["extra_note"],
         "mesh_mode": eff_mesh,
+        "use_chidenn": bool(use_chidenn and dynamic_algo in ("dyn_td_modal", "dyn_spacetime_pgd")),
     }
     audits = _build_audit_5(
         label=ALGO_LABELS[dynamic_algo],

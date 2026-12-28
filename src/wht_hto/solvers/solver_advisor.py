@@ -695,7 +695,7 @@ def recommend_solvers(
         100.0,
         fem_why,
         None if pardiso_eff else "`uv sync --extra pardiso` 설치 시 4~10× 직접해 가속",
-        {"solver_mode": "fem_3d", "preconditioner": "block_jacobi", "use_itd_bc": False, "use_pc_rb": False},
+        {"solver_mode": "fem_3d", "preconditioner": "auto", "use_itd_bc": False, "use_pc_rb": False},
     )
 
     # 2. Track A+PC+RB (+ITD) · Block-Jacobi

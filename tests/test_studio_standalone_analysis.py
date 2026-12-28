@@ -456,7 +456,7 @@ def test_deformation_displacement_vectors_hex_tet4_and_to() -> None:
 
 
 def test_standalone_static_pgd_preset_and_chidenn_wiring() -> None:
-    """Verify StandaloneAnalysisRequest forwards pgd_preset and use_chidenn to 1D-TD solver."""
+    """Verify pgd_preset and use_chidenn routing and honest solver_info reporting across modes."""
     r_base = run_standalone_analysis_endpoint(
         StandaloneAnalysisRequest(
             model_id="M01",
@@ -488,6 +488,55 @@ def test_standalone_static_pgd_preset_and_chidenn_wiring() -> None:
     assert r_ref["solver_info"]["effective_solver_key"] == "track_a_td_refined"
     assert r_ref["solver_info"]["pgd_preset"] == "refined"
     assert r_ref["solver_info"]["use_chidenn"] is False
+
+    # auto + use_chidenn=True must promote off track_fem and report honestly
+    r_auto_ch = run_standalone_analysis_endpoint(
+        StandaloneAnalysisRequest(
+            model_id="M01",
+            analysis_type="static",
+            nx=8,
+            ny=4,
+            nz=4,
+            solver_mode="auto",
+            use_chidenn=True,
+        )
+    )
+    assert r_auto_ch["solver_info"]["effective_solver_key"] != "track_fem"
+    assert r_auto_ch["solver_info"]["use_chidenn"] is True
+    assert r_auto_ch["solver_info"]["pgd_preset"] is None
+
+    # fem_3d ignores both pgd_preset and use_chidenn and must report False/None
+    r_fem = run_standalone_analysis_endpoint(
+        StandaloneAnalysisRequest(
+            model_id="M01",
+            analysis_type="static",
+            nx=8,
+            ny=4,
+            nz=4,
+            solver_mode="fem_3d",
+            pgd_preset="refined",
+            use_chidenn=True,
+        )
+    )
+    assert r_fem["solver_info"]["effective_solver_key"] == "track_fem"
+    assert r_fem["solver_info"]["use_chidenn"] is False
+    assert r_fem["solver_info"]["pgd_preset"] is None
+
+    # hidenn_td + use_itd_bc=True honors pgd_preset
+    r_td_itd = run_standalone_analysis_endpoint(
+        StandaloneAnalysisRequest(
+            model_id="M01",
+            analysis_type="static",
+            nx=8,
+            ny=4,
+            nz=4,
+            solver_mode="hidenn_td",
+            pgd_preset="base",
+            use_itd_bc=True,
+        )
+    )
+    assert r_td_itd["solver_info"]["effective_solver_key"] == "track_a_td_bal_itd"
+    assert r_td_itd["solver_info"]["pgd_preset"] == "base"
 
 
 if __name__ == "__main__":

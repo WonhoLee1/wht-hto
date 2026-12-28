@@ -244,6 +244,7 @@ class SolverRecommendRequest(BaseModel):
     ny: int | None = Field(default=None, ge=2, le=24)
     nz: int | None = Field(default=None, ge=2, le=30)
     analysis_type: Literal["static", "dynamic"] = "static"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl"
     min_freq_hz: float | None = Field(default=None, gt=0.0)
@@ -515,9 +516,14 @@ def _execute_request_core(
         if (req.analysis_type == "dynamic" and req.outer_esl_iters and req.inner_esl_iters)
         else int(req.n_iter)
     )
+    if req.warm_start_job_id and req.optimizer != "oc":
+        total_steps_est += 1
     step_counter = [0]
 
     def _on_step(info: dict[str, Any]) -> None:
+        if info.get("replace_last") and raw_frames:
+            raw_frames[-1] = info
+            return
         step_counter[0] += 1
         raw_frames.append(info)
         if job_state is not None:
@@ -570,16 +576,35 @@ def _execute_request_core(
         else:
             warm_start_rho = np.asarray(prev_result.rho_3d, dtype=np.float64).copy()
             warm_start_is_design = False
-        continue_state = (
+        raw_cont = (
             prev_result.metadata.get("continue_state")
             if isinstance(getattr(prev_result, "metadata", None), dict)
             else None
         )
+        continue_state = dict(raw_cont) if isinstance(raw_cont, dict) else None
         # Early mesh-shape check (expected dims: explicit req dims or preset defaults).
         _preset_dims = {
             m["id"]: (m["nx"], m["ny"], m["nz"])
             for m in list_models() + list_analysis_models() + list_uploaded_cads()
         }
+        if req.model_id not in _preset_dims:
+            raise ValueError(f"Unknown warm-start model_id: {req.model_id!r}")
+        _prev_mm = "itd_hex" if prev_request.mesh_mode == "tet4" else prev_request.mesh_mode
+        _req_mm = "itd_hex" if req.mesh_mode == "tet4" else req.mesh_mode
+        if _prev_mm != _req_mm:
+            raise ValueError(
+                f"Warm-start mesh_mode mismatch: source {_prev_mm!r} vs requested {_req_mm!r}."
+            )
+        if continue_state is not None and (
+            prev_request.load_scale != req.load_scale
+            or prev_request.static_loadcases != req.static_loadcases
+            or prev_request.normalize_loadcases != req.normalize_loadcases
+            or prev_request.E_mpa != req.E_mpa
+            or prev_request.vol_frac != req.vol_frac
+            or prev_request.optimizer != req.optimizer
+            or prev_request.analysis_type != req.analysis_type
+        ):
+            continue_state["last_c_scale"] = 0.0
         _exp = (
             req.nx or _preset_dims[req.model_id][0],
             req.ny or _preset_dims[req.model_id][1],
@@ -1397,7 +1422,10 @@ def run_track_compare(req: TrackCompareRequest) -> dict[str, Any]:
 def recommend_solvers_endpoint(req: SolverRecommendRequest) -> dict[str, Any]:
     """Return ranked candidate solvers with Memory / Speed / Accuracy benchmark evidence."""
     try:
-        _, prob = build_problem_from_preset(req.model_id, nx=req.nx, ny=req.ny, nz=req.nz)
+        eff_hex_mm: Literal["auto", "itd_hex", "voxel"] = "itd_hex" if req.mesh_mode == "tet4" else req.mesh_mode
+        _, prob = build_problem_from_preset(
+            req.model_id, nx=req.nx, ny=req.ny, nz=req.nz, mesh_mode=eff_hex_mm
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     feat = prob._inspect_problem_routing_features()
@@ -1406,7 +1434,7 @@ def recommend_solvers_endpoint(req: SolverRecommendRequest) -> dict[str, Any]:
         req.min_freq_hz is not None or req.max_stress_mpa is not None or use_beyond_esl
     )
     report = recommend_solvers(
-        mesh_type="structured_h8",
+        mesh_type=("unstructured_tet4" if req.mesh_mode == "tet4" else "structured_h8"),
         matrix_type="spd",
         nx=prob.mesh.nx,
         ny=prob.mesh.ny,
