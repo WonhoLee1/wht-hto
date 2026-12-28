@@ -605,3 +605,14 @@
 - **추가 요청 (컨투어 불투명도)**: "그리고 컨투어가 투명한 상태로 나오는데 안투명하게도 되어야지."
   - 원인: (1) `BoxGeometry(voxelSize * 0.965)`의 3.5% 틈새로 배경/내부선 비침, (2) `renderCadOverlay`·`undeformedGroup`의 반투명 채움(`opacity: 0.11~0.14`)이 컨투어 위를 덮음, (3) 컨투어 불투명도 UI 부재.
   - 조치: 복셀 박스 `1.000×` 밀착 + `polygonOffset`, CAD/원형 오버레이를 **외곽선 전용**으로 변경, `#slOpacity`(20~100%, 기본 100% 완전 불투명) + `불투명`/`투명(55%)` 버튼 추가(`viewer3d.js`, `index.html`, `main.js`).
+
+## Turn 82 (2026-12-29) — `v3.35.0`: `+1 반복` 연속 정합성 복구 · UI→Backend 설정 연결 전수 수정 · 추천 솔버 우클릭 컨텍스트 메뉴 수동 적용
+- **사용자 요청**:
+  1. "+1 반복 해석을 해서 60회 하는 것과 반복수 제어 60회 하는것이 결과가 위상최적화 다르게 나오네?" → "네. 진행합니다. 그 외에도 UI의 솔버, 고급, 그외에 설정이 적용되도록 연결이 잘 되어 있는지 확인해주세요."
+  2. "알고리즘 변경하면 그게 적용되는지 모호하더라. 그리고 추천 알고리즘 리스트에서 컨택스트 메뉴로 적용 기능을 추가하고 적용하면 왼쪽 패널의 세팅을 해당 알고리즘 조합으로 적용한 세팅으로 자동 변경하는 (매뉴얼로 변경되고) 기능을 구현하자."
+- **주요 구현**:
+  1. **`+1 반복` 연속 정합성 복구 (`src/wht_hto/api.py`, `examples_catalog.py`, `app/server.py`)**: `OptimizationResult.rho_design_3d` 원본 설계변수 보존으로 이중 필터링 제거, `continue_state`(`completed_iters`, `total_iters_ref`, `last_beta`, `last_c_scale`, `last_stress_c_k`) 인계, NLopt `maxeval = n_inner + 1` + 이미 feasible한 연속 설계변수의 강제 축소 억제, `A01~A05` `warm_start_job_id` `KeyError` 수정. (참고: NLopt C++ `LD_MMA`/`LD_CCSAQ` 내부 moving asymptote는 직렬화 불가하므로 OC는 `<1e-10` 완전 일치, NLopt는 이중 필터링 없는 실제 1스텝 연속 실행 보장.)
+  2. **UI→Backend 누락 연결 복구 (`app/server.py`, `examples_catalog.py`, `studio_analysis.py`, `main.js`)**: `#meshMode`→`RunJobRequest`(`tet4`는 SIMP TO에서 `itd_hex` 안전 매핑), `#pgdPreset`·`#chkChidenn`→`StandaloneAnalysisRequest`, `_getStudioFormStateForGuide()` `getSelectedSymmetry()` 통합.
+  3. **솔버 적용 상태 명확화 & 컨텍스트 메뉴 (`index.html`, `style.css`, `main.js`)**: 추천 솔버 테이블 행 우클릭 컨텍스트 메뉴(`#solverContextMenu`: 수동 적용 / Auto 복원 / 근거 보기), 적용 시 좌측 패널 `[솔버·고급]` + `전문가(수동 제어)` 자동 전환 + 컨트롤 플래시(`.ctrl-applied-flash`) + 행 하이라이트(`.solver-row-applied`), 하단 상시 활성 솔버 요약 바(`#activeSolverBadgeBar`), `AUTO SAFE ↔ MANUAL · 수동` 배지(`#solverModeBadge`), `#btnResetSolverAuto`, 실행 결과 `kpiStrip` 조합 태그(`_formatAppliedSolverTag`).
+  4. **테스트 +5건**: `test_oc_continue_step_by_step_exact_parity`, `test_nlopt_plus_one_continuation_takes_real_step_and_a01_supported`, `test_ui_mesh_mode_wiring_in_to_request`, `test_studio_solver_context_menu_and_active_bar_contract`, `test_standalone_static_pgd_preset_and_chidenn_wiring`.
+- **검증**: 전체 CPU 회귀 **`265 passed, 4 deselected`**(`193.65s`) + UI 계약 테스트 추가 후 Studio 4개 모듈 **`39 passed`**(`41.56s`, 총 **`266 passed, 4 CUDA deselected`**), `JS_OK`, `ruff check` `All checks passed!`, `BOM_FILES: 0`, 라이브 스모크(`track_a_td_base base True`, `LIVE_HAS_CTX: True`, `LIVE_HAS_BAR: True`).

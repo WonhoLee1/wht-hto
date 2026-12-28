@@ -1007,6 +1007,8 @@ def run_standalone_analysis(
     profiles_dir: str | Path | None = None,
     solver_mode: str = "auto",
     preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto",
+    pgd_preset: Literal["base", "balanced", "refined"] = "balanced",
+    use_chidenn: bool = False,
     use_itd_bc: bool | None = None,
     dynamic_algo: str = "dyn_fem_modal",
     damping_zeta: float = 0.03,
@@ -1036,6 +1038,8 @@ def run_standalone_analysis(
         profiles_dir: Optional directory containing dynamic CSV profiles.
         solver_mode: ``"auto"``, ``"fem_3d"``, ``"hidenn_pcg"``, ``"hidenn_td"``, ``"tet4_fem"``, or ``track_*`` key.
         preconditioner: PCG preconditioner (``"auto"``, ``"block_jacobi"``, ``"gmg"``).
+        pgd_preset: ``"base"``, ``"balanced"``, or ``"refined"`` (selects 1D-TD mode preset when using ``hidenn_td``).
+        use_chidenn: Enable C-HiDeNN p=2 patch enrichment inside ``CHiDeNNTDSolver3D``.
         use_itd_bc: Force ``+ITD`` immersion boundary blending when ``True``.
         dynamic_algo: Dynamic solver key from ``DYNAMIC_ALGO_KEYS`` or ``"dyn_tet4_modal"``.
         damping_zeta: Modal viscous damping ratio for dynamic analysis.
@@ -1264,11 +1268,18 @@ def run_standalone_analysis(
     if analysis_type == "static":
         td = CHiDeNNTDSolver3D(
             nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
-            E0=mesh.E0, nu=mesh.nu, use_chidenn=False,
+            E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn),
         )
+        _td_preset_map = {
+            "base": "track_a_td_base",
+            "balanced": "track_a_td_balanced",
+            "refined": "track_a_td_refined",
+        }
         # Resolve effective static solver key
         norm_key = _STATIC_ALIASES.get(solver_mode, solver_mode)
-        if norm_key == "auto":
+        if solver_mode == "hidenn_td":
+            eff_key = "track_a_td_bal_itd" if use_itd_bc is True else _td_preset_map.get(pgd_preset, "track_a_td_balanced")
+        elif norm_key == "auto":
             plan = resolve_smart_solver_plan(
                 solver_mode="auto",
                 preconditioner=preconditioner,
@@ -1285,7 +1296,7 @@ def run_standalone_analysis(
                 "track_a_pcg_itd" if plan.use_itd_bc else "track_a_pcg"
             )
             if plan.effective_solver == "hidenn_td":
-                eff_key = "track_a_td_balanced"
+                eff_key = "track_a_td_bal_itd" if plan.use_itd_bc else _td_preset_map.get(pgd_preset, "track_a_td_balanced")
         elif norm_key in STATIC_ALGO_KEYS:
             eff_key = norm_key
             if eff_key == "track_a_pcg" and use_itd_bc is True:
@@ -1405,6 +1416,8 @@ def run_standalone_analysis(
             "k_mem_mb": round(max_k_mem, 3),
             "n_loadcases": len(cases),
             "mesh_mode": eff_mesh,
+            "pgd_preset": pgd_preset,
+            "use_chidenn": bool(use_chidenn),
         }
         audits = _build_audit_5(
             label=ALGO_LABELS.get(eff_key, eff_key),

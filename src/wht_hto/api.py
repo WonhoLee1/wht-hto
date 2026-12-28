@@ -407,6 +407,7 @@ class OptimizationResult:
     load_nodes: np.ndarray | None = None
     non_design_mask: np.ndarray | None = None
     u_glob: np.ndarray | None = None
+    rho_design_3d: np.ndarray | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -1328,6 +1329,8 @@ class DesignProblem:
         ks_kappa: float = 8.0,
         solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg", "c_hidenn_td", "hybrid_pgd_pcg"] = "auto",
         warm_start_rho: np.ndarray | None = None,
+        warm_start_is_design: bool = False,
+        continue_state: dict[str, Any] | None = None,
         filter_mode: Literal["helmholtz", "box"] | None = None,
         filter_radius_mm: float | None = None,
         beta_max: float | None = None,
@@ -1426,6 +1429,12 @@ class DesignProblem:
                 case by its initial compliance ``C_k(x_0)`` (recommended for >10x scale gaps or Force+SPCD).
                 Reported ``case_compliances`` and ``elem_energy_3d`` remain in physical ``N*mm``.
             mma_obj_scale: Positive scalar factor applied to normalized NLopt objective/gradient.
+            warm_start_rho: Optional initial 3D density field (``(nx, ny, nz)``).
+            warm_start_is_design: When ``True``, ``warm_start_rho`` is treated as the raw
+                unfiltered design variable (``rho_design_3d``) to avoid double-filtering on continuation.
+            continue_state: Optional dict restored from ``prev_res.metadata["continue_state"]``
+                (``completed_iters``, ``total_iters_ref``, ``last_beta``, ``last_c_scale``,
+                ``last_stress_c_k``) for seamless ``+1`` / multi-stage continuation.
 
         Metadata Returned:
             Inspect ``res.metadata["router_decision"]`` (full :class:`SmartSolverPlan` dict),
@@ -1563,7 +1572,12 @@ class DesignProblem:
                 on_step=on_step,
                 cancel_event=cancel_event,
             )
-            warm_start_rho = stage1_res.rho_3d.copy()
+            if stage1_res.rho_design_3d is not None:
+                warm_start_rho = stage1_res.rho_design_3d.copy()
+                warm_start_is_design = True
+            else:
+                warm_start_rho = stage1_res.rho_3d.copy()
+                warm_start_is_design = False
             stage1_outer_history = list(stage1_res.metadata.get("outer_esl_history", []))
             total_iters = max(2, total_iters - stage1_iters_used)
 
@@ -1737,10 +1751,24 @@ class DesignProblem:
             drp_out[self.non_design_mask | self.void_mask] = 0.0
             return rp_out, drp_out
 
+        iter_offset = int(continue_state.get("completed_iters", 0)) if continue_state else 0
+        prev_total_ref = int(continue_state.get("total_iters_ref", 0)) if continue_state else 0
+        beta_total_ref = max(prev_total_ref, iter_offset + total_iters)
+        prev_beta_cont: float | None = (
+            float(continue_state["last_beta"])
+            if (continue_state and continue_state.get("last_beta") is not None)
+            else None
+        )
+        prev_c_scale_cont: float = (
+            float(continue_state["last_c_scale"])
+            if (continue_state and continue_state.get("last_c_scale") is not None)
+            else 0.0
+        )
+
         def _project_rho_preview(rho_in: np.ndarray, global_it: int) -> np.ndarray:
             rt, _ = _filter_forward_and_vjp(rho_in)
             beta_p = (
-                beta_continuation_value(global_it, total_iters, beta_min=reg.beta_init, beta_max=reg.beta_max)
+                beta_continuation_value(global_it, beta_total_ref, beta_min=reg.beta_init, beta_max=reg.beta_max)
                 if reg.enable_beta_continuation
                 else reg.beta_init
             )
@@ -2441,16 +2469,18 @@ class DesignProblem:
         field_aux: dict[str, Any] = {"K_full": None, "spcd_dofs_list": None, "u_list": []}
         ks_scale_ref: dict[str, float] = {"val": 0.0}
         robust_scale_ref: dict[str, float] = {"val": 0.0}
-        stress_c_k: float = 1.0
+        stress_c_k: float = float(continue_state.get("last_stress_c_k", 1.0)) if continue_state else 1.0
         cancelled_flag: bool = False
-        best_state_track: dict[str, Any] = {"obj": float("inf"), "rho_phys": None, "elem_energy": None}
+        best_state_track: dict[str, Any] = {"obj": float("inf"), "rho_phys": None, "rho_design": None, "elem_energy": None}
         eval_step_counter: int = 0
         outer_esl_history: list[OuterESLCycleRecord] = []
         prev_modal_corr: dict[str, np.ndarray] | None = None
         prev_f_stack: np.ndarray | None = None
         prev_rho_phys: np.ndarray | None = None
         rho_phys = rho.copy()
-        global_it = 0
+        global_it = iter_offset
+        last_beta_used: float = float(prev_beta_cont) if prev_beta_cont is not None else float(reg.beta_init)
+        last_c_scale_used: float = float(prev_c_scale_cont)
         nlopt_total_evals = 0
         last_freq_g: float | None = None
         last_stress_g: float | None = None
@@ -2526,6 +2556,13 @@ class DesignProblem:
             if use_nlopt:
                 if not reg.enable_beta_continuation:
                     beta_stage = reg.beta_init
+                elif prev_beta_cont is not None:
+                    beta_start_cont = float(min(reg.beta_max, max(reg.beta_init, prev_beta_cont)))
+                    if n_outer == 1:
+                        beta_stage = beta_start_cont
+                    else:
+                        beta_hi = float(min(reg.beta_max, max(beta_start_cont, reg.beta_init * (2.0 ** min(4, n_outer)))))
+                        beta_stage = float(beta_start_cont * ((beta_hi / beta_start_cont) ** (outer_m / max(n_outer - 1, 1))))
                 elif n_outer == 1:
                     if warm_start_rho is not None and total_iters == 1:
                         # +1 continuation: keep the previous converged sharpness instead of dropping beta.
@@ -2538,9 +2575,12 @@ class DesignProblem:
                     # Gentle staged continuation: cap jump per outer stage so beta=1 never leaps straight to 16.
                     beta_hi = float(min(reg.beta_max, reg.beta_init * (2.0 ** min(4, n_outer))))
                     beta_stage = float(reg.beta_init * ((beta_hi / reg.beta_init) ** (outer_m / max(n_outer - 1, 1))))
+                last_beta_used = float(beta_stage)
 
                 cache: dict[str, Any] = {"key": None, "state": None}
-                c_scale_box: dict[str, float] = {"val": 0.0}
+                c_scale_box: dict[str, float] = {
+                    "val": float(prev_c_scale_cont) if (outer_m == 0 and prev_c_scale_cont > 0.0) else 0.0
+                }
                 des_idx_count = int(np.sum(design_mask))
                 x0 = np.clip(rho[design_mask].astype(np.float64), rho_min, 1.0)
                 lb = np.full(des_idx_count, rho_min, dtype=np.float64)
@@ -2583,7 +2623,7 @@ class DesignProblem:
                             lo_s = mid_s
                     x0 = np.full(des_idx_count, lo_s, dtype=np.float64)
                     rho[design_mask] = x0
-                elif _preview_phys_vol(x0) > vol_frac - 1e-4:
+                elif not (warm_start_is_design and outer_m == 0 and _preview_phys_vol(x0) <= vol_frac + 1e-3) and _preview_phys_vol(x0) > vol_frac - 1e-4:
                     lo_s, hi_s = 0.05, 1.0
                     for _ in range(24):
                         mid_s = 0.5 * (lo_s + hi_s)
@@ -2752,6 +2792,11 @@ class DesignProblem:
                     if vf_cur <= vol_frac + 1e-3 and oc_val < best_state_track["obj"]:
                         best_state_track["obj"] = oc_val
                         best_state_track["rho_phys"] = st["rho_phys"].copy()
+                        rho_best_des = np.full((mesh.nx, mesh.ny, mesh.nz), rho_min, dtype=np.float64)
+                        rho_best_des[design_mask] = np.clip(x_in, rho_min, 1.0)
+                        rho_best_des[self.non_design_mask] = 1.0
+                        rho_best_des[self.void_mask] = rho_min
+                        best_state_track["rho_design"] = rho_best_des
                         best_state_track["elem_energy"] = st["elem_energy"].copy()
                         is_best = True
                     if on_step is not None:
@@ -2837,10 +2882,11 @@ class DesignProblem:
 
                 algo_name = "LD_CCSAQ" if optimizer_eff == "nlopt_ccsaq" else "LD_MMA"
                 is_intermediate_stage = outer_m < n_outer - 1
+                nlopt_maxeval = (n_inner + 1) if (warm_start_applied and outer_m == 0) else max(1, n_inner)
                 opt_nl = NLoptMMAOptimizer(
                     n_vars=des_idx_count,
                     algorithm=algo_name,
-                    maxeval=max(1, n_inner),
+                    maxeval=nlopt_maxeval,
                     xtol_rel=nlopt_xtol_rel,
                     ftol_rel=0.0 if is_intermediate_stage else nlopt_ftol_rel,
                     initial_step=0.18 if des_idx_count > 1 else None,
@@ -2858,6 +2904,8 @@ class DesignProblem:
                     lu_final = None
                     raise
                 nlopt_total_evals += opt_nl.last_eval_count
+                if c_scale_box["val"] > 0.0:
+                    last_c_scale_used = float(c_scale_box["val"])
                 rho[design_mask] = np.clip(x_opt, rho_min, 1.0)
                 rho[self.non_design_mask] = 1.0
                 rho[self.void_mask] = rho_min
@@ -2924,10 +2972,11 @@ class DesignProblem:
                     rho_tilde, filter_vjp_oc = _filter_forward_and_vjp(rho)
 
                     beta = (
-                        beta_continuation_value(global_it, total_iters, beta_min=reg.beta_init, beta_max=reg.beta_max)
+                        beta_continuation_value(global_it, beta_total_ref, beta_min=reg.beta_init, beta_max=reg.beta_max)
                         if reg.enable_beta_continuation
                         else reg.beta_init
                     )
+                    last_beta_used = float(beta)
 
                     if reg.enable_robust_projection:
                         fields = robust_three_field_projections(
@@ -3009,6 +3058,7 @@ class DesignProblem:
                     if obj_c < best_state_track["obj"]:
                         best_state_track["obj"] = float(obj_c)
                         best_state_track["rho_phys"] = rho_phys.copy()
+                        best_state_track["rho_design"] = rho.copy()
                         best_state_track["elem_energy"] = elem_energy.copy()
                         is_best_oc = True
                     if on_step is not None:
@@ -3164,6 +3214,8 @@ class DesignProblem:
 
         if cancelled_flag and best_state_track["rho_phys"] is not None:
             rho_phys = best_state_track["rho_phys"]
+            if best_state_track["rho_design"] is not None:
+                rho = best_state_track["rho_design"]
             elem_energy = best_state_track["elem_energy"]
             _free_lu(lu_final)
             K_final = None
@@ -3319,6 +3371,7 @@ class DesignProblem:
             connectivity=conn_rep,
             audit_checks=audit_checks,
             u_glob=u_glob_final,
+            rho_design_3d=rho.copy(),
             metadata={
                 "aggregation": aggregation,
                 "symmetry": sym,
@@ -3374,6 +3427,13 @@ class DesignProblem:
                 "initial_density": None if initial_density is None else float(initial_density),
                 "initial_density_effective": float(init_vf_effective),
                 "warm_start_applied": warm_start_applied,
+                "continue_state": {
+                    "completed_iters": int(global_it),
+                    "total_iters_ref": int(beta_total_ref),
+                    "last_beta": float(last_beta_used),
+                    "last_c_scale": float(last_c_scale_used),
+                    "last_stress_c_k": float(stress_c_k),
+                },
                 "case_ref_compliances": {k: round(float(v), 6) for k, v in case_ref_compliances.items()},
                 "outer_esl_history": [rec.to_dict() for rec in outer_esl_history],
                 "cancelled": bool(cancelled_flag),

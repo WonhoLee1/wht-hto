@@ -322,9 +322,10 @@
         <div class="auto-router-card" id="autoRouterLiveCard">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
             <strong style="font-size:11.5px;color:var(--accent)">🧭 Auto-Router 실시간 추천</strong>
-            <span class="badge PASS" style="font-size:9px">AUTO SAFE</span>
+            <span id="solverModeBadge" class="badge PASS" style="font-size:9px">AUTO SAFE</span>
           </div>
           <div id="autoRouterLiveText" class="hint" style="margin-top:4px;color:var(--text)">현재 메시 기준 최적 경로 자동 계산 중...</div>
+          <button id="btnResetSolverAuto" class="ghost mt4" type="button" style="display:none;width:100%;padding:3px 6px;font-size:10px">↺ Auto (자동 라우터)로 되돌리기</button>
           <div class="row2 mt6">
             <button id="btnInlineWizard" class="primary" type="button" style="padding:5px 6px;font-size:10.5px">🧙 위저드로 찾기</button>
             <button id="btnInlineFlowchart" class="ghost" type="button" style="padding:5px 6px;font-size:10.5px">🔀 플로우차트</button>
@@ -661,6 +662,10 @@
     </div>
 
     <div class="sidebar-footer">
+      <button id="activeSolverBadgeBar" class="active-solver-bar" type="button" title="클릭하면 [솔버·고급] 탭으로 이동합니다">
+        <span id="activeSolverModeTag" class="badge PASS" style="font-size:9px">AUTO</span>
+        <span id="activeSolverSummary" class="active-solver-summary">Auto-Router (실행 시 자동 선택)</span>
+      </button>
       <div id="progressWrap" class="progress-wrap"><div id="progressFill" class="progress-fill"></div></div>
       <div id="progressText" class="hint" style="display:none"></div>
       <div class="run-bar-dual">
@@ -851,7 +856,7 @@
               <svg id="cmpBarSvg" class="cmp-svg" viewBox="0 0 360 155"></svg>
             </div>
             <div id="solverAdviceBox" class="esl-wrap" style="display:none">
-              <div id="solverAdviceMeta" class="hint" style="padding:2px 4px;font-size:10px">좌측 [추천 솔버 순위 보기]를 누르거나 최적화 실행 후 표시됩니다.</div>
+              <div id="solverAdviceMeta" class="hint" style="padding:2px 4px;font-size:10px">좌측 [추천 솔버 순위 보기]를 누르거나 최적화 실행 후 표시됩니다. (행 우클릭: 컨텍스트 메뉴로 수동 적용)</div>
               <table class="cmp-table">
                 <thead><tr><th>순위</th><th style="text-align:left">솔버</th><th>상태</th><th>점수</th><th>예상 메모리</th><th style="text-align:left">벤치마크 속도 근거</th><th style="text-align:left">벤치마크 정확도 근거</th><th>적용</th></tr></thead>
                 <tbody id="solverAdviceBody"><tr><td colspan="8" style="text-align:center;color:var(--muted)">추천 데이터 없음</td></tr></tbody>
@@ -874,6 +879,15 @@
   </section>
 
   <div id="toastContainer"></div>
+
+  <!-- Solver Recommendation Right-Click Context Menu -->
+  <div id="solverContextMenu" class="ctx-menu" role="menu" aria-hidden="true">
+    <div class="ctx-menu-head" id="ctxSolverTitle">솔버 선택</div>
+    <button type="button" class="ctx-menu-item" id="ctxApplySolver">✅ 이 알고리즘 조합 적용 (수동 모드)</button>
+    <button type="button" class="ctx-menu-item" id="ctxResetAuto">↺ Auto (자동 라우터)로 되돌리기</button>
+    <div class="ctx-menu-sep"></div>
+    <button type="button" class="ctx-menu-item" id="ctxInspectSolver">📋 추천 사유·벤치마크 근거 보기</button>
+  </div>
 
   <!-- Guide, Flowchart, Easy API Docs & Solver Setup Wizard Hub -->
   <div id="guideHubModal" class="modal-backdrop" aria-hidden="true">

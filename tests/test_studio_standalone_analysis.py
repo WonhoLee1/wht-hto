@@ -455,6 +455,41 @@ def test_deformation_displacement_vectors_hex_tet4_and_to() -> None:
         assert token in html, f"Missing deformation control token: {token}"
 
 
+def test_standalone_static_pgd_preset_and_chidenn_wiring() -> None:
+    """Verify StandaloneAnalysisRequest forwards pgd_preset and use_chidenn to 1D-TD solver."""
+    r_base = run_standalone_analysis_endpoint(
+        StandaloneAnalysisRequest(
+            model_id="M01",
+            analysis_type="static",
+            nx=8,
+            ny=4,
+            nz=4,
+            solver_mode="hidenn_td",
+            pgd_preset="base",
+            use_chidenn=True,
+        )
+    )
+    assert r_base["solver_info"]["effective_solver_key"] == "track_a_td_base"
+    assert r_base["solver_info"]["pgd_preset"] == "base"
+    assert r_base["solver_info"]["use_chidenn"] is True
+
+    r_ref = run_standalone_analysis_endpoint(
+        StandaloneAnalysisRequest(
+            model_id="M01",
+            analysis_type="static",
+            nx=8,
+            ny=4,
+            nz=4,
+            solver_mode="hidenn_td",
+            pgd_preset="refined",
+            use_chidenn=False,
+        )
+    )
+    assert r_ref["solver_info"]["effective_solver_key"] == "track_a_td_refined"
+    assert r_ref["solver_info"]["pgd_preset"] == "refined"
+    assert r_ref["solver_info"]["use_chidenn"] is False
+
+
 if __name__ == "__main__":
     test_analysis_models_catalog_and_previews()
     test_standalone_static_analysis_fem_vs_pcg_on_lbracket()
@@ -468,4 +503,5 @@ if __name__ == "__main__":
     test_cross_mesh_static_and_dynamic_comparison_endpoint()
     test_heterogeneous_pair_ab_tet4_vs_itd_hex()
     test_deformation_displacement_vectors_hex_tet4_and_to()
+    test_standalone_static_pgd_preset_and_chidenn_wiring()
     print("All standalone analysis tests passed.")

@@ -488,3 +488,123 @@ def test_initial_density_and_warm_start_metadata() -> None:
     assert r_cont.metadata["warm_start_applied"] is True
     with pytest.raises(ValueError, match="initial_density"):
         prob.solve(vol_frac=0.40, n_iter=2, initial_density=0.0)
+
+
+def test_oc_continue_step_by_step_exact_parity() -> None:
+    """Verify OC (k + +1 + +1) with rho_design_3d & continue_state matches (k+2) one-shot to <1e-10."""
+    from wht_hto.optimization.regularization import RegularizationConfig
+
+    reg = RegularizationConfig(enable_beta_continuation=False)
+    prob = DesignProblem.from_box(nx=6, ny=3, nz=3, Lx=180.0, Ly=60.0, Lz=60.0).add_loadcase(
+        ForceLoadCase(name="LC", force_N=(0.0, 0.0, -1000.0))
+    )
+    r_oneshot = prob.solve(vol_frac=0.40, n_iter=6, optimizer="oc", regularization=reg)
+
+    r4 = prob.solve(vol_frac=0.40, n_iter=4, optimizer="oc", regularization=reg)
+    assert r4.rho_design_3d is not None
+    assert r4.metadata["continue_state"]["completed_iters"] == 4
+
+    r5 = prob.solve(
+        vol_frac=0.40,
+        n_iter=1,
+        optimizer="oc",
+        regularization=reg,
+        warm_start_rho=r4.rho_design_3d,
+        warm_start_is_design=True,
+        continue_state=r4.metadata["continue_state"],
+    )
+    r6 = prob.solve(
+        vol_frac=0.40,
+        n_iter=1,
+        optimizer="oc",
+        regularization=reg,
+        warm_start_rho=r5.rho_design_3d,
+        warm_start_is_design=True,
+        continue_state=r5.metadata["continue_state"],
+    )
+    assert r6.metadata["continue_state"]["completed_iters"] == 6
+    assert np.allclose(r_oneshot.rho_3d, r6.rho_3d, atol=1e-10)
+    assert abs(r_oneshot.compliance_history[-1] - r6.compliance_history[-1]) < 1e-8
+
+
+def test_nlopt_plus_one_continuation_takes_real_step_and_a01_supported() -> None:
+    """Verify NLopt +1 continuation runs >=2 evals (1 real step), restores raw design, and works on A01."""
+    from app.server import _JOBS, _JOBS_LOCK, JobState, _execute_request_core
+
+    req1 = RunJobRequest(model_id="A01", analysis_type="static", nx=10, ny=4, nz=10, n_iter=6, optimizer="nlopt_mma")
+    payload1, res1, _ = _execute_request_core(req1, job_state=None)
+    assert res1.rho_design_3d is not None
+    assert payload1["solver_info"]["continue_state"]["completed_iters"] == 6
+    c1 = float(res1.compliance_history[-1])
+
+    jid = "test_a01_cont_src"
+    js1 = JobState(job_id=jid, request=req1, status="done", result_payload=payload1, result_obj=res1)
+    with _JOBS_LOCK:
+        _JOBS[jid] = js1
+    try:
+        req2 = RunJobRequest(
+            model_id="A01",
+            analysis_type="static",
+            nx=10,
+            ny=4,
+            nz=10,
+            n_iter=1,
+            optimizer="nlopt_mma",
+            warm_start_job_id=jid,
+        )
+        payload2, res2, _ = _execute_request_core(req2, job_state=None)
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(jid, None)
+
+    assert res2.metadata["constraints"]["nlopt_evals"] >= 2
+    assert payload2["solver_info"]["continue_state"]["completed_iters"] == 7
+    # No catastrophic jump from double projection / forced shrinking
+    c2 = float(res2.compliance_history[-1])
+    assert np.isfinite(c2) and c2 <= c1 * 1.15
+
+
+def test_ui_mesh_mode_wiring_in_to_request() -> None:
+    """Verify mesh_mode propagates into TO requests and maps tet4 safely to itd_hex."""
+    from app.server import _execute_request_core
+
+    p_vox, _, _ = _execute_request_core(
+        RunJobRequest(model_id="A01", analysis_type="static", nx=10, ny=4, nz=10, n_iter=2, mesh_mode="voxel", optimizer="oc")
+    )
+    assert p_vox["solver_info"]["mesh_mode"] == "voxel"
+    assert p_vox["solver_info"]["requested_mesh_mode"] == "voxel"
+
+    p_tet, _, _ = _execute_request_core(
+        RunJobRequest(model_id="A01", analysis_type="static", nx=10, ny=4, nz=10, n_iter=2, mesh_mode="tet4", optimizer="oc")
+    )
+    assert p_tet["solver_info"]["mesh_mode"] == "itd_hex"
+    assert p_tet["solver_info"]["requested_mesh_mode"] == "tet4"
+
+
+def test_studio_solver_context_menu_and_active_bar_contract() -> None:
+    """Verify Studio exposes active solver bar, Auto/Manual badge, and right-click context menu apply."""
+    root = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (root / "index.html").read_text(encoding="utf-8")
+    main_js = (root / "js" / "main.js").read_text(encoding="utf-8")
+    for token in (
+        'id="solverModeBadge"',
+        'id="btnResetSolverAuto"',
+        'id="activeSolverBadgeBar"',
+        'id="activeSolverModeTag"',
+        'id="activeSolverSummary"',
+        'id="solverContextMenu"',
+        'id="ctxApplySolver"',
+        'id="ctxResetAuto"',
+        'id="ctxInspectSolver"',
+    ):
+        assert token in html, f"Missing Studio solver UX token: {token}"
+    assert html.count('id="btnRecommendSolvers"') == 1
+    for fn_tok in (
+        "function applySolverCandidateToSidebar(",
+        "function resetSolverSettingsToAuto(",
+        "function activateInspectorTab(",
+        'tr.addEventListener("contextmenu"',
+        '_setSolverUxMode("expert")',
+        'activateInspectorTab("tabSolver")',
+    ):
+        assert fn_tok in main_js, f"Missing main.js solver UX wiring: {fn_tok}"

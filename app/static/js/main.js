@@ -94,6 +94,8 @@ const state = {
   deformMode: "pct",   // "pct" | "factor"
   deformPct: 0.0,
   deformFactor: 0.0,
+  appliedSolverId: null,
+  lastAdviceRows: [],
 };
 
 let viewer = null;
@@ -122,19 +124,23 @@ $("btnTheme").onclick = () => {
 };
 
 // ---------- Inspector Tabs ----------
+function activateInspectorTab(tabId) {
+  const targetBtn = Array.from(document.querySelectorAll(".itab")).find((b) => b.dataset.tab === tabId);
+  if (!targetBtn || !$(tabId)) return;
+  const prevTab = document.querySelector(".itab.active")?.dataset.tab;
+  document.querySelectorAll(".itab").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+  targetBtn.classList.add("active");
+  $(tabId).classList.add("active");
+  if (tabId !== "tabCompare" && prevTab === "tabCompare" && state.compareMode) {
+    clearTimeout(_cmpDebounce);
+    state.compareMode = false;
+    loadModelPreview(state.activeModelId, true);
+  }
+}
+
 document.querySelectorAll(".itab").forEach((btn) => {
-  btn.onclick = () => {
-    const prevTab = document.querySelector(".itab.active")?.dataset.tab;
-    document.querySelectorAll(".itab").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
-    btn.classList.add("active");
-    $(btn.dataset.tab).classList.add("active");
-    if (btn.dataset.tab !== "tabCompare" && prevTab === "tabCompare" && state.compareMode) {
-      clearTimeout(_cmpDebounce);
-      state.compareMode = false;
-      loadModelPreview(state.activeModelId, true);
-    }
-  };
+  btn.onclick = () => activateInspectorTab(btn.dataset.tab);
 });
 
 // ---------- ViewTools Collapse ----------
@@ -1087,11 +1093,169 @@ $("tabOuter").onclick = () => setChartTab("outer");
 if ($("tabCompareRes")) $("tabCompareRes").onclick = () => setChartTab("compare");
 if ($("tabSolverAdvice")) $("tabSolverAdvice").onclick = () => setChartTab("advice");
 
+function _formatAppliedSolverTag(si) {
+  if (!si) return "-";
+  const base = si.effective_solver || "-";
+  const extras = [];
+  if (si.pgd_preset && (base === "hidenn_td" || String(base).includes("TD"))) extras.push(si.pgd_preset);
+  if (si.effective_preconditioner && si.effective_preconditioner !== "none" && si.effective_preconditioner !== "auto") {
+    extras.push(si.effective_preconditioner === "gmg" ? "GMG" : "BJ");
+  }
+  if (si.use_pc_rb) extras.push("+PC+RB");
+  if (si.use_itd_bc) extras.push("+ITD");
+  if (si.use_chidenn) extras.push("C-HiDeNN");
+  return extras.length ? `${base} (${extras.join("·")})` : base;
+}
+
+let _ctxSolverCandidate = null;
+
+function closeSolverContextMenu() {
+  const menu = $("solverContextMenu");
+  if (!menu) return;
+  menu.classList.remove("open");
+  menu.setAttribute("aria-hidden", "true");
+  _ctxSolverCandidate = null;
+}
+
+function openSolverContextMenu(candidate, x, y) {
+  const menu = $("solverContextMenu");
+  if (!menu || !candidate) return;
+  _ctxSolverCandidate = candidate;
+  const titleEl = $("ctxSolverTitle");
+  if (titleEl) titleEl.textContent = candidate.name || candidate.solver_id || "솔버 선택";
+  const hasKw = Boolean(
+    candidate.eligible && candidate.status === "ready"
+    && candidate.solve_kwargs && Object.keys(candidate.solve_kwargs).length > 0,
+  );
+  const applyBtn = $("ctxApplySolver");
+  if (applyBtn) {
+    applyBtn.disabled = !hasKw;
+    const stLbl = String(candidate.status || "").toUpperCase();
+    applyBtn.textContent = hasKw
+      ? "✅ 이 알고리즘 조합 적용 (수동 모드)"
+      : `⛔ 직접 적용 불가 (${candidate.eligible ? stLbl : "제외"})`;
+  }
+  menu.classList.add("open");
+  menu.setAttribute("aria-hidden", "false");
+  const mw = menu.offsetWidth || 260;
+  const mh = menu.offsetHeight || 130;
+  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, x));
+  const top = Math.max(8, Math.min(window.innerHeight - mh - 8, y));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+function _flashControl(id) {
+  const el = $(id);
+  if (!el) return;
+  el.classList.remove("ctrl-applied-flash");
+  void el.offsetWidth;
+  el.classList.add("ctrl-applied-flash");
+  setTimeout(() => el.classList.remove("ctrl-applied-flash"), 1250);
+}
+
+function _refreshSolverAdviceHighlights() {
+  const tb = $("solverAdviceBody");
+  if (!tb) return;
+  tb.querySelectorAll("tr").forEach((tr) => {
+    const cid = tr.dataset.solverId || "";
+    const isApplied = Boolean(state.appliedSolverId && cid && cid === state.appliedSolverId);
+    tr.classList.toggle("solver-row-applied", isApplied);
+    const btn = tr.querySelector(".btn-apply-solver");
+    if (btn) btn.textContent = isApplied ? "적용됨" : "적용";
+  });
+}
+
+function applySolverCandidateToSidebar(c) {
+  if (!c || !c.solve_kwargs) return;
+  const kw = c.solve_kwargs;
+  const nextSolver = kw.solver_mode || "auto";
+  const nextPrec = kw.preconditioner || "auto";
+  const nextPgd = kw.pgd_preset || "balanced";
+  const nextItd = kw.use_itd_bc === true ? "on" : (kw.use_itd_bc === false ? "off" : "auto");
+  const nextPcRb = Boolean(kw.use_pc_rb);
+  const nextChidenn = Boolean(kw.use_chidenn);
+
+  if ($("solverMode")) $("solverMode").value = nextSolver;
+  if ($("preconditioner")) $("preconditioner").value = nextPrec;
+  if ($("pgdPreset")) $("pgdPreset").value = nextPgd;
+  if ($("itdBcMode")) $("itdBcMode").value = nextItd;
+  if ($("chkPcRb")) $("chkPcRb").checked = nextPcRb;
+  if ($("chkChidenn")) $("chkChidenn").checked = nextChidenn;
+
+  const rowPgd = $("pgdPresetRow");
+  if (rowPgd) rowPgd.style.display = nextSolver === "hidenn_td" ? "" : "none";
+
+  // Automatically switch left sidebar to [솔버·고급] + Manual(Expert) mode.
+  activateInspectorTab("tabSolver");
+  _setSolverUxMode("expert");
+  state.appliedSolverId = c.solver_id || c.name;
+  _updateAutoRouterLiveCard();
+  _refreshSolverAdviceHighlights();
+  ["solverMode", "preconditioner", "pgdPreset", "itdBcMode", "chkPcRb", "chkChidenn"].forEach(_flashControl);
+
+  const parts = [nextSolver];
+  if (nextSolver === "hidenn_td") parts.push(nextPgd);
+  if (nextPrec !== "auto") parts.push(`prec=${nextPrec}`);
+  if (nextPcRb) parts.push("+PC+RB");
+  if (nextItd !== "auto") parts.push(`ITD=${nextItd}`);
+  if (nextChidenn) parts.push("C-HiDeNN");
+  showToast(`수동 적용 완료: ${c.name} → ${parts.join(" · ")}`, "success", 4200);
+}
+
+function resetSolverSettingsToAuto() {
+  if ($("solverMode")) $("solverMode").value = "auto";
+  if ($("preconditioner")) $("preconditioner").value = "auto";
+  if ($("itdBcMode")) $("itdBcMode").value = "auto";
+  if ($("pgdPreset")) $("pgdPreset").value = "balanced";
+  if ($("chkPcRb")) $("chkPcRb").checked = false;
+  if ($("chkChidenn")) $("chkChidenn").checked = false;
+  const rowPgd = $("pgdPresetRow");
+  if (rowPgd) rowPgd.style.display = "none";
+  state.appliedSolverId = null;
+  _updateAutoRouterLiveCard();
+  _refreshSolverAdviceHighlights();
+  ["solverMode", "preconditioner", "itdBcMode"].forEach(_flashControl);
+  showToast("솔버 설정을 Auto (자동 라우터)로 되돌렸습니다.", "info");
+}
+
+function _wireSolverContextMenu() {
+  const menu = $("solverContextMenu");
+  if (!menu) return;
+  $("ctxApplySolver")?.addEventListener("click", () => {
+    const c = _ctxSolverCandidate;
+    closeSolverContextMenu();
+    if (c) applySolverCandidateToSidebar(c);
+  });
+  $("ctxResetAuto")?.addEventListener("click", () => {
+    closeSolverContextMenu();
+    resetSolverSettingsToAuto();
+  });
+  $("ctxInspectSolver")?.addEventListener("click", () => {
+    const c = _ctxSolverCandidate;
+    closeSolverContextMenu();
+    if (!c) return;
+    const msg = `${c.name} — ${c.rationale || ""} | 속도: ${c.benchmark_speed || "-"} | 정확도: ${c.benchmark_accuracy || "-"}${c.caveat ? " | 주의: " + c.caveat : ""}`;
+    showToast(msg, "info", 6500);
+  });
+  document.addEventListener("click", (e) => {
+    if (!menu.classList.contains("open")) return;
+    if (!menu.contains(e.target)) closeSolverContextMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeSolverContextMenu();
+  });
+  window.addEventListener("resize", closeSolverContextMenu);
+  window.addEventListener("scroll", closeSolverContextMenu, true);
+}
+
 function renderSolverAdviceTable(candidates, problemSummary = null, hardware = null, solverInfo = null) {
   const tb = $("solverAdviceBody");
   const meta = $("solverAdviceMeta");
   if (!tb) return;
   tb.innerHTML = "";
+  const rows = candidates || [];
+  state.lastAdviceRows = rows;
   if (meta) {
     if (problemSummary && hardware) {
       const ramTxt = hardware.available_ram_mb != null ? `${Math.round(hardware.available_ram_mb)} MB` : "미확인";
@@ -1101,7 +1265,7 @@ function renderSolverAdviceTable(candidates, problemSummary = null, hardware = n
         : "";
       meta.textContent =
         `${problemSummary.nx}×${problemSummary.ny}×${problemSummary.nz} (${Number(problemSummary.n_dof).toLocaleString()} DoF, 채움률 ${(problemSummary.fill_ratio * 100).toFixed(1)}%)${xoTxt} · `
-        + `${devTxt} · 가용 RAM ${ramTxt} · PyPARDISO ${hardware.pardiso_available ? "ON" : "OFF"} · Warp ${hardware.warp_available ? "ON" : "OFF"}`;
+        + `${devTxt} · 가용 RAM ${ramTxt} · PyPARDISO ${hardware.pardiso_available ? "ON" : "OFF"} · Warp ${hardware.warp_available ? "ON" : "OFF"} (행 우클릭: 수동 적용)`;
     } else if (solverInfo) {
       const db = solverInfo.direct_backend === "pypardiso" ? "PyPARDISO" : "SuperLU";
       const xo = solverInfo.auto_crossover_dof ?? solverInfo.router_decision?.auto_crossover_dof;
@@ -1109,23 +1273,26 @@ function renderSolverAdviceTable(candidates, problemSummary = null, hardware = n
       const s05 = (solverInfo.smart_suggestions || []).some((s) => s.code === "S05_LARGE_SMOOTH_TD")
         ? " · S05(≥42k TD) 팁 활성"
         : "";
-      meta.textContent = `실행 솔버: ${solverInfo.effective_solver} (${solverInfo.effective_preconditioner || "none"})${xoTxt}${s05}`;
+      meta.textContent = `실행 솔버: ${solverInfo.effective_solver} (${solverInfo.effective_preconditioner || "none"})${xoTxt}${s05} (행 우클릭: 수동 적용)`;
     }
   }
-  const rows = candidates || [];
   if (rows.length === 0) {
     tb.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted)">추천 데이터 없음</td></tr>`;
     return;
   }
   rows.forEach((c) => {
     const tr = document.createElement("tr");
+    const cid = c.solver_id || c.name || "";
+    tr.dataset.solverId = cid;
+    const isApplied = Boolean(state.appliedSolverId && cid === state.appliedSolverId);
+    if (isApplied) tr.classList.add("solver-row-applied");
     const rk = c.eligible ? (c.rank === 1 ? `<b>#${c.rank}</b>` : `#${c.rank}`) : "제외";
     const stMap = { ready: "PASS", roadmap: "INFO", installable: "INFO", unavailable: "WARN" };
     const stCls = stMap[c.status] || "INFO";
     const stLbl = String(c.status || "").toUpperCase();
     const memTxt = `${Number(c.est_peak_mem_mb).toFixed(1)} MB (${c.memory_tier}${c.oom_risk ? ", OOM!" : ""})`;
     const hasKw = c.eligible && c.status === "ready" && c.solve_kwargs && Object.keys(c.solve_kwargs).length > 0;
-    const tipTxt = c.caveat ? `${c.rationale} | 주의: ${c.caveat}` : c.rationale;
+    const tipTxt = `${c.caveat ? `${c.rationale} | 주의: ${c.caveat}` : c.rationale} (우클릭: 컨텍스트 메뉴)`;
     const subReason = c.caveat
       ? `${c.rationale} · ⚠ ${c.caveat}`
       : (c.rationale || "");
@@ -1138,20 +1305,14 @@ function renderSolverAdviceTable(candidates, problemSummary = null, hardware = n
       + `<td>${escapeHtml(memTxt)}</td>`
       + `<td style="text-align:left;font-size:9.5px">${escapeHtml(c.benchmark_speed)}</td>`
       + `<td style="text-align:left;font-size:9.5px">${escapeHtml(c.benchmark_accuracy)}</td>`
-      + `<td>${hasKw ? `<button type="button" class="ghost btn-apply-solver" style="padding:1px 6px;font-size:9.5px">적용</button>` : `<span class="hint">-</span>`}</td>`;
+      + `<td>${hasKw ? `<button type="button" class="ghost btn-apply-solver" style="padding:1px 6px;font-size:9.5px">${isApplied ? "적용됨" : "적용"}</button>` : `<span class="hint">-</span>`}</td>`;
+    tr.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openSolverContextMenu(c, e.clientX, e.clientY);
+    });
     if (hasKw) {
       const btn = tr.querySelector(".btn-apply-solver");
-      btn.onclick = () => {
-        const kw = c.solve_kwargs;
-        if (kw.solver_mode && $("solverMode")) $("solverMode").value = kw.solver_mode;
-        if (kw.preconditioner && $("preconditioner")) $("preconditioner").value = kw.preconditioner;
-        if (kw.pgd_preset && $("pgdPreset")) $("pgdPreset").value = kw.pgd_preset;
-        if ($("itdBcMode")) $("itdBcMode").value = kw.use_itd_bc === true ? "on" : (kw.use_itd_bc === false ? "off" : "auto");
-        if ($("chkPcRb")) $("chkPcRb").checked = Boolean(kw.use_pc_rb);
-        const rowPgd = $("pgdPresetRow");
-        if (rowPgd) rowPgd.style.display = $("solverMode").value === "hidenn_td" ? "" : "none";
-        showToast(`솔버 적용: ${c.name}`, "success");
-      };
+      btn.onclick = () => applySolverCandidateToSidebar(c);
     }
     tb.appendChild(tr);
   });
@@ -1484,6 +1645,7 @@ function buildRunPayload() {
     nx: dims.nx,
     ny: dims.ny,
     nz: dims.nz,
+    mesh_mode: $("meshMode") ? $("meshMode").value : "auto",
     load_scale: mode === "dynamic"
       ? +(parseFloat($("loadScale").value) || 1.0)
       : +(parseFloat($("staticLoadScale").value) || 1.0),
@@ -1620,7 +1782,7 @@ function applyFinishedResult(jobId, data) {
     const si = data.solver_info || {};
     const kTxt = si.effective_solver === "fem_3d" ? "Sparse K" : "0 B K";
     strip.innerHTML =
-      `<span class="kpi-chip">솔버 <b class="kpi-chip-val">${escapeHtml(si.effective_solver || "-")}</b></span>`
+      `<span class="kpi-chip">솔버 <b class="kpi-chip-val">${escapeHtml(_formatAppliedSolverTag(si))}</b></span>`
       + `<span class="kpi-chip">메모리 <b class="kpi-chip-val">${kTxt}</b></span>`
       + `<span class="kpi-chip">C <b class="kpi-chip-val">${m.final_compliance_Nmm != null ? Number(m.final_compliance_Nmm).toFixed(1) : "-"}</b></span>`
       + `<span class="kpi-chip">f1 <b class="kpi-chip-val">${m.f1_hz != null ? Number(m.f1_hz).toFixed(1) + " Hz" : "-"}</b></span>`
@@ -1717,7 +1879,7 @@ function applyStandaloneAnalysisResult(data) {
     const si = data.solver_info || {};
     const kTxt = (si.k_mem_mb || 0) <= 0 ? "0 B K" : `${Number(si.k_mem_mb).toFixed(1)} MB`;
     strip.innerHTML =
-      `<span class="kpi-chip">솔버 <b class="kpi-chip-val">${escapeHtml(si.effective_solver || "-")}</b></span>`
+      `<span class="kpi-chip">솔버 <b class="kpi-chip-val">${escapeHtml(_formatAppliedSolverTag(si))}</b></span>`
       + `<span class="kpi-chip">메모리 <b class="kpi-chip-val">${kTxt}</b></span>`
       + `<span class="kpi-chip">σ_P99 <b class="kpi-chip-val">${m.vm_p99_mpa != null ? Number(m.vm_p99_mpa).toFixed(2) + " MPa" : "-"}</b></span>`
       + `<span class="kpi-chip">|u|max <b class="kpi-chip-val">${m.max_disp_mm != null ? Number(m.max_disp_mm).toFixed(4) + " mm" : "-"}</b></span>`
@@ -1757,6 +1919,8 @@ if ($("btnAnalyze")) {
         dynamic_source: p.dynamic_source,
         solver_mode: p.solver_mode,
         preconditioner: p.preconditioner,
+        pgd_preset: p.pgd_preset,
+        use_chidenn: p.use_chidenn,
         use_itd_bc: p.use_itd_bc,
         dynamic_algo: $("dynAlgo")?.value || "dyn_fem_modal",
         damping_zeta: 0.03,
@@ -1947,7 +2111,7 @@ function _getStudioFormStateForGuide() {
     pgdPreset: $("pgdPreset")?.value || "balanced",
     dynamicMethod: $("dynamicMethod")?.value || "esl",
     dynamicSource: $("dynSource")?.value || null,
-    symmetry: $("symCyclic")?.checked ? "cyclic" : ($("symY")?.checked ? "1-pln-y" : "none"),
+    symmetry: getSelectedSymmetry(),
     processConstraint: document.querySelector(".grp1-chk:checked")?.value || "none",
     mindimVoxels: $("chkMindim")?.checked ? parseInt($("mindimVoxels")?.value || "1", 10) : 1,
     minFreqHz: $("chkMinFreq")?.checked ? parseFloat($("minFreqHz")?.value || "80") : null,
@@ -1962,22 +2126,71 @@ function _setSolverUxMode(mode) {
   try { localStorage.setItem("wht_solver_ux_mode", mode); } catch (_e) {}
 }
 
+function _collectActiveSolverSummary() {
+  const st = _getStudioFormStateForGuide();
+  const overrides = [];
+  if (st.solverMode && st.solverMode !== "auto") {
+    overrides.push(st.solverMode === "hidenn_td" ? `hidenn_td(${st.pgdPreset})` : st.solverMode);
+  }
+  if (st.preconditioner && st.preconditioner !== "auto") {
+    overrides.push(st.preconditioner === "gmg" ? "GMG" : "BJ");
+  }
+  if (st.chkPcRb) overrides.push("+PC+RB");
+  if (st.itdBcMode && st.itdBcMode !== "auto") overrides.push(`ITD=${st.itdBcMode.toUpperCase()}`);
+  if ($("chkChidenn")?.checked) overrides.push("C-HiDeNN");
+  const isManual = overrides.length > 0;
+  const optMap = { nlopt_mma: "MMA", nlopt_ccsaq: "CCSAQ", oc: "OC" };
+  const optTag = optMap[st.optimizer] || st.optimizer;
+  return { st, overrides, isManual, optTag };
+}
+
 function _updateAutoRouterLiveCard() {
   const box = $("autoRouterLiveText");
+  const badge = $("solverModeBadge");
+  const resetBtn = $("btnResetSolverAuto");
+  const bar = $("activeSolverBadgeBar");
+  const barTag = $("activeSolverModeTag");
+  const barTxt = $("activeSolverSummary");
   const D = window.WHT_STUDIO_DATA;
-  if (!box || !D) return;
-  const st = _getStudioFormStateForGuide();
-  const rec = D.computeOfflineWizardRecommendation({
-    goal: st.analysisType === "dynamic" ? "dynamic_to" : "static_to",
-    nx: st.nx,
-    ny: st.ny,
-    nz: st.nz,
-    has_stress_or_freq: Boolean(st.minFreqHz || st.maxStressMpa),
-    use_beyond_esl: st.dynamicMethod !== "esl",
-    priority: st.solverMode === "auto" ? "auto_safe" : (st.solverMode === "hidenn_td" ? "research_td" : "low_memory"),
-    assume_pardiso: true,
-  });
-  box.textContent = `${rec.recommended_label} · 임계 ${(rec.plan?.auto_crossover_dof || 50000).toLocaleString()} DoF`;
+  const { st, overrides, isManual, optTag } = _collectActiveSolverSummary();
+  const rec = D
+    ? D.computeOfflineWizardRecommendation({
+      goal: st.analysisType === "dynamic" ? "dynamic_to" : "static_to",
+      nx: st.nx,
+      ny: st.ny,
+      nz: st.nz,
+      has_stress_or_freq: Boolean(st.minFreqHz || st.maxStressMpa),
+      use_beyond_esl: st.dynamicMethod !== "esl",
+      priority: st.solverMode === "auto" ? "auto_safe" : (st.solverMode === "hidenn_td" ? "research_td" : "low_memory"),
+      assume_pardiso: true,
+    })
+    : null;
+  const xoTxt = `${(rec?.plan?.auto_crossover_dof || 50000).toLocaleString()} DoF`;
+
+  if (badge) {
+    badge.textContent = isManual ? "MANUAL · 수동" : "AUTO SAFE";
+    badge.className = isManual ? "badge WARN" : "badge PASS";
+  }
+  if (resetBtn) resetBtn.style.display = isManual ? "block" : "none";
+  if (box) {
+    if (isManual) {
+      box.textContent = `수동 설정 활성: ${overrides.join(" · ")} (${optTag}) · 임계 ${xoTxt}`;
+    } else if (rec) {
+      box.textContent = `${rec.recommended_label} · 임계 ${xoTxt}`;
+    }
+  }
+  if (bar && barTag && barTxt) {
+    bar.classList.toggle("is-manual", isManual);
+    barTag.textContent = isManual ? "수동" : "AUTO";
+    barTag.className = isManual ? "badge WARN" : "badge PASS";
+    barTxt.textContent = isManual
+      ? `${overrides.join(" · ")} · ${optTag}`
+      : `${rec?.recommended_label || "Auto-Router"} · ${optTag}`;
+  }
+  if (!isManual && state.appliedSolverId) {
+    state.appliedSolverId = null;
+    _refreshSolverAdviceHighlights();
+  }
 }
 
 function _wireWorkspaceChrome() {
@@ -2006,6 +2219,12 @@ function _wireWorkspaceChrome() {
 
   $("btnSolverSimple")?.addEventListener("click", () => _setSolverUxMode("simple"));
   $("btnSolverExpert")?.addEventListener("click", () => _setSolverUxMode("expert"));
+  $("btnResetSolverAuto")?.addEventListener("click", resetSolverSettingsToAuto);
+  $("activeSolverBadgeBar")?.addEventListener("click", () => {
+    activateInspectorTab("tabSolver");
+    if (_collectActiveSolverSummary().isManual) _setSolverUxMode("expert");
+  });
+  _wireSolverContextMenu();
 
   const rsV = $("resizerSidebar");
   if (rsV) {
@@ -2068,10 +2287,15 @@ function _wireWorkspaceChrome() {
     });
   }
 
-  ["meshNx", "meshNy", "meshNz", "analysisType", "solverMode", "chkMinFreq", "chkMaxStress", "dynamicMethod"].forEach((id) => {
+  [
+    "meshNx", "meshNy", "meshNz", "meshMode", "analysisType", "solverMode",
+    "preconditioner", "itdBcMode", "chkPcRb", "pgdPreset", "optimizer",
+    "chkChidenn", "chkNormLoadcases", "mmaObjScale", "chkMinFreq", "chkMaxStress", "dynamicMethod",
+  ].forEach((id) => {
     $(id)?.addEventListener("change", _updateAutoRouterLiveCard);
     $(id)?.addEventListener("input", _updateAutoRouterLiveCard);
   });
+  _updateAutoRouterLiveCard();
 }
 
 // ---------- Initialization ----------

@@ -936,6 +936,7 @@ def run_interactive_to_job(
     nx: int | None = None,
     ny: int | None = None,
     nz: int | None = None,
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto",
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
     pgd_preset: Literal["base", "balanced", "refined"] | None = None,
@@ -951,6 +952,8 @@ def run_interactive_to_job(
     mma_obj_scale: float = 10.0,
     initial_density: float | None = None,
     warm_start_rho: np.ndarray | None = None,
+    warm_start_is_design: bool = False,
+    continue_state: dict[str, Any] | None = None,
     load_element_indices: list[int] | None = None,
     on_step: Any = None,
     cancel_event: Any = None,
@@ -962,8 +965,18 @@ def run_interactive_to_job(
     if use_pc_rb is not None and use_rb_recycle is not None and bool(use_pc_rb) != bool(use_rb_recycle):
         raise ValueError("Conflicting values passed for use_pc_rb and legacy alias use_rb_recycle.")
     pc_rb_arg = use_pc_rb if use_pc_rb is not None else use_rb_recycle
+    eff_to_mesh_mode: Literal["auto", "itd_hex", "voxel"] = (
+        "itd_hex" if mesh_mode == "tet4" else mesh_mode
+    )
     preset, prob = build_problem_from_preset(
-        model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz
+        model_id,
+        E_mpa=E_mpa,
+        nu=nu,
+        density_kg_m3=density_kg_m3,
+        nx=nx,
+        ny=ny,
+        nz=nz,
+        mesh_mode=eff_to_mesh_mode,
     )
     if warm_start_rho is not None and np.asarray(warm_start_rho).shape != (prob.mesh.nx, prob.mesh.ny, prob.mesh.nz):
         raise ValueError(
@@ -1063,6 +1076,8 @@ def run_interactive_to_job(
         mma_obj_scale=mma_obj_scale,
         initial_density=initial_density,
         warm_start_rho=warm_start_rho,
+        warm_start_is_design=warm_start_is_design,
+        continue_state=continue_state,
         on_step=on_step,
         cancel_event=cancel_event,
         dynamic_method=dynamic_method,
@@ -1095,6 +1110,9 @@ def run_interactive_to_job(
         "mma_obj_scale": float(mma_obj_scale),
         "initial_density": initial_density,
         "warm_start": bool(warm_start_rho is not None),
+        "mesh_mode": eff_to_mesh_mode,
+        "requested_mesh_mode": mesh_mode,
+        "continue_state": result.metadata.get("continue_state"),
         "load_element_count": 0 if load_element_indices is None else len(load_element_indices),
         "load_node_count": int(np.asarray(prob.load_nodes).size),
         "elapsed_s": round(elapsed_s, 2),

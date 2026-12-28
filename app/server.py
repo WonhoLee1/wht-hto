@@ -137,6 +137,7 @@ class RunJobRequest(BaseModel):
     maxdim_mm: float | None = Field(default=None, gt=0.0)
     min_freq_hz: float | None = Field(default=None, gt=0.0)
     max_stress_mpa: float | None = Field(default=None, gt=0.0)
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto"
     preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
@@ -204,6 +205,8 @@ class StandaloneAnalysisRequest(BaseModel):
     custom_table: list[dict[str, float]] | None = None
     solver_mode: str = "auto"
     preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
+    pgd_preset: Literal["base", "balanced", "refined"] = "balanced"
+    use_chidenn: bool = False
     use_itd_bc: bool | None = None
     dynamic_algo: str = "dyn_fem_modal"
     damping_zeta: float = Field(default=0.03, ge=0.0, lt=1.0)
@@ -540,6 +543,8 @@ def _execute_request_core(
             prof_dir = UPLOADS_DIR
 
     warm_start_rho = None
+    warm_start_is_design = False
+    continue_state = None
     if req.warm_start_job_id:
         with _JOBS_LOCK:
             prev_js = _JOBS.get(req.warm_start_job_id)
@@ -558,9 +563,23 @@ def _execute_request_core(
             raise ValueError(
                 f"warm_start_job_id model {prev_request.model_id!r} does not match request {req.model_id!r}."
             )
-        warm_start_rho = np.asarray(prev_result.rho_3d, dtype=np.float64).copy()
+        prev_design = getattr(prev_result, "rho_design_3d", None)
+        if prev_design is not None:
+            warm_start_rho = np.asarray(prev_design, dtype=np.float64).copy()
+            warm_start_is_design = True
+        else:
+            warm_start_rho = np.asarray(prev_result.rho_3d, dtype=np.float64).copy()
+            warm_start_is_design = False
+        continue_state = (
+            prev_result.metadata.get("continue_state")
+            if isinstance(getattr(prev_result, "metadata", None), dict)
+            else None
+        )
         # Early mesh-shape check (expected dims: explicit req dims or preset defaults).
-        _preset_dims = {m["id"]: (m["nx"], m["ny"], m["nz"]) for m in list_models() + list_uploaded_cads()}
+        _preset_dims = {
+            m["id"]: (m["nx"], m["ny"], m["nz"])
+            for m in list_models() + list_analysis_models() + list_uploaded_cads()
+        }
         _exp = (
             req.nx or _preset_dims[req.model_id][0],
             req.ny or _preset_dims[req.model_id][1],
@@ -610,6 +629,7 @@ def _execute_request_core(
         nx=req.nx,
         ny=req.ny,
         nz=req.nz,
+        mesh_mode=req.mesh_mode,
         optimizer=req.optimizer,
         solver_mode=req.solver_mode,
         preconditioner=req.preconditioner,
@@ -625,6 +645,8 @@ def _execute_request_core(
         mma_obj_scale=req.mma_obj_scale,
         initial_density=req.initial_density,
         warm_start_rho=warm_start_rho,
+        warm_start_is_design=warm_start_is_design,
+        continue_state=continue_state,
         load_element_indices=req.load_element_indices,
         on_step=_on_step,
         cancel_event=job_state.cancel_event if job_state is not None else None,
@@ -1109,6 +1131,8 @@ def run_standalone_analysis_endpoint(req: StandaloneAnalysisRequest) -> dict[str
             profiles_dir=prof_dir,
             solver_mode=req.solver_mode,
             preconditioner=req.preconditioner,
+            pgd_preset=req.pgd_preset,
+            use_chidenn=req.use_chidenn,
             use_itd_bc=req.use_itd_bc,
             dynamic_algo=req.dynamic_algo,
             damping_zeta=req.damping_zeta,
