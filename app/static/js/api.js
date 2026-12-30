@@ -98,6 +98,17 @@ export async function runMeshConvergence(payload) {
   return data;
 }
 
+export async function runBucklingAnalysis(payload) {
+  const res = await fetch("/api/analysis/buckling", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `선형 좌굴 해석 실패 (${res.status})`);
+  return data;
+}
+
 export function getExportUrl(jobId, fmt) {
   return `/api/jobs/${encodeURIComponent(jobId)}/export/${encodeURIComponent(fmt)}`;
 }

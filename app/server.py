@@ -43,7 +43,11 @@ from wht_hto.solvers.itd_sdf_blending import build_itd_blending_from_fixed_dofs
 from wht_hto.solvers.predict_and_correct import predict_and_correct_pcg
 from wht_hto.solvers.smart_router import resolve_smart_solver_plan
 from wht_hto.solvers.solver_advisor import probe_hardware_profile, recommend_solvers
-from wht_hto.studio_analysis import run_analysis_comparison, run_standalone_analysis
+from wht_hto.studio_analysis import (
+    run_analysis_comparison,
+    run_standalone_analysis,
+    run_standalone_buckling,
+)
 from wht_hto.studio_track_compare import (
     build_track_compare_preview,
     run_studio_track_comparison,
@@ -214,6 +218,24 @@ class StandaloneAnalysisRequest(BaseModel):
     damping_zeta: float = Field(default=0.03, ge=0.0, lt=1.0)
     n_modes: int = Field(default=6, ge=1, le=24)
     load_element_indices: list[int] | None = None
+    hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard"
+
+
+class BucklingAnalysisRequest(BaseModel):
+    model_id: str = "A01"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = "auto"
+    hex_formulation: Literal["standard", "b_bar", "q1m6"] = "q1m6"
+    n_sub: int = Field(default=2, ge=1, le=4)
+    E_mpa: float = Field(default=70000.0, gt=0.0)
+    nu: float = Field(default=0.33, ge=0.0, lt=0.5)
+    density_kg_m3: float = Field(default=2700.0, gt=0.0)
+    nx: int | None = Field(default=None, ge=3, le=40)
+    ny: int | None = Field(default=None, ge=2, le=18)
+    nz: int | None = Field(default=None, ge=2, le=24)
+    load_scale: float = Field(default=1.0, gt=0.0)
+    force_N: list[float] | None = Field(default=None, min_length=3, max_length=3)
+    moment_Nmm: list[float] | None = Field(default=None, min_length=3, max_length=3)
+    n_modes: int = Field(default=6, ge=1, le=16)
 
 
 class MeshConvergenceRequest(BaseModel):
@@ -255,6 +277,7 @@ class AnalysisCompareRequest(BaseModel):
     custom_table: list[dict[str, float]] | None = None
     damping_zeta: float = Field(default=0.03, ge=0.0, lt=1.0)
     n_modes: int = Field(default=6, ge=1, le=20)
+    hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard"
 
 
 class SolverRecommendRequest(BaseModel):
@@ -1079,6 +1102,50 @@ def verify_job_kratos(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/analysis/buckling")
+def run_buckling_endpoint(req: BucklingAnalysisRequest) -> dict[str, Any]:
+    """Run standalone 3D linear elastic buckling analysis returning load factors and mode 1 payload."""
+    global _ACTIVE_JOB_ID
+    job_id = f"bck_{uuid.uuid4().hex[:8]}"
+    js = JobState(job_id=job_id, request=RunJobRequest(model_id=req.model_id), status="running")
+    with _JOBS_LOCK:
+        if _ACTIVE_JOB_ID is not None:
+            active = _JOBS.get(_ACTIVE_JOB_ID)
+            if active is not None:
+                with active.lock:
+                    is_busy = active.status in ("queued", "running")
+                if is_busy:
+                    raise HTTPException(status_code=409, detail="Another analysis/optimization job is already running.")
+        _JOBS[job_id] = js
+        _ACTIVE_JOB_ID = job_id
+    try:
+        return run_standalone_buckling(
+            model_id=req.model_id,
+            mesh_mode=req.mesh_mode,
+            hex_formulation=req.hex_formulation,
+            n_sub=req.n_sub,
+            E_mpa=req.E_mpa,
+            nu=req.nu,
+            density_kg_m3=req.density_kg_m3,
+            nx=req.nx,
+            ny=req.ny,
+            nz=req.nz,
+            load_scale=req.load_scale,
+            force_N=tuple(float(v) for v in req.force_N) if req.force_N is not None else None,  # type: ignore[arg-type]
+            moment_Nmm=tuple(float(v) for v in req.moment_Nmm) if req.moment_Nmm is not None else None,  # type: ignore[arg-type]
+            n_modes=req.n_modes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Linear buckling analysis failed: {exc}") from exc
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(job_id, None)
+            if _ACTIVE_JOB_ID == job_id:
+                _ACTIVE_JOB_ID = None
+
+
 @app.post("/api/analysis/mesh-convergence")
 def run_mesh_convergence_endpoint(req: MeshConvergenceRequest) -> dict[str, Any]:
     """Run a 3-level ASME V&V 20 h-refinement mesh convergence & Richardson extrapolation study."""
@@ -1250,6 +1317,7 @@ def run_standalone_analysis_endpoint(req: StandaloneAnalysisRequest) -> dict[str
             damping_zeta=req.damping_zeta,
             n_modes=req.n_modes,
             load_element_indices=req.load_element_indices,
+            hex_formulation=req.hex_formulation,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1307,6 +1375,7 @@ def run_analysis_compare_endpoint(req: AnalysisCompareRequest) -> dict[str, Any]
             profiles_dir=prof_dir,
             damping_zeta=req.damping_zeta,
             n_modes=req.n_modes,
+            hex_formulation=req.hex_formulation,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

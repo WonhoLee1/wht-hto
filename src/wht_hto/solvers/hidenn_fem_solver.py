@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from scipy.sparse import coo_matrix, csc_matrix
@@ -173,38 +173,156 @@ def _tet4_unit_stiffness(xe: np.ndarray, d_unit: np.ndarray) -> np.ndarray:
     return 0.5 * (ke + ke.T)
 
 
+_HEX_VOIGT_M = np.array([1.0, 1.0, 1.0, 0.0, 0.0, 0.0], dtype=np.float64)
+_HEX_GP2 = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
+_HEX_GP2_PTS: tuple[tuple[float, float, float], ...] = tuple(
+    (xi, et, zt) for xi in _HEX_GP2 for et in _HEX_GP2 for zt in _HEX_GP2
+)
+
+
+def _hex8_dn_dxi(xi: float, et: float, zt: float) -> np.ndarray:
+    """Evaluate 3x8 reference derivatives of trilinear H8 shape functions."""
+    return np.vstack(
+        [
+            0.125 * _HEX_XI_N * (1.0 + _HEX_ET_N * et) * (1.0 + _HEX_ZT_N * zt),
+            0.125 * (1.0 + _HEX_XI_N * xi) * _HEX_ET_N * (1.0 + _HEX_ZT_N * zt),
+            0.125 * (1.0 + _HEX_XI_N * xi) * (1.0 + _HEX_ET_N * et) * _HEX_ZT_N,
+        ]
+    )
+
+
+def _hex8_b_from_dn_dx(dn_dx: np.ndarray) -> np.ndarray:
+    """Build 6x24 Voigt strain-displacement matrix from 3x8 spatial derivatives."""
+    b_mat = np.zeros((6, 24), dtype=np.float64)
+    for a in range(8):
+        b_mat[0, 3 * a + 0] = dn_dx[0, a]
+        b_mat[1, 3 * a + 1] = dn_dx[1, a]
+        b_mat[2, 3 * a + 2] = dn_dx[2, a]
+        b_mat[3, 3 * a + 0] = dn_dx[1, a]
+        b_mat[3, 3 * a + 1] = dn_dx[0, a]
+        b_mat[4, 3 * a + 1] = dn_dx[2, a]
+        b_mat[4, 3 * a + 2] = dn_dx[1, a]
+        b_mat[5, 3 * a + 0] = dn_dx[2, a]
+        b_mat[5, 3 * a + 2] = dn_dx[0, a]
+    return b_mat
+
+
 def _hex8_unit_stiffness(xe: np.ndarray, d_unit: np.ndarray) -> np.ndarray:
     """Exact 2x2x2 Gauss 24x24 unit-modulus stiffness matrix for one isoparametric Hex8 (FP64)."""
-    gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
     ke = np.zeros((24, 24), dtype=np.float64)
-    for xi in gp:
-        for et in gp:
-            for zt in gp:
-                dN_dxi = np.vstack(
-                    [
-                        0.125 * _HEX_XI_N * (1.0 + _HEX_ET_N * et) * (1.0 + _HEX_ZT_N * zt),
-                        0.125 * (1.0 + _HEX_XI_N * xi) * _HEX_ET_N * (1.0 + _HEX_ZT_N * zt),
-                        0.125 * (1.0 + _HEX_XI_N * xi) * (1.0 + _HEX_ET_N * et) * _HEX_ZT_N,
-                    ]
-                )
-                jac = dN_dxi @ xe
-                det_j = float(np.linalg.det(jac))
-                if abs(det_j) <= 1e-18:
-                    raise ValueError(f"Degenerate Hex8 element with det(J)={det_j:.3e}.")
-                dN_dx = np.linalg.solve(jac, dN_dxi)
-                B = np.zeros((6, 24), dtype=np.float64)
-                for a in range(8):
-                    B[0, 3 * a + 0] = dN_dx[0, a]
-                    B[1, 3 * a + 1] = dN_dx[1, a]
-                    B[2, 3 * a + 2] = dN_dx[2, a]
-                    B[3, 3 * a + 0] = dN_dx[1, a]
-                    B[3, 3 * a + 1] = dN_dx[0, a]
-                    B[4, 3 * a + 1] = dN_dx[2, a]
-                    B[4, 3 * a + 2] = dN_dx[1, a]
-                    B[5, 3 * a + 0] = dN_dx[2, a]
-                    B[5, 3 * a + 2] = dN_dx[0, a]
-                ke += (B.T @ d_unit @ B) * abs(det_j)
+    for xi, et, zt in _HEX_GP2_PTS:
+        dN_dxi = _hex8_dn_dxi(xi, et, zt)
+        jac = dN_dxi @ xe
+        det_j = float(np.linalg.det(jac))
+        if abs(det_j) <= 1e-18:
+            raise ValueError(f"Degenerate Hex8 element with det(J)={det_j:.3e}.")
+        dN_dx = np.linalg.solve(jac, dN_dxi)
+        B = _hex8_b_from_dn_dx(dN_dx)
+        ke += (B.T @ d_unit @ B) * abs(det_j)
     return 0.5 * (ke + ke.T)
+
+
+def _hex8_b_bar_gp_data(
+    xe: np.ndarray,
+) -> tuple[list[np.ndarray], list[np.ndarray], list[float]]:
+    """Compute volume-averaged ``B-bar`` strain matrices, spatial gradients, and ``|det J|`` at 8 GPs."""
+    p_vol = (1.0 / 3.0) * np.outer(_HEX_VOIGT_M, _HEX_VOIGT_M)
+    b_list: list[np.ndarray] = []
+    dn_dx_list: list[np.ndarray] = []
+    det_list: list[float] = []
+    b_vol_sum = np.zeros((6, 24), dtype=np.float64)
+    vol_sum = 0.0
+    for xi, et, zt in _HEX_GP2_PTS:
+        dN_dxi = _hex8_dn_dxi(xi, et, zt)
+        jac = dN_dxi @ xe
+        det_j = abs(float(np.linalg.det(jac)))
+        if det_j <= 1e-18:
+            raise ValueError(f"Degenerate Hex8 element with det(J)={det_j:.3e}.")
+        dN_dx = np.linalg.solve(jac, dN_dxi)
+        b_g = _hex8_b_from_dn_dx(dN_dx)
+        b_list.append(b_g)
+        dn_dx_list.append(dN_dx)
+        det_list.append(det_j)
+        b_vol_sum += (p_vol @ b_g) * det_j
+        vol_sum += det_j
+    b_vol_bar = b_vol_sum / vol_sum
+    b_bar_list = [b_g - (p_vol @ b_g) + b_vol_bar for b_g in b_list]
+    return b_bar_list, dn_dx_list, det_list
+
+
+def _hex8_b_bar_unit_stiffness(xe: np.ndarray, d_unit: np.ndarray) -> np.ndarray:
+    """Hughes (1980) selective-reduced volumetric ``B-bar`` 24x24 stiffness for distorted Hex8."""
+    b_bar_list, _, det_list = _hex8_b_bar_gp_data(xe)
+    ke = np.zeros((24, 24), dtype=np.float64)
+    for b_bar, det_j in zip(b_bar_list, det_list):
+        ke += (b_bar.T @ d_unit @ b_bar) * det_j
+    return 0.5 * (ke + ke.T)
+
+
+def _hex8_q1m6_gp_data(
+    xe: np.ndarray, d_unit: np.ndarray
+) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[float]]:
+    """Compute patch-test-exact Taylor-Beresford-Wilson ``Q1M6`` stiffness & condensed 8-GP ``B_eff``.
+
+    Uses ``G_inc(xi) = (|det J0| / |det J(xi)|) * J0^{-1} * dN_inc_dxi`` so the integral of
+    incompatible strain over any distorted hexahedron vanishes identically (constant-strain patch < 1e-12).
+    """
+    j0 = _hex8_dn_dxi(0.0, 0.0, 0.0) @ xe
+    det_j0 = abs(float(np.linalg.det(j0)))
+    if det_j0 <= 1e-18:
+        raise ValueError(f"Degenerate Hex8 element at center with det(J0)={det_j0:.3e}.")
+
+    k_uu = np.zeros((24, 24), dtype=np.float64)
+    k_ua = np.zeros((24, 9), dtype=np.float64)
+    k_aa = np.zeros((9, 9), dtype=np.float64)
+    bu_list: list[np.ndarray] = []
+    ba_list: list[np.ndarray] = []
+    dn_dx_list: list[np.ndarray] = []
+    det_list: list[float] = []
+
+    for xi, et, zt in _HEX_GP2_PTS:
+        dN_dxi = _hex8_dn_dxi(xi, et, zt)
+        jac = dN_dxi @ xe
+        det_j = abs(float(np.linalg.det(jac)))
+        if det_j <= 1e-18:
+            raise ValueError(f"Degenerate Hex8 element with det(J)={det_j:.3e}.")
+        dN_dx = np.linalg.solve(jac, dN_dxi)
+        b_u = _hex8_b_from_dn_dx(dN_dx)
+
+        # Bubble modes N9=1-xi^2, N10=1-et^2, N11=1-zt^2 -> exact patch-test-preserving gradient map
+        dN_inc_dxi = np.diag([-2.0 * xi, -2.0 * et, -2.0 * zt])
+        g_inc = (det_j0 / det_j) * np.linalg.solve(j0, dN_inc_dxi)
+        b_a = np.zeros((6, 9), dtype=np.float64)
+        for m in range(3):
+            gx, gy, gz = g_inc[0, m], g_inc[1, m], g_inc[2, m]
+            b_a[0, 3 * m + 0] = gx
+            b_a[1, 3 * m + 1] = gy
+            b_a[2, 3 * m + 2] = gz
+            b_a[3, 3 * m + 0] = gy
+            b_a[3, 3 * m + 1] = gx
+            b_a[4, 3 * m + 1] = gz
+            b_a[4, 3 * m + 2] = gy
+            b_a[5, 3 * m + 0] = gz
+            b_a[5, 3 * m + 2] = gx
+
+        k_uu += (b_u.T @ d_unit @ b_u) * det_j
+        k_ua += (b_u.T @ d_unit @ b_a) * det_j
+        k_aa += (b_a.T @ d_unit @ b_a) * det_j
+        bu_list.append(b_u)
+        ba_list.append(b_a)
+        dn_dx_list.append(dN_dx)
+        det_list.append(det_j)
+
+    k_aa = 0.5 * (k_aa + k_aa.T)
+    t_cond = np.linalg.solve(k_aa, k_ua.T)
+    ke = 0.5 * ((k_uu - k_ua @ t_cond) + (k_uu - k_ua @ t_cond).T)
+    b_eff_list = [b_u - b_a @ t_cond for b_u, b_a in zip(bu_list, ba_list)]
+    return ke, b_eff_list, dn_dx_list, det_list
+
+
+def _hex8_q1m6_unit_stiffness(xe: np.ndarray, d_unit: np.ndarray) -> np.ndarray:
+    """Taylor-Beresford-Wilson ``Q1M6`` statically condensed 24x24 stiffness for distorted Hex8."""
+    return _hex8_q1m6_gp_data(xe, d_unit)[0]
 
 
 @dataclass
@@ -232,10 +350,16 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
         *,
         e_min_ratio: float = 1e-6,
         penal: float = 3.0,
+        hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard",
     ) -> None:
+        if hex_formulation not in ("standard", "b_bar", "q1m6"):
+            raise ValueError(
+                f"hex_formulation must be one of ('standard', 'b_bar', 'q1m6'), got {hex_formulation!r}."
+            )
         self.mesh = mesh
         self.e_min_ratio = float(e_min_ratio)
         self.penal = float(penal)
+        self.hex_formulation: Literal["standard", "b_bar", "q1m6"] = hex_formulation
         self.n_nodes = mesh.n_nodes
         self.n_elems = mesh.n_elems
         self.n_dof = 3 * mesh.n_nodes
@@ -265,6 +389,10 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
                 self.Ke_unit_list[e] = _tet4_unit_stiffness(xe, self.d_unit)
             elif mesh.cell_type == "tet10":
                 self.Ke_unit_list[e] = _tet10_unit_stiffness(xe, self.d_unit)
+            elif self.hex_formulation == "b_bar":
+                self.Ke_unit_list[e] = _hex8_b_bar_unit_stiffness(xe, self.d_unit)
+            elif self.hex_formulation == "q1m6":
+                self.Ke_unit_list[e] = _hex8_q1m6_unit_stiffness(xe, self.d_unit)
             else:
                 self.Ke_unit_list[e] = _hex8_unit_stiffness(xe, self.d_unit)
 
@@ -769,9 +897,28 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
         vm_all = np.empty((self.n_elems, 8), dtype=np.float64)
         for e in range(self.n_elems):
             xe = self.mesh.coords[self.mesh.conn[e]]
-            ue_mat = u_arr[self.edofs[e]].reshape(8, 3)
+            ue_flat = u_arr[self.edofs[e]]
             ee = float(e_el[e])
-            for g, dn_dxi in enumerate(dn_gp):
-                dn_dx = np.linalg.solve(dn_dxi @ xe, dn_dxi)
-                vm_all[e, g] = self._von_mises_from_grad_u(ee, ue_mat.T @ dn_dx.T)
+            if self.hex_formulation == "b_bar":
+                b_eff_list, _, _ = _hex8_b_bar_gp_data(xe)
+            elif self.hex_formulation == "q1m6":
+                _, b_eff_list, _, _ = _hex8_q1m6_gp_data(xe, self.d_unit)
+            else:
+                b_eff_list = None
+            if b_eff_list is not None:
+                d_mat = ee * self.d_unit
+                for g, b_eff in enumerate(b_eff_list):
+                    sxx, syy, szz, sxy, syz, szx = d_mat @ (b_eff @ ue_flat)
+                    vm_all[e, g] = math.sqrt(
+                        max(
+                            0.0,
+                            0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2)
+                            + 3.0 * (sxy**2 + syz**2 + szx**2),
+                        )
+                    )
+            else:
+                ue_mat = ue_flat.reshape(8, 3)
+                for g, dn_dxi in enumerate(dn_gp):
+                    dn_dx = np.linalg.solve(dn_dxi @ xe, dn_dxi)
+                    vm_all[e, g] = self._von_mises_from_grad_u(ee, ue_mat.T @ dn_dx.T)
         return np.max(vm_all, axis=1), vm_all

@@ -104,6 +104,11 @@ from wht_hto.geometry import (
     voxelize_surface_triangles,
     voxelize_unstructured_mesh,
 )
+from wht_hto.geometry.mesh_model import (
+    HexFormulation,
+    unit_h8_b_bar_stiffness_and_stress,
+    unit_h8_q1m6_stiffness_and_stress,
+)
 from wht_hto.kratos_adapter import (
     KratosModalResult,
     KratosStaticResult,
@@ -153,6 +158,13 @@ from wht_hto.optimization.responses import (
     evaluate_pnorm_stress_constraint,
 )
 from wht_hto.optimization.warm_start_bank import WarmStartBank, extract_motion_feature_vector
+from wht_hto.solvers.buckling_solver import (
+    LinearBucklingResult,
+    assemble_geometric_stiffness_hex8,
+    assemble_geometric_stiffness_unstructured,
+    solve_linear_buckling_structured,
+    solve_linear_buckling_unstructured,
+)
 from wht_hto.solvers.chidenn_1d_basis import eval_chidenn_1d_weights
 from wht_hto.solvers.chidenn_td_solver import (
     PGD_PRESETS,
@@ -295,6 +307,7 @@ __all__ = [
     "GreedyRBSurrogate",
     "HardwareProfile",
     "HelmholtzFilter3D",
+    "HexFormulation",
     "HiDeNNFEMSolver3D",
     "INNTDParametricSurrogate",
     "IPOPTOptimizer",
@@ -306,6 +319,7 @@ __all__ = [
     "KratosStaticResult",
     "KratosTransientResult",
     "KratosVerificationReport",
+    "LinearBucklingResult",
     "LinearSuperpositionEvaluator",
     "LoadCaseSet",
     "ManufacturingConfig",
@@ -352,6 +366,8 @@ __all__ = [
     "adaptive_nonneg_cp_hals_3d",
     "apply_radial_draw_3d",
     "apply_split_draw_3d",
+    "assemble_geometric_stiffness_hex8",
+    "assemble_geometric_stiffness_unstructured",
     "build_craig_bampton_cms",
     "build_itd_blending_from_fixed_dofs",
     "build_morphed_operator_from_field",
@@ -423,6 +439,8 @@ __all__ = [
     "solve_inertia_relief_static",
     "solve_itd_blended_pcg",
     "solve_itd_pure_pgd_als",
+    "solve_linear_buckling_structured",
+    "solve_linear_buckling_unstructured",
     "solve_morphed_pgd_displacement",
     "solve_parametric_chidenn_td_4d",
     "solve_parametric_chidenn_td_5d",
@@ -432,6 +450,8 @@ __all__ = [
     "solve_pure_pgd_als",
     "solve_spacetime_pgd_3d",
     "solve_spacetime_pgd_slab",
+    "unit_h8_b_bar_stiffness_and_stress",
+    "unit_h8_q1m6_stiffness_and_stress",
     "voxelize_sdf_fn",
     "voxelize_surface_triangles",
     "voxelize_unstructured_mesh",

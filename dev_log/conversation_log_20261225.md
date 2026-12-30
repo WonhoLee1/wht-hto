@@ -661,3 +661,17 @@
   5. `[MINOR/NIT]`: `app/server.py` 업로드 CSV `profiles_dir` 전달, `main.js` `state.running` 잠금 & `escapeHtml(pTxt)`, `examples_catalog.py` `tet10` `target_h` 하한 `min(span)/10 → /18`, 독스트링 `tet10` 반영.
 - **회귀 테스트 추가**: `test_meshio_gmsh_tet10_no_double_swap`, 비균일 $O(h^1)$·발산·플래토·0.16% 성장 판정.
 - **검증**: 전체 CPU 회귀 **`280 passed, 4 deselected in 384.45s`** (`41`개 모듈), `ruff check src tests examples app` **`All checks passed!`**, `JS_OK`, `BOM_FILES: 0`.
+
+## Turn 87 (2026-12-30) — `v3.38.0`: 로드맵 #5 (`Hex8 Q1M6/B-bar`) & #6 (3D 선형 좌굴 해석) 완료 + HiDeNN 5대 개선 과제 도출
+- **사용자 요청**: `1, 2, 3` (커밋·푸시 `v3.36.0–v3.37.1` + 독립 코드 리뷰 + 로드맵 #5·#6) → "남은 작업 진행" → "단순히 테스트만 할 것이 아니라 결과로 부터 hidenn 기법의 개선 필요 사항을 찾아야하지 않아?"
+- **주요 구현**:
+  1. `mesh_model.py`, `hidenn_fem_solver.py`, `chidenn_td_solver.py`: `HexFormulation=("standard"|"b_bar"|"q1m6")`, 정형 `unit_h8_b_bar_stiffness_and_stress`·`unit_h8_q1m6_stiffness_and_stress`(9-DOF 버블 정적 응축 + 응축 8-GP `S0_gp`), 비정형 왜곡 Hex8 패치 정합 `(det J0/det J) J0^{-1} dN_inc_dxi`, `CHiDeNNTDSolver3D._ke_h8_24` CCW↔lex 순열(`0,4,3,7,1,5,2,6`).
+  2. `solvers/buckling_solver.py` (신규): `LinearBucklingResult`, `assemble_geometric_stiffness_hex8`(8-GP `S0_gp`, Ferrari-Sigmund void 절단), `assemble_geometric_stiffness_unstructured`(`tet4` 1-GP / `tet10` Keast-11 / `hex8` 8-GP), 단일 SPD `factorize_sparse(K_ff)` 재사용 `eigsh(-K_G_ff, M=K_ff, Minv=K_ff^{-1}, which="LA", tol=1e-12)` + 소규모 `eigh` + `ArpackNoConvergence` 복구 + 역하중 `reverse_load_factors` + 잔차 계산.
+  3. `__init__.py`, `api.py`(`OptimizationResult.check_buckling()`), `examples_catalog.py`, `studio_analysis.py`(`run_standalone_buckling()`), `app/server.py`(`POST /api/analysis/buckling` 409 가드), Studio UI(`api.js`, `index.html`, `main.js`: `#hexFormulation`, `#btnBuckling`, `#bucklingCard`).
+  4. 신규 테스트 `tests/test_hex_q1m6_bbar_and_buckling.py` (4건).
+- **실측 벤치마크**:
+  - `L/h=10` (`12×1×2`, `200×10×20`): `Hex8-standard -24.67% → Hex8-Q1M6 -1.89%` (`C-HiDeNN p=2` `axes=(T,F,F)`: `-5.29%`); `12×3×3` 전축 `C-HiDeNN p=2`: `-1.72%` (`238 iters`, `0.71s`).
+  - `ν=0.499`: `10×2×2` `standard 0.1476 → B-bar 0.4348 (2.95×) / Q1M6 0.4803 mm (3.25×)`; `10×3×3` `C-HiDeNN-PCG -24.63%` (`600 iters 미수렴, res=1.12`).
+  - Euler 기둥 `300×20×10`: `Hex8 Q1M6 λ₁=3.22802 vs 3.19848 (0.923% 오차)`, `M2=12.863, M3=29.207, M4=81.993`, `Tet10 < 3%`, 3D 고정단 포아송 횡압축 반전(`λ=+55,094`, `reverse=-3.228019`).
+- **HiDeNN 5대 차기 개선 과제 (`v3.39.0` 후보)**: ① `p`-Multigrid (`C-HiDeNN p=2 → p=1 GMG/Warp/PARDISO`), ② 1D 분리형 `B-bar` (`ν=0.499` 잠김·미수렴 해소), ③ `n=2` 얇은 축 패치 활성화 + `solid-void` 재료 인식 패치 클리핑, ④ `Tet10`/`Hex8 Q1M6` `r`-adaptivity (`dC/dX`), ⑤ 동적/좌굴 `C-HiDeNN` 일관질량·행렬-프리 `K_G` 연동.
+- **검증**: 신규 **`4 passed in 68.90s`**, 전체 CPU 회귀 **`284 passed, 4 deselected in 501.33s`** (`42`개 모듈), `ruff 0`, `JS_OK`, `BOM_FILES: 0`.

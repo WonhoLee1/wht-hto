@@ -13,7 +13,7 @@
       <div class="brand-mark">WH</div>
       <h1>WHT-HTO Studio <span style="font-weight:500;color:var(--accent);font-size:11px">v4.7</span></h1>
       <span id="backendStatusBadge" class="badge INFO" style="font-size:9.5px;white-space:nowrap">연결 확인 중...</span>
-      <span class="brand-sub">v3.37.0 · Tet10·Tet4 / ITD / Voxel · Kratos 0/1 Auto-Verify · ASME Mesh Convergence</span>
+      <span class="brand-sub">v3.38.0 · Tet10·Q1M6·B-bar · Linear Buckling · Kratos 0/1 Verify · ASME GCI</span>
     </div>
     <div class="toolbar-group">
       <button class="tb-btn" id="btnViewXY" type="button" title="XY 평면 뷰 (단축키 1)">XY</button>
@@ -109,11 +109,20 @@
               <option value="voxel">0/1 계단 복셀 메쉬 (기준선 비교)</option>
             </select>
           </div>
+          <div class="mt6">
+            <label title="헥사(H8) 요소 정식화: 굽힘 전단잠김 및 비압축 체적잠김 해소">Hex8 요소 정식화 (잠김 해소)</label>
+            <select id="hexFormulation">
+              <option value="standard" selected>표준 Q1 H8 (기본 · 고속)</option>
+              <option value="q1m6">Q1M6 비적합모드 (굽힘·체적 잠김 해소)</option>
+              <option value="b_bar">B-bar (Hughes 1980 · 비압축 체적잠김 해소)</option>
+            </select>
+          </div>
           <div id="meshInfo" class="info-pill"><span>계산 중...</span></div>
           <div id="meshCost" class="hint mt4"></div>
           <div id="meshWarn" class="warn-banner"></div>
           <button class="ghost mt6" id="btnApplyMesh" type="button">👁 복셀 메시 프리뷰 갱신</button>
           <button class="ghost mt4" id="btnMeshConvergence" type="button" title="Coarse → Medium → Fine 3단계 실측 h-Refinement 및 ASME GCI 수렴성 검사">📏 메쉬 수렴성 체크 (3단계 h-Refinement)</button>
+          <button class="ghost mt4" id="btnBuckling" type="button" title="선형 탄성 좌굴 해석: (K + λ K_G)φ = 0 고유치 및 1차 좌굴 모드 표시">⚡ 선형 좌굴 해석 (λ_cr)</button>
         </div>
 
         <div class="card">
@@ -813,6 +822,7 @@
           </div>
           <div id="advisoryList" class="advisory-list" style="margin-top:6px"></div>
           <div id="meshConvCard" class="advisory-list" style="display:none;margin-top:6px"></div>
+          <div id="bucklingCard" class="advisory-list" style="display:none;margin-top:6px"></div>
         </div>
 
         <div class="bottom-pane">

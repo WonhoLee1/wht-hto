@@ -1073,6 +1073,7 @@ def run_standalone_analysis(
     damping_zeta: float = 0.03,
     n_modes: int = 6,
     load_element_indices: list[int] | None = None,
+    hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard",
 ) -> dict[str, Any]:
     """Execute one standalone static or dynamic structural FE analysis (no topology optimization).
 
@@ -1313,6 +1314,7 @@ def run_standalone_analysis(
     preset, prob = build_problem_from_preset(
         model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3,
         nx=nx, ny=ny, nz=nz, mesh_mode=eff_mesh, n_sub=n_sub,  # type: ignore[arg-type]
+        hex_formulation=hex_formulation,
     )
     cad_overlay = build_cad_overlay_payload(stl_p) if stl_p is not None else None
     cad_vol_mm3 = float(cad_overlay["cad_vol_mm3"]) if cad_overlay is not None else None
@@ -1345,6 +1347,7 @@ def run_standalone_analysis(
         td = CHiDeNNTDSolver3D(
             nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
             E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn),
+            hex_formulation=hex_formulation,
         )
         _td_preset_map = {
             "base": "track_a_td_base",
@@ -1503,6 +1506,7 @@ def run_standalone_analysis(
             "k_mem_mb": round(max_k_mem, 3),
             "n_loadcases": len(cases),
             "mesh_mode": eff_mesh,
+            "hex_formulation": ("standard" if eff_key.startswith("track_a_td") else hex_formulation),
             "pgd_preset": (pgd_preset if eff_key.startswith("track_a_td") else None),
             "use_chidenn": bool(use_chidenn and eff_key != "track_fem"),
         }
@@ -1624,6 +1628,7 @@ def run_analysis_comparison(
     profiles_dir: str | Path | None = None,
     damping_zeta: float = 0.03,
     n_modes: int = 6,
+    hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard",
 ) -> dict[str, Any]:
     """Compare structural analysis algorithms in ``vs_fem``, ``pair_ab``, or ``cross_mesh`` mode.
 
@@ -1721,6 +1726,7 @@ def run_analysis_comparison(
             preset, prob = build_problem_from_preset(
                 model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3,
                 nx=nx, ny=ny, nz=nz, mesh_mode=m_mode, n_sub=n_sub,  # type: ignore[arg-type]
+                hex_formulation=hex_formulation,
             )
             preset_ref = preset
             mesh = prob.mesh
@@ -1735,6 +1741,7 @@ def run_analysis_comparison(
                 CHiDeNNTDSolver3D(
                     nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
                     E0=mesh.E0, nu=mesh.nu, use_chidenn=False,
+                    hex_formulation=hex_formulation,
                 )
                 if analysis_type == "static"
                 else None
@@ -2142,3 +2149,201 @@ def run_analysis_comparison(
         else:
             out["diff_viewer_payload"] = None
     return out
+
+
+def run_standalone_buckling(
+    model_id: str = "A01",
+    *,
+    mesh_mode: MeshMode = "auto",
+    hex_formulation: Literal["standard", "b_bar", "q1m6"] = "q1m6",
+    n_sub: int = 2,
+    E_mpa: float = 70_000.0,
+    nu: float = 0.33,
+    density_kg_m3: float = 2_700.0,
+    nx: int | None = None,
+    ny: int | None = None,
+    nz: int | None = None,
+    load_scale: float = 1.0,
+    force_N: tuple[float, float, float] | None = None,
+    moment_Nmm: tuple[float, float, float] | None = None,
+    n_modes: int = 6,
+) -> dict[str, Any]:
+    """Run standalone 3D linear elastic buckling analysis and return Studio viewer payload.
+
+    Supports ``tet10`` / ``tet4`` (Gmsh CAD meshes) and ``itd_hex`` / ``voxel``
+    (with ``hex_formulation="standard"|"b_bar"|"q1m6"``). Returns buckling load factors,
+    eigenpair residuals, pre-buckling metrics, and the 1st buckling mode shape ready for
+    interactive 3D deformation display in WHT-HTO Studio.
+    """
+    from wht_hto.solvers.buckling_solver import (
+        solve_linear_buckling_structured,
+        solve_linear_buckling_unstructured,
+    )
+
+    stl_p, _ = _resolve_preset_cad_files(model_id)
+    if mesh_mode == "auto":
+        eff_mesh = "itd_hex" if stl_p is not None else "voxel"
+    else:
+        eff_mesh = mesh_mode
+
+    if eff_mesh in ("tet4", "tet10"):
+        if stl_p is None:
+            raise ValueError(f"Model {model_id!r} has no CAD surface mesh for Gmsh {eff_mesh.upper()} buckling.")
+        preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol = build_tet_problem_from_preset(
+            model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz,
+            cell_type=eff_mesh,  # type: ignore[arg-type]
+        )
+        fv = np.asarray(force_N if force_N is not None else preset.default_force_N, dtype=np.float64) * float(load_scale)
+        mv = np.asarray(moment_Nmm if moment_Nmm is not None else preset.default_moment_Nmm, dtype=np.float64) * float(load_scale)
+        ld_arr = np.asarray(load_nodes, dtype=np.int64)
+        f_rbe = distribute_6dof_rbe_load(tet_mesh.coords, ld_arr, fv, mv)
+        f_glob = np.zeros(tet_mesh.n_dof, dtype=np.float64)
+        for idx_n, nd in enumerate(ld_arr):
+            f_glob[3 * int(nd) : 3 * int(nd) + 3] += f_rbe[idx_n]
+        fd = np.sort(np.unique(np.concatenate([3 * np.asarray(fixed_nodes, dtype=np.int64) + c for c in range(3)])))
+        buck = solve_linear_buckling_unstructured(tet_mesh, f_glob, fd, n_modes=n_modes)
+        mode1 = buck.mode_shapes_glob[:, 0] if buck.mode_shapes_glob.shape[1] > 0 else buck.pre_buckling_disp_glob
+        u_mag_n = np.linalg.norm(mode1.reshape(tet_mesh.n_nodes, 3), axis=1)
+        disp_el = np.mean(u_mag_n[tet_mesh.conn], axis=1)
+        mesh_vol = float(np.sum(tet_mesh.elem_volumes))
+        vol_err_pct = round(abs(mesh_vol - cad_vol) / max(abs(cad_vol), 1e-12) * 100.0, 3)
+        metrics = {
+            "mass_g": round(mesh_vol * (tet_mesh.rho_mat * 1e6), 1),
+            "mesh_vol_mm3": round(mesh_vol, 1),
+            "cad_vol_mm3": round(cad_vol, 1),
+            "vol_err_pct": vol_err_pct,
+            "n_cut_cells": 0,
+            "max_disp_mm": round(buck.pre_buckling_max_disp_mm, 6),
+            "vm_max_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+            "vm_p99_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+            "vm_gp_max_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+            "vm_gp_p99_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+            "compliance_Nmm": round(buck.pre_buckling_compliance_Nmm, 4),
+            "final_compliance_Nmm": round(buck.pre_buckling_compliance_Nmm, 4),
+            "f1_hz": None,
+            "daf": None,
+            "bc_leakage": 0.0,
+            "k_mem_mb": round(buck.k_mem_mb, 3),
+            "critical_load_factor": (
+                None if buck.critical_load_factor is None else round(buck.critical_load_factor, 5)
+            ),
+        }
+        s_info = {
+            "effective_solver": f"선형 좌굴 ({eff_mesh.upper()})",
+            "effective_solver_key": "linear_buckling",
+            "direct_backend": buck.direct_backend,
+            "optimizer": "eigen_buckling",
+            "elapsed_s": round(buck.elapsed_s, 4),
+            "k_mem_mb": round(buck.k_mem_mb, 3),
+            "mesh_mode": eff_mesh,
+            "hex_formulation": "n/a",
+        }
+        lam_txt = (
+            f"λ₁={buck.critical_load_factor:.4f}"
+            if buck.critical_load_factor is not None
+            else "인장 안정 (양의 좌굴 모드 없음)"
+        )
+        audits = _build_audit_5(
+            label=f"선형 좌굴 ({eff_mesh.upper()})",
+            max_disp_mm=buck.pre_buckling_max_disp_mm,
+            vm_p99_mpa=buck.pre_buckling_vm_gp_max_mpa,
+            bc_leakage=0.0,
+            k_mem_mb=buck.k_mem_mb,
+            extra_note=lam_txt,
+        )
+        arrows = [{"origin": list(origin), "force": [float(v) for v in fv], "moment": [float(v) for v in mv], "label": "Buckling Load"}]
+        vp = _build_tet4_analysis_viewer_payload(
+            tet_mesh, fixed_nodes, load_nodes, origin, arrows,
+            disp_el, disp_el, disp_el,
+            {"id": preset.id, "name": f"{preset.name} ({eff_mesh.upper()} · 선형 좌굴 모드 1)", "nx": nx or preset.nx, "ny": ny or preset.ny, "nz": nz or preset.nz},
+            metrics, s_info, audits, cad_vol_mm3=cad_vol,
+            analysis_type="buckling_analysis", node_disp=mode1,
+        )
+        return {"buckling": buck.to_dict(), "viewer_payload": vp}
+
+    preset, prob = build_problem_from_preset(
+        model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3,
+        nx=nx, ny=ny, nz=nz, mesh_mode=eff_mesh, n_sub=n_sub,  # type: ignore[arg-type]
+        hex_formulation=hex_formulation,
+    )
+    cad_overlay = build_cad_overlay_payload(stl_p) if stl_p is not None else None
+    cad_vol_mm3 = float(cad_overlay["cad_vol_mm3"]) if cad_overlay is not None else None
+    mesh = prob.mesh
+    fixed_nodes = np.asarray(prob.fixed_nodes, dtype=np.int64)
+    load_nodes = np.asarray(prob.load_nodes, dtype=np.int64)
+    fd = np.sort(np.unique(np.concatenate([3 * fixed_nodes + c for c in range(3)])))
+    b_rbe = _build_rbe_basis_6(mesh, load_nodes)
+    fv = np.asarray(force_N if force_N is not None else preset.default_force_N, dtype=np.float64) * float(load_scale)
+    mv = np.asarray(moment_Nmm if moment_Nmm is not None else preset.default_moment_Nmm, dtype=np.float64) * float(load_scale)
+    f_glob = b_rbe @ np.concatenate([fv, mv])
+    _, _, _, evf_act = _prepare_hex_stiffness_fields(mesh, prob.void_mask, prob.elem_vol_frac)
+
+    buck = solve_linear_buckling_structured(
+        mesh,
+        f_glob,
+        fd,
+        elem_vol_frac=evf_act,
+        void_mask=prob.void_mask,
+        n_modes=n_modes,
+    )
+    mode1 = buck.mode_shapes_glob[:, 0] if buck.mode_shapes_glob.shape[1] > 0 else buck.pre_buckling_disp_glob
+    u_mag_n = np.linalg.norm(mode1.reshape(mesh.n_nodes, 3), axis=1)
+    disp_el = np.mean(u_mag_n[mesh.conn], axis=1)
+    act_mask = ~prob.void_mask.ravel()
+    mesh_vol = float(np.sum(evf_act.ravel()[act_mask]) * mesh.elem_vol) if evf_act is not None else float(np.sum(act_mask) * mesh.elem_vol)
+    ref_vol = cad_vol_mm3 if cad_vol_mm3 is not None else mesh_vol
+    vol_err_pct = round(abs(mesh_vol - ref_vol) / max(abs(ref_vol), 1e-12) * 100.0, 3)
+    metrics = {
+        "mass_g": round(mesh_vol * (mesh.rho_mat * 1e6), 1),
+        "mesh_vol_mm3": round(mesh_vol, 1),
+        "cad_vol_mm3": round(ref_vol, 1),
+        "vol_err_pct": vol_err_pct,
+        "n_cut_cells": int(np.sum((evf_act.ravel() > 1e-4) & (evf_act.ravel() < 0.9999))) if evf_act is not None else 0,
+        "max_disp_mm": round(buck.pre_buckling_max_disp_mm, 6),
+        "vm_max_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+        "vm_p99_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+        "vm_gp_max_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+        "vm_gp_p99_mpa": round(buck.pre_buckling_vm_gp_max_mpa, 4),
+        "compliance_Nmm": round(buck.pre_buckling_compliance_Nmm, 4),
+        "final_compliance_Nmm": round(buck.pre_buckling_compliance_Nmm, 4),
+        "f1_hz": None,
+        "daf": None,
+        "bc_leakage": 0.0,
+        "k_mem_mb": round(buck.k_mem_mb, 3),
+        "critical_load_factor": (
+            None if buck.critical_load_factor is None else round(buck.critical_load_factor, 5)
+        ),
+    }
+    s_info = {
+        "effective_solver": f"선형 좌굴 ({eff_mesh} · {hex_formulation})",
+        "effective_solver_key": "linear_buckling",
+        "direct_backend": buck.direct_backend,
+        "optimizer": "eigen_buckling",
+        "elapsed_s": round(buck.elapsed_s, 4),
+        "k_mem_mb": round(buck.k_mem_mb, 3),
+        "mesh_mode": eff_mesh,
+        "hex_formulation": hex_formulation,
+    }
+    lam_txt = (
+        f"λ₁={buck.critical_load_factor:.4f}"
+        if buck.critical_load_factor is not None
+        else "인장 안정 (양의 좌굴 모드 없음)"
+    )
+    audits = _build_audit_5(
+        label=f"선형 좌굴 ({hex_formulation})",
+        max_disp_mm=buck.pre_buckling_max_disp_mm,
+        vm_p99_mpa=buck.pre_buckling_vm_gp_max_mpa,
+        bc_leakage=0.0,
+        k_mem_mb=buck.k_mem_mb,
+        extra_note=lam_txt,
+    )
+    arrows = [{"origin": list(prob.arrow_origin), "force": [float(v) for v in fv], "moment": [float(v) for v in mv], "label": "Buckling Load"}]
+    vp = _build_analysis_viewer_payload(
+        mesh, prob.void_mask, prob.non_design_mask, fixed_nodes, load_nodes,
+        prob.arrow_origin, arrows, disp_el, disp_el, disp_el,
+        {"id": preset.id, "name": f"{preset.name} ({_MESH_BADGES.get(eff_mesh, eff_mesh)} · {hex_formulation} · 좌굴 모드 1)", "nx": mesh.nx, "ny": mesh.ny, "nz": mesh.nz},
+        metrics, s_info, audits,
+        analysis_type="buckling_analysis", elem_vol_frac=evf_act, cad_overlay=cad_overlay, mesh_mode=eff_mesh,
+        u_elem_vec=_element_disp_vectors(mesh, mode1), u_glob=mode1,
+    )
+    return {"buckling": buck.to_dict(), "viewer_payload": vp}

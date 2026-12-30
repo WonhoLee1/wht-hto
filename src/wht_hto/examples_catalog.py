@@ -619,6 +619,7 @@ def build_problem_from_preset(
     nz: int | None = None,
     mesh_mode: MeshMode = "auto",
     n_sub: int = 2,
+    hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard",
 ) -> tuple[ModelPreset, DesignProblem]:
     """Instantiate a ready-to-configure `DesignProblem` from a preset, CAD analysis model, or uploaded CAD."""
     with _UPLOADED_CADS_LOCK:
@@ -653,6 +654,14 @@ def build_problem_from_preset(
         )
         if mesh_mode == "voxel":
             prob.elem_vol_frac = None
+        if hex_formulation != "standard":
+            m0 = prob.mesh
+            prob.mesh = StructuredHexMesh3D(
+                nx=m0.nx, ny=m0.ny, nz=m0.nz,
+                Lx=m0.Lx, Ly=m0.Ly, Lz=m0.Lz,
+                E0=m0.E0, nu=m0.nu, rho_mat=m0.rho_mat,
+                e_min_ratio=m0.e_min_ratio, hex_formulation=hex_formulation,
+            )
         return eff_preset, prob
     if eff_preset.cad_path is not None and (_REPO_ROOT / eff_preset.cad_path).exists():
         stl_p = (_REPO_ROOT / eff_preset.cad_path).resolve()
@@ -681,6 +690,12 @@ def build_problem_from_preset(
         nd_mask = (mesh.elements_touching_nodes(fixed_nodes) | mesh.elements_touching_nodes(load_nodes)).reshape(
             mesh.nx, mesh.ny, mesh.nz
         ) & (~void_mask)
+        mesh = StructuredHexMesh3D(
+            nx=mesh.nx, ny=mesh.ny, nz=mesh.nz,
+            Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
+            E0=mesh.E0, nu=mesh.nu, rho_mat=mesh.rho_mat,
+            e_min_ratio=mesh.e_min_ratio, hex_formulation=hex_formulation,
+        ) if hex_formulation != "standard" else mesh
         prob = DesignProblem(
             mesh=mesh,
             void_mask=void_mask,
@@ -705,12 +720,21 @@ def build_problem_from_preset(
             r_sleeve=rs_safe,
             material=MaterialConfig(E_mpa=float(E_mpa), nu=float(nu), density_kg_m3=float(density_kg_m3)),
         )
+        if hex_formulation != "standard":
+            m0 = prob.mesh
+            prob.mesh = StructuredHexMesh3D(
+                nx=m0.nx, ny=m0.ny, nz=m0.nz,
+                Lx=m0.Lx, Ly=m0.Ly, Lz=m0.Lz,
+                E0=m0.E0, nu=m0.nu, rho_mat=m0.rho_mat,
+                e_min_ratio=m0.e_min_ratio, hex_formulation=hex_formulation,
+            )
         return eff_preset, prob
 
     mesh = StructuredHexMesh3D(
         nx=nx_eff, ny=ny_eff, nz=nz_eff,
         Lx=eff_preset.Lx, Ly=eff_preset.Ly, Lz=eff_preset.Lz,
         E0=float(E_mpa), nu=float(nu), rho_mat=float(density_kg_m3) * 1e-12,
+        hex_formulation=hex_formulation,
     )
     void_mask = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=bool)
     non_design = np.zeros((mesh.nx, mesh.ny, mesh.nz), dtype=bool)

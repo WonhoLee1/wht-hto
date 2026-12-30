@@ -1578,7 +1578,13 @@ class CHiDeNNTDSolver3D:
         p_order: int = 2,
         s_patch: int = 1,
         a_dilation: float = 2.5,
+        hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard",
     ) -> None:
+        if hex_formulation not in ("standard", "b_bar", "q1m6"):
+            raise ValueError(
+                f"hex_formulation must be one of ('standard', 'b_bar', 'q1m6'), got {hex_formulation!r}."
+            )
+        self.hex_formulation: Literal["standard", "b_bar", "q1m6"] = hex_formulation
         self.nx, self.ny, self.nz = nx, ny, nz
         self.nnx, self.nny, self.nnz = nx + 1, ny + 1, nz + 1
         self.n_nodes = self.nnx * self.nny * self.nnz
@@ -1632,31 +1638,49 @@ class CHiDeNNTDSolver3D:
         self._ke_h8_24: np.ndarray | None = None
         self._edofs_h8: np.ndarray | None = None
         if not any(self.use_chidenn_axes):
-            mx0, dx0, sx0 = self.bx["Me"][0], self.bx["De"][0], self.bx["Se"][0]
-            my0, dy0, sy0 = self.by["Me"][0], self.by["De"][0], self.by["Se"][0]
-            mz0, dz0, sz0 = self.bz["Me"][0], self.bz["De"][0], self.bz["Se"][0]
-            ke = np.zeros((24, 24), dtype=np.float64)
-            c11, lam, mu = self.c11_unit, self.lam_unit, self.mu_unit
-            # Local node ordering (i, j, k) -> idx = 4*i + 2*j + k, dof = 3*idx + comp
-            def _kron3(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
-                return np.kron(np.kron(A, B), C)
+            if self.hex_formulation in ("b_bar", "q1m6"):
+                from wht_hto.geometry.mesh_model import (
+                    unit_h8_b_bar_stiffness_and_stress,
+                    unit_h8_q1m6_stiffness_and_stress,
+                )
 
-            k_smm = _kron3(sx0, my0, mz0)
-            k_msm = _kron3(mx0, sy0, mz0)
-            k_mms = _kron3(mx0, my0, sz0)
-            d_01 = lam * _kron3(dx0.T, dy0, mz0) + mu * _kron3(dx0, dy0.T, mz0)
-            d_02 = lam * _kron3(dx0.T, my0, dz0) + mu * _kron3(dx0, my0, dz0.T)
-            d_12 = lam * _kron3(mx0, dy0.T, dz0) + mu * _kron3(mx0, dy0, dz0.T)
-            ke[0::3, 0::3] = c11 * k_smm + mu * k_msm + mu * k_mms
-            ke[1::3, 1::3] = mu * k_smm + c11 * k_msm + mu * k_mms
-            ke[2::3, 2::3] = mu * k_smm + mu * k_msm + c11 * k_mms
-            ke[0::3, 1::3] = d_01
-            ke[1::3, 0::3] = d_01.T
-            ke[0::3, 2::3] = d_02
-            ke[2::3, 0::3] = d_02.T
-            ke[1::3, 2::3] = d_12
-            ke[2::3, 1::3] = d_12.T
-            self._ke_h8_24 = 0.5 * (ke + ke.T)
+                dx_e, dy_e, dz_e = Lx / nx, Ly / ny, Lz / nz
+                if self.hex_formulation == "b_bar":
+                    ke_ccw, _, _ = unit_h8_b_bar_stiffness_and_stress(dx_e, dy_e, dz_e, 1.0, nu)
+                else:
+                    ke_ccw, _, _ = unit_h8_q1m6_stiffness_and_stress(dx_e, dy_e, dz_e, 1.0, nu)
+                # Permute CCW H8 ordering to lexicographic 4*i + 2*j + k ordering
+                node_perm = (0, 4, 3, 7, 1, 5, 2, 6)
+                dof_perm = np.array([3 * p + c for p in node_perm for c in range(3)], dtype=np.int64)
+                ke_lex = ke_ccw[np.ix_(dof_perm, dof_perm)]
+                self._ke_h8_24 = 0.5 * (ke_lex + ke_lex.T)
+            else:
+                mx0, dx0, sx0 = self.bx["Me"][0], self.bx["De"][0], self.bx["Se"][0]
+                my0, dy0, sy0 = self.by["Me"][0], self.by["De"][0], self.by["Se"][0]
+                mz0, dz0, sz0 = self.bz["Me"][0], self.bz["De"][0], self.bz["Se"][0]
+                ke = np.zeros((24, 24), dtype=np.float64)
+                c11, lam, mu = self.c11_unit, self.lam_unit, self.mu_unit
+
+                # Local node ordering (i, j, k) -> idx = 4*i + 2*j + k, dof = 3*idx + comp
+                def _kron3(A: np.ndarray, B: np.ndarray, C: np.ndarray) -> np.ndarray:
+                    return np.kron(np.kron(A, B), C)
+
+                k_smm = _kron3(sx0, my0, mz0)
+                k_msm = _kron3(mx0, sy0, mz0)
+                k_mms = _kron3(mx0, my0, sz0)
+                d_01 = lam * _kron3(dx0.T, dy0, mz0) + mu * _kron3(dx0, dy0.T, mz0)
+                d_02 = lam * _kron3(dx0.T, my0, dz0) + mu * _kron3(dx0, my0, dz0.T)
+                d_12 = lam * _kron3(mx0, dy0.T, dz0) + mu * _kron3(mx0, dy0, dz0.T)
+                ke[0::3, 0::3] = c11 * k_smm + mu * k_msm + mu * k_mms
+                ke[1::3, 1::3] = mu * k_smm + c11 * k_msm + mu * k_mms
+                ke[2::3, 2::3] = mu * k_smm + mu * k_msm + c11 * k_mms
+                ke[0::3, 1::3] = d_01
+                ke[1::3, 0::3] = d_01.T
+                ke[0::3, 2::3] = d_02
+                ke[2::3, 0::3] = d_02.T
+                ke[1::3, 2::3] = d_12
+                ke[2::3, 1::3] = d_12.T
+                self._ke_h8_24 = 0.5 * (ke + ke.T)
             self._edofs_h8 = np.empty((self.n_elems, 24), dtype=np.int32)
             n_flat = node_ids.reshape(self.n_elems, 8)
             for a in range(8):

@@ -723,6 +723,62 @@ class OptimizationResult:
             verdict=verdict,
         )
 
+    def check_buckling(
+        self,
+        *,
+        n_modes: int = 4,
+        material_mode: Literal["binary", "simp"] = "binary",
+        solid_threshold: float = 0.45,
+        force_glob: np.ndarray | None = None,
+        penal: float = 3.0,
+        use_cleaned_rho: bool = True,
+    ) -> Any:
+        """Run 3D linear elastic buckling check on the optimized topology design in FP64.
+
+        Uses Ferrari-Sigmund zero-void-stress interpolation so void regions cannot generate
+        spurious buckling modes.
+
+        Args:
+            n_modes: Maximum number of positive buckling modes to compute.
+            material_mode: ``"binary"`` (thresholded 0/1 design) or ``"simp"`` (continuous density).
+            solid_threshold: Density threshold used when ``material_mode="binary"``.
+            force_glob: Optional explicit global nodal force vector ``(mesh.n_dof,)`` (N).
+                Defaults to ``self.representative_force_glob``.
+            penal: SIMP stiffness penalization exponent for ``material_mode="simp"``.
+            use_cleaned_rho: Evaluate ``cleaned_rho_3d`` (True) or raw ``rho_3d`` (False).
+
+        Returns:
+            :class:`wht_hto.solvers.buckling_solver.LinearBucklingResult`.
+        """
+        from wht_hto.solvers.buckling_solver import solve_linear_buckling_structured
+
+        f_eval = force_glob if force_glob is not None else self.representative_force_glob
+        if f_eval is None:
+            raise ValueError(
+                "No representative force vector available for buckling check; pass force_glob explicitly."
+            )
+        fd = (
+            self.fixed_dofs
+            if (self.fixed_dofs is not None and self.fixed_dofs.size > 0)
+            else np.sort(np.unique(np.concatenate([3 * np.asarray(self.fixed_nodes, dtype=np.int64) + c for c in range(3)])))
+        )
+        rho_base = self.cleaned_rho_3d if use_cleaned_rho else self.rho_3d
+        if material_mode == "binary":
+            rho_eval = np.where((rho_base >= float(solid_threshold)) & (~self.void_mask), 1.0, 0.0)
+            eff_penal = 1.0
+        else:
+            rho_eval = np.where(self.void_mask, 0.0, rho_base)
+            eff_penal = float(penal)
+        return solve_linear_buckling_structured(
+            self.mesh,
+            f_eval,
+            fd,
+            rho_field=rho_eval,
+            penal=eff_penal,
+            void_mask=self.void_mask,
+            n_modes=n_modes,
+        )
+
     def plot_3d(
         self,
         save_path: str | Path | None = None,

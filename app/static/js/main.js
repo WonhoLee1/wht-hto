@@ -13,6 +13,7 @@ import {
   fetchWizardRecommendation,
   getExportUrl,
   runAnalysisCompare,
+  runBucklingAnalysis,
   runMeshConvergence,
   runParametricSweep,
   runStandaloneAnalysis,
@@ -1940,6 +1941,7 @@ if ($("btnAnalyze")) {
         model_id: p.model_id,
         analysis_type: p.analysis_type,
         mesh_mode: $("meshMode")?.value || "auto",
+        hex_formulation: $("hexFormulation")?.value || "standard",
         n_sub: 2,
         E_mpa: p.E_mpa,
         nu: p.nu,
@@ -2101,6 +2103,78 @@ function renderMeshConvergenceCard(rep) {
     + `<tbody>${rowsHtml}</tbody></table>`
     + `<div style="font-size:9.5px;opacity:.9">Δu₂₁=${Number(rep.delta_disp_21_pct).toFixed(2)}% · ΔC₂₁=${Number(rep.delta_c_21_pct).toFixed(2)}% · ${escapeHtml(pTxt)} · ${escapeHtml(gciTxt)}${escapeHtml(extTxt)} (${rep.total_elapsed_s}s)</div>`
     + `<div style="font-size:9.5px;opacity:.8;margin-top:2px">${escapeHtml(rep.recommendation || "")}</div>`;
+}
+
+function renderBucklingCard(buck) {
+  const card = $("bucklingCard");
+  if (!card || !buck) return;
+  card.style.display = "block";
+  const lam1 = buck.critical_load_factor;
+  const rev1 = (buck.reverse_load_factors && buck.reverse_load_factors.length > 0) ? buck.reverse_load_factors[0] : null;
+  const cls = lam1 === null ? "PASS" : (lam1 >= 1.5 ? "PASS" : (lam1 >= 1.0 ? "WARN" : "FAIL"));
+  const badgeTxt = lam1 === null ? "STABLE" : (lam1 >= 1.5 ? `λ₁=${Number(lam1).toFixed(3)}` : `λ₁=${Number(lam1).toFixed(3)}`);
+  const modesHtml = (buck.buckling_load_factors || []).slice(0, 6).map((lv, idx) => {
+    const res = buck.mode_residuals && buck.mode_residuals[idx] !== undefined ? buck.mode_residuals[idx] : 0;
+    return `<tr><td>M${idx + 1}</td><td style="text-align:right"><b>${Number(lv).toFixed(4)}</b></td><td style="text-align:right">${Number(res).toExponential(1)}</td></tr>`;
+  }).join("");
+  const revTxt = rev1 !== null ? ` · 역하중 λ_rev=${Number(rev1).toFixed(3)}` : "";
+  card.innerHTML =
+    `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">`
+    + `<b style="font-size:10.5px">⚡ 선형 좌굴 (${escapeHtml(buck.mesh_type)} · ${escapeHtml(buck.hex_formulation)})</b>`
+    + `<span class="badge ${cls}">${escapeHtml(badgeTxt)}</span></div>`
+    + (modesHtml
+      ? `<table style="width:100%;font-size:9.5px;border-collapse:collapse;margin-bottom:3px">`
+        + `<thead><tr style="opacity:.75"><th style="text-align:left">모드</th><th style="text-align:right">좌굴 계수 λ</th><th style="text-align:right">잔차</th></tr></thead>`
+        + `<tbody>${modesHtml}</tbody></table>`
+      : `<div style="font-size:9.5px;opacity:.9">양의 방향 좌굴 모드 없음 (인장 안정 상태)</div>`)
+    + `<div style="font-size:9.5px;opacity:.85">좌굴 전 |u|=${Number(buck.pre_buckling_max_disp_mm).toFixed(5)} mm · σ_GP=${Number(buck.pre_buckling_vm_gp_max_mpa).toFixed(2)} MPa${escapeHtml(revTxt)} (${buck.elapsed_s}s)</div>`;
+}
+
+if ($("btnBuckling")) {
+  $("btnBuckling").onclick = async () => {
+    if (state.running) {
+      showToast("다른 작업이 실행 중입니다.", "warn");
+      return;
+    }
+    const btn = $("btnBuckling");
+    const dims = getMeshDims();
+    state.running = true;
+    btn.disabled = true;
+    btn.textContent = "좌굴 해석 중...";
+    try {
+      const data = await runBucklingAnalysis({
+        model_id: state.activeModelId || "A01",
+        mesh_mode: $("meshMode")?.value || "auto",
+        hex_formulation: $("hexFormulation")?.value || "q1m6",
+        nx: Math.max(3, Math.min(40, dims.nx)),
+        ny: Math.max(2, Math.min(18, dims.ny)),
+        nz: Math.max(2, Math.min(24, dims.nz)),
+        E_mpa: +(parseFloat($("eMpa")?.value) || 70000),
+        nu: +(parseFloat($("nuVal")?.value) || 0.33),
+        density_kg_m3: +(parseFloat($("rhoKg")?.value) || 2700),
+        load_scale: +(parseFloat($("staticLoadScale")?.value) || 1.0),
+        n_modes: 6,
+      });
+      renderBucklingCard(data.buckling);
+      if (data.viewer_payload) {
+        applyStandaloneAnalysisResult(data.viewer_payload);
+      }
+      const lam1 = data.buckling?.critical_load_factor;
+      showToast(
+        lam1 !== null && lam1 !== undefined
+          ? `선형 좌굴 완료: λ₁=${Number(lam1).toFixed(4)} (${data.buckling.elapsed_s}s)`
+          : `선형 좌굴 완료: 인장 안정 (${data.buckling?.elapsed_s ?? "-"}s)`,
+        lam1 !== null && lam1 < 1.0 ? "warn" : "success",
+        6000,
+      );
+    } catch (err) {
+      showToast(`선형 좌굴 실패: ${err.message}`, "error", 6000);
+    } finally {
+      state.running = false;
+      btn.disabled = false;
+      btn.textContent = "⚡ 선형 좌굴 해석 (λ_cr)";
+    }
+  };
 }
 
 if ($("btnMeshConvergence")) {
@@ -3229,6 +3303,7 @@ function initAnalysisCompareUI(catalogData) {
       analysis_type: isDyn ? "dynamic" : "static",
       compare_mode: mode,
       mesh_mode: $("acMeshMode")?.value || "auto",
+      hex_formulation: $("hexFormulation")?.value || "standard",
       n_sub: 2,
       algorithms: (mode === "vs_fem" || mode === "cross_mesh") ? algos : null,
       algo_a: mode === "pair_ab" ? $("acAlgoA").value : null,
