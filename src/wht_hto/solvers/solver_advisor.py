@@ -42,7 +42,7 @@ from wht_hto.solvers.smart_router import (
     resolve_smart_solver_plan,
 )
 
-MeshType = Literal["structured_h8", "unstructured_tet4", "unstructured_hex8"]
+MeshType = Literal["structured_h8", "unstructured_tet4", "unstructured_tet10", "unstructured_hex8"]
 MatrixType = Literal["spd", "symmetric_indefinite", "nonsymmetric"]
 CandidateStatus = Literal["ready", "roadmap", "installable", "unavailable"]
 MemoryTier = Literal["극저", "초저", "보통", "높음"]

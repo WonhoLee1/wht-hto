@@ -17,6 +17,118 @@ _HEX_XI_N = np.array([-1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0], dtype=np.floa
 _HEX_ET_N = np.array([-1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0], dtype=np.float64)
 _HEX_ZT_N = np.array([-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0], dtype=np.float64)
 
+# 4-point Hammer-Stroud quadrature on reference tetrahedron (degree 2; weights sum to 1/6)
+_TET10_GP4_A: float = (5.0 + 3.0 * math.sqrt(5.0)) / 20.0
+_TET10_GP4_B: float = (5.0 - math.sqrt(5.0)) / 20.0
+_TET10_GP4: tuple[tuple[float, float, float, float], ...] = (
+    (_TET10_GP4_A, _TET10_GP4_B, _TET10_GP4_B, 1.0 / 24.0),
+    (_TET10_GP4_B, _TET10_GP4_A, _TET10_GP4_B, 1.0 / 24.0),
+    (_TET10_GP4_B, _TET10_GP4_B, _TET10_GP4_A, 1.0 / 24.0),
+    (_TET10_GP4_B, _TET10_GP4_B, _TET10_GP4_B, 1.0 / 24.0),
+)
+
+# 11-point Keast degree-4 quadrature on reference tetrahedron (exact for deg <= 4; weights sum to 1/6)
+_KEAST_W1: float = -74.0 / 5625.0
+_KEAST_W2: float = 343.0 / 45000.0
+_KEAST_W3: float = 56.0 / 2250.0
+_KEAST_A2: float = 11.0 / 14.0
+_KEAST_B2: float = 1.0 / 14.0
+_KEAST_S3: float = math.sqrt(5.0 / 14.0)
+_KEAST_A3: float = 0.25 * (1.0 + _KEAST_S3)
+_KEAST_B3: float = 0.25 * (1.0 - _KEAST_S3)
+_TET10_MASS_GP11: tuple[tuple[float, float, float, float], ...] = (
+    (0.25, 0.25, 0.25, _KEAST_W1),
+    (_KEAST_A2, _KEAST_B2, _KEAST_B2, _KEAST_W2),
+    (_KEAST_B2, _KEAST_A2, _KEAST_B2, _KEAST_W2),
+    (_KEAST_B2, _KEAST_B2, _KEAST_A2, _KEAST_W2),
+    (_KEAST_B2, _KEAST_B2, _KEAST_B2, _KEAST_W2),
+    (_KEAST_A3, _KEAST_A3, _KEAST_B3, _KEAST_W3),
+    (_KEAST_A3, _KEAST_B3, _KEAST_A3, _KEAST_W3),
+    (_KEAST_A3, _KEAST_B3, _KEAST_B3, _KEAST_W3),
+    (_KEAST_B3, _KEAST_A3, _KEAST_A3, _KEAST_W3),
+    (_KEAST_B3, _KEAST_A3, _KEAST_B3, _KEAST_W3),
+    (_KEAST_B3, _KEAST_B3, _KEAST_A3, _KEAST_W3),
+)
+
+
+def _tet10_shape_and_derivs(xi: float, et: float, zt: float) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate canonical 10-node quadratic tetrahedron shape functions and local derivatives.
+
+    Canonical node ordering (Kratos ``SmallDisplacementElement3D10N`` / VTK ``24``):
+        corners ``0..3``; edge midnodes ``4=(0,1), 5=(1,2), 6=(2,0), 7=(0,3), 8=(1,3), 9=(2,3)``.
+
+    Args:
+        xi: Reference coordinate ``L1``.
+        et: Reference coordinate ``L2``.
+        zt: Reference coordinate ``L3``.
+
+    Returns:
+        Tuple ``(N, dN_dxi)`` with shapes ``(10,)`` and ``(3, 10)`` in FP64.
+    """
+    l0 = 1.0 - xi - et - zt
+    l1, l2, l3 = xi, et, zt
+    n_vec = np.array(
+        [
+            l0 * (2.0 * l0 - 1.0),
+            l1 * (2.0 * l1 - 1.0),
+            l2 * (2.0 * l2 - 1.0),
+            l3 * (2.0 * l3 - 1.0),
+            4.0 * l0 * l1,
+            4.0 * l1 * l2,
+            4.0 * l2 * l0,
+            4.0 * l0 * l3,
+            4.0 * l1 * l3,
+            4.0 * l2 * l3,
+        ],
+        dtype=np.float64,
+    )
+    dn_dl0 = np.array([4.0 * l0 - 1.0, 0.0, 0.0, 0.0, 4.0 * l1, 0.0, 4.0 * l2, 4.0 * l3, 0.0, 0.0])
+    dn_dl1 = np.array([0.0, 4.0 * l1 - 1.0, 0.0, 0.0, 4.0 * l0, 4.0 * l2, 0.0, 0.0, 4.0 * l3, 0.0])
+    dn_dl2 = np.array([0.0, 0.0, 4.0 * l2 - 1.0, 0.0, 0.0, 4.0 * l1, 4.0 * l0, 0.0, 0.0, 4.0 * l3])
+    dn_dl3 = np.array([0.0, 0.0, 0.0, 4.0 * l3 - 1.0, 0.0, 0.0, 0.0, 4.0 * l0, 4.0 * l1, 4.0 * l2])
+    dn_dxi = np.vstack([dn_dl1 - dn_dl0, dn_dl2 - dn_dl0, dn_dl3 - dn_dl0])
+    return n_vec, dn_dxi
+
+
+_TET10_DN_GP4: tuple[np.ndarray, ...] = tuple(_tet10_shape_and_derivs(x, y, z)[1] for x, y, z, _ in _TET10_GP4)
+_TET10_N_DN_MASS11: tuple[tuple[np.ndarray, np.ndarray, float], ...] = tuple(
+    (*_tet10_shape_and_derivs(x, y, z), w) for x, y, z, w in _TET10_MASS_GP11
+)
+
+
+def _tet10_unit_stiffness(xe: np.ndarray, d_unit: np.ndarray) -> np.ndarray:
+    """Exact 4-point Hammer-Stroud 30x30 unit-modulus stiffness matrix for one ``tet10`` (FP64)."""
+    ke = np.zeros((30, 30), dtype=np.float64)
+    for g, dn_dxi in enumerate(_TET10_DN_GP4):
+        jac = dn_dxi @ xe
+        det_j = float(np.linalg.det(jac))
+        if abs(det_j) <= 1e-18:
+            raise ValueError(f"Degenerate Tet10 element with det(J)={det_j:.3e} at GP {g}.")
+        dn_dx = np.linalg.solve(jac, dn_dxi)
+        b_mat = np.zeros((6, 30), dtype=np.float64)
+        for a in range(10):
+            b_mat[0, 3 * a + 0] = dn_dx[0, a]
+            b_mat[1, 3 * a + 1] = dn_dx[1, a]
+            b_mat[2, 3 * a + 2] = dn_dx[2, a]
+            b_mat[3, 3 * a + 0] = dn_dx[1, a]
+            b_mat[3, 3 * a + 1] = dn_dx[0, a]
+            b_mat[4, 3 * a + 1] = dn_dx[2, a]
+            b_mat[4, 3 * a + 2] = dn_dx[1, a]
+            b_mat[5, 3 * a + 0] = dn_dx[2, a]
+            b_mat[5, 3 * a + 2] = dn_dx[0, a]
+        ke += (b_mat.T @ d_unit @ b_mat) * (abs(det_j) * _TET10_GP4[g][3])
+    return 0.5 * (ke + ke.T)
+
+
+def _tet10_consistent_mass(xe: np.ndarray, rho_mat: float) -> np.ndarray:
+    """Exact 11-point Keast degree-4 SPD consistent mass matrix ``30x30`` for one ``tet10`` (FP64)."""
+    m10 = np.zeros((10, 10), dtype=np.float64)
+    for n_vec, dn_dxi, w in _TET10_N_DN_MASS11:
+        det_j = abs(float(np.linalg.det(dn_dxi @ xe)))
+        m10 += (w * rho_mat * det_j) * np.outer(n_vec, n_vec)
+    m10 = 0.5 * (m10 + m10.T)
+    return np.kron(m10, np.eye(3, dtype=np.float64))
+
 
 def _isotropic_unit_d(nu: float) -> np.ndarray:
     c = 1.0 / ((1.0 + nu) * (1.0 - 2.0 * nu))
@@ -111,7 +223,7 @@ class RAdaptivityResult:
 
 
 class HiDeNNFEMSolver3D(BasePhysicsSolver):
-    """Differentiable unstructured 3D Tet4/Hex8 HiDeNN-FEM solver with FP64 r-adaptivity (`dC/dX`)."""
+    """Differentiable unstructured 3D Tet4/Tet10/Hex8 HiDeNN-FEM solver with FP64 r-adaptivity (`dC/dX`)."""
 
     def __init__(
         self,
@@ -127,7 +239,7 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
         self.n_nodes = mesh.n_nodes
         self.n_elems = mesh.n_elems
         self.n_dof = 3 * mesh.n_nodes
-        self.k_nodes = 4 if mesh.cell_type == "tet4" else 8
+        self.k_nodes = 4 if mesh.cell_type == "tet4" else (10 if mesh.cell_type == "tet10" else 8)
         self.n_edof = 3 * self.k_nodes
 
         fd = np.unique(np.asarray(fixed_dofs, dtype=np.int64).ravel())
@@ -151,6 +263,8 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
             xe = mesh.coords[mesh.conn[e]]
             if mesh.cell_type == "tet4":
                 self.Ke_unit_list[e] = _tet4_unit_stiffness(xe, self.d_unit)
+            elif mesh.cell_type == "tet10":
+                self.Ke_unit_list[e] = _tet10_unit_stiffness(xe, self.d_unit)
             else:
                 self.Ke_unit_list[e] = _hex8_unit_stiffness(xe, self.d_unit)
 
@@ -171,6 +285,63 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
         _, e_el, _ = self._element_moduli(rho_field)
         vals = (e_el[:, None, None] * self.Ke_unit_list).ravel()
         return coo_matrix((vals, (self._rows, self._cols)), shape=(self.n_dof, self.n_dof)).tocsc()
+
+    def assemble_consistent_M(self, rho_field: np.ndarray | None = None) -> csc_matrix:
+        """Assemble global SPD consistent mass matrix ``M`` in FP64 (``tonne``).
+
+        Uses exact 11-point Keast degree-4 quadrature for ``tet10`` (strictly SPD, avoiding
+        negative corner masses from row-sum lumping), exact analytical ``(I + 11^T)/20 * m_e``
+        for ``tet4``, and 2x2x2 Gauss quadrature for ``hex8``.
+
+        Args:
+            rho_field: Optional element density scaling ``(n_elems,)``; defaults to solid ``1.0``.
+
+        Returns:
+            Symmetric positive-definite CSC mass matrix of shape ``(n_dof, n_dof)``.
+        """
+        if rho_field is None:
+            rf = np.ones(self.n_elems, dtype=np.float64)
+        else:
+            rf = np.asarray(rho_field, dtype=np.float64).ravel()
+            if rf.size != self.n_elems:
+                raise ValueError(f"rho_field must have {self.n_elems} elements, got {rf.size}.")
+
+        me_list = np.empty((self.n_elems, self.n_edof, self.n_edof), dtype=np.float64)
+        if self.mesh.cell_type == "tet10":
+            for e in range(self.n_elems):
+                xe = self.mesh.coords[self.mesh.conn[e]]
+                me_list[e] = rf[e] * _tet10_consistent_mass(xe, self.mesh.rho_mat)
+        elif self.mesh.cell_type == "tet4":
+            vols = self.mesh.elem_volumes
+            base4 = (np.eye(4, dtype=np.float64) + 1.0) / 20.0
+            for e in range(self.n_elems):
+                m_e = rf[e] * self.mesh.rho_mat * float(vols[e])
+                me_list[e] = np.kron(m_e * base4, np.eye(3, dtype=np.float64))
+        else:
+            gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
+            n_dn_gp = []
+            for xi in gp:
+                for et in gp:
+                    for zt in gp:
+                        n_v = 0.125 * (1.0 + _HEX_XI_N * xi) * (1.0 + _HEX_ET_N * et) * (1.0 + _HEX_ZT_N * zt)
+                        dn = np.vstack(
+                            [
+                                0.125 * _HEX_XI_N * (1.0 + _HEX_ET_N * et) * (1.0 + _HEX_ZT_N * zt),
+                                0.125 * (1.0 + _HEX_XI_N * xi) * _HEX_ET_N * (1.0 + _HEX_ZT_N * zt),
+                                0.125 * (1.0 + _HEX_XI_N * xi) * (1.0 + _HEX_ET_N * et) * _HEX_ZT_N,
+                            ]
+                        )
+                        n_dn_gp.append((n_v, dn))
+            for e in range(self.n_elems):
+                xe = self.mesh.coords[self.mesh.conn[e]]
+                m8 = np.zeros((8, 8), dtype=np.float64)
+                for n_v, dn in n_dn_gp:
+                    det_j = abs(float(np.linalg.det(dn @ xe)))
+                    m8 += (rf[e] * self.mesh.rho_mat * det_j) * np.outer(n_v, n_v)
+                me_list[e] = np.kron(0.5 * (m8 + m8.T), np.eye(3, dtype=np.float64))
+
+        m_mat = coo_matrix((me_list.ravel(), (self._rows, self._cols)), shape=(self.n_dof, self.n_dof)).tocsc()
+        return 0.5 * (m_mat + m_mat.T)
 
     def solve_static(self, rho_field: np.ndarray, load_spec: Any) -> dict[str, Any]:
         """Solve `K(rho) u = f` via sparse LU and return compliance, field, and adjoint `dC/drho`."""
@@ -238,6 +409,8 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
             )
             return eps @ (d_j @ eps)
 
+        if self.mesh.cell_type == "tet10":
+            raise NotImplementedError("compute_node_coordinate_sensitivity is currently implemented for tet4 and hex8.")
         if self.mesh.cell_type == "tet4":
             def _elem_energy_tet4(xe: jnp.ndarray, ue_e: jnp.ndarray) -> jnp.ndarray:
                 mat = jnp.concatenate([jnp.ones((4, 1), dtype=jnp.float64), xe], axis=1)
@@ -300,6 +473,15 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
                 min_det = min(min_det, det_v)
             return min_det
 
+        if self.mesh.cell_type == "tet10":
+            min_det = float("inf")
+            for e in range(self.n_elems):
+                xe = coords[self.mesh.conn[e]]
+                for dn_dxi in _TET10_DN_GP4:
+                    det_j = float(np.linalg.det(dn_dxi @ xe))
+                    min_det = min(min_det, det_j)
+            return min_det
+
         gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
         dn_gp = []
         for xi in gp:
@@ -339,6 +521,8 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
             xe = c_arr[self.mesh.conn[e]]
             if self.mesh.cell_type == "tet4":
                 new_ke[e] = _tet4_unit_stiffness(xe, self.d_unit)
+            elif self.mesh.cell_type == "tet10":
+                new_ke[e] = _tet10_unit_stiffness(xe, self.d_unit)
             else:
                 new_ke[e] = _hex8_unit_stiffness(xe, self.d_unit)
         self.mesh = UnstructuredMesh3D(
@@ -485,6 +669,26 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
             elapsed_s=float(time.perf_counter() - t0),
         )
 
+    def _von_mises_from_grad_u(self, e_mod: float, grad_u: np.ndarray) -> float:
+        """Compute scalar von Mises stress (MPa) from displacement gradient ``du_i/dx_j``."""
+        eps = np.array(
+            [
+                grad_u[0, 0],
+                grad_u[1, 1],
+                grad_u[2, 2],
+                grad_u[0, 1] + grad_u[1, 0],
+                grad_u[1, 2] + grad_u[2, 1],
+                grad_u[0, 2] + grad_u[2, 0],
+            ],
+            dtype=np.float64,
+        )
+        sig = e_mod * (self.d_unit @ eps)
+        sxx, syy, szz, sxy, syz, szx = sig
+        vm_sq = 0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3.0 * (
+            sxy**2 + syz**2 + szx**2
+        )
+        return math.sqrt(max(float(vm_sq), 0.0))
+
     def compute_element_von_mises(self, rho_field: np.ndarray, u_glob: np.ndarray) -> np.ndarray:
         """Compute element-centroid 3D von Mises stress ``(n_elems,)`` in MPa (FP64)."""
         _, e_el, _ = self._element_moduli(rho_field)
@@ -494,6 +698,7 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
 
         vm = np.zeros(self.n_elems, dtype=np.float64)
         ones4 = np.ones((4, 1), dtype=np.float64)
+        _, dn_tet10_center = _tet10_shape_and_derivs(0.25, 0.25, 0.25)
         dn_hex_center = np.vstack(
             [
                 0.125 * _HEX_XI_N,
@@ -507,25 +712,66 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
             if self.mesh.cell_type == "tet4":
                 inv_m = np.linalg.inv(np.hstack([ones4, xe]))
                 dn_dx = inv_m[1:, :]
+            elif self.mesh.cell_type == "tet10":
+                jac = dn_tet10_center @ xe
+                dn_dx = np.linalg.solve(jac, dn_tet10_center)
             else:
                 jac = dn_hex_center @ xe
                 dn_dx = np.linalg.solve(jac, dn_hex_center)
-            grad_u = ue_mat.T @ dn_dx.T
-            eps = np.array(
-                [
-                    grad_u[0, 0],
-                    grad_u[1, 1],
-                    grad_u[2, 2],
-                    grad_u[0, 1] + grad_u[1, 0],
-                    grad_u[1, 2] + grad_u[2, 1],
-                    grad_u[0, 2] + grad_u[2, 0],
-                ],
-                dtype=np.float64,
-            )
-            sig = e_el[e] * (self.d_unit @ eps)
-            sxx, syy, szz, sxy, syz, szx = sig
-            vm_sq = 0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3.0 * (
-                sxy**2 + syz**2 + szx**2
-            )
-            vm[e] = math.sqrt(max(float(vm_sq), 0.0))
+            vm[e] = self._von_mises_from_grad_u(float(e_el[e]), ue_mat.T @ dn_dx.T)
         return vm
+
+    def compute_element_von_mises_gp(
+        self, rho_field: np.ndarray, u_glob: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Compute Gauss-point von Mises stresses (MPa) for every element in FP64.
+
+        - ``tet4``: constant strain, shape ``(n_elems, 1)``.
+        - ``tet10``: 4 Hammer-Stroud Gauss points, shape ``(n_elems, 4)``.
+        - ``hex8``: 8 ``2x2x2`` Gauss points, shape ``(n_elems, 8)``.
+
+        Returns:
+            Tuple ``(vm_gp_max, vm_gp_all)`` with shapes ``(n_elems,)`` and ``(n_elems, n_gp)``.
+        """
+        _, e_el, _ = self._element_moduli(rho_field)
+        u_arr = np.asarray(u_glob, dtype=np.float64).ravel()
+        if u_arr.size != self.n_dof:
+            raise ValueError(f"u_glob must have length {self.n_dof}, got {u_arr.size}.")
+
+        if self.mesh.cell_type == "tet4":
+            vm_c = self.compute_element_von_mises(rho_field, u_arr)
+            return vm_c.copy(), vm_c[:, None]
+
+        if self.mesh.cell_type == "tet10":
+            vm_all = np.empty((self.n_elems, 4), dtype=np.float64)
+            for e in range(self.n_elems):
+                xe = self.mesh.coords[self.mesh.conn[e]]
+                ue_mat = u_arr[self.edofs[e]].reshape(10, 3)
+                ee = float(e_el[e])
+                for g, dn_dxi in enumerate(_TET10_DN_GP4):
+                    dn_dx = np.linalg.solve(dn_dxi @ xe, dn_dxi)
+                    vm_all[e, g] = self._von_mises_from_grad_u(ee, ue_mat.T @ dn_dx.T)
+            return np.max(vm_all, axis=1), vm_all
+
+        gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
+        dn_gp = [
+            np.vstack(
+                [
+                    0.125 * _HEX_XI_N * (1.0 + _HEX_ET_N * et) * (1.0 + _HEX_ZT_N * zt),
+                    0.125 * (1.0 + _HEX_XI_N * xi) * _HEX_ET_N * (1.0 + _HEX_ZT_N * zt),
+                    0.125 * (1.0 + _HEX_XI_N * xi) * (1.0 + _HEX_ET_N * et) * _HEX_ZT_N,
+                ]
+            )
+            for xi in gp
+            for et in gp
+            for zt in gp
+        ]
+        vm_all = np.empty((self.n_elems, 8), dtype=np.float64)
+        for e in range(self.n_elems):
+            xe = self.mesh.coords[self.mesh.conn[e]]
+            ue_mat = u_arr[self.edofs[e]].reshape(8, 3)
+            ee = float(e_el[e])
+            for g, dn_dxi in enumerate(dn_gp):
+                dn_dx = np.linalg.solve(dn_dxi @ xe, dn_dxi)
+                vm_all[e, g] = self._von_mises_from_grad_u(ee, ue_mat.T @ dn_dx.T)
+        return np.max(vm_all, axis=1), vm_all

@@ -33,13 +33,13 @@ from wht_hto.examples_catalog import (
     _resolve_preset_cad_files,
     build_cad_overlay_payload,
     build_problem_from_preset,
-    build_tet4_problem_from_preset,
+    build_tet_problem_from_preset,
 )
 from wht_hto.geometry.cad_tet_mesher import (
-    build_tet4_surface_payload,
-    extract_tet4_boundary_surface,
-    solve_tet4_modal_transient,
-    solve_tet4_static,
+    build_tet_surface_payload,
+    extract_tet_boundary_surface,
+    solve_tet_modal_transient,
+    solve_tet_static,
 )
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
 from wht_hto.geometry.mpc_coupling import distribute_6dof_rbe_load
@@ -47,7 +47,7 @@ from wht_hto.geometry.unstructured_mesh import UnstructuredMesh3D
 from wht_hto.mbd.base_adapter import MBDTimeSeries
 from wht_hto.mbd.csv_mujoco_adapter import load_mbd_csv
 from wht_hto.mbd.enforced_motion import solve_with_enforced_displacement
-from wht_hto.optimization.responses import compute_element_von_mises_3d
+from wht_hto.optimization.responses import compute_element_von_mises_3d, compute_element_von_mises_gp_3d
 from wht_hto.solvers.chidenn_td_solver import CHiDeNNTDSolver3D, resolve_pgd_preset
 from wht_hto.solvers.direct_solver import factorize_sparse, is_pardiso_available
 from wht_hto.solvers.itd_sdf_blending import (
@@ -59,10 +59,12 @@ from wht_hto.solvers.smart_router import resolve_smart_solver_plan
 
 AnalysisType = Literal["static", "dynamic"]
 CompareMode = Literal["vs_fem", "pair_ab", "cross_mesh"]
-MeshMode = Literal["auto", "itd_hex", "tet4", "voxel"]
+MeshMode = Literal["auto", "itd_hex", "tet4", "tet10", "voxel"]
 
 TET4_STATIC_KEY = "tet4_fem"
 TET4_DYNAMIC_KEY = "dyn_tet4_modal"
+TET10_STATIC_KEY = "tet10_fem"
+TET10_DYNAMIC_KEY = "dyn_tet10_modal"
 
 STATIC_ALGO_KEYS: tuple[str, ...] = (
     "track_fem",
@@ -86,6 +88,8 @@ ALGO_LABELS: dict[str, str] = {
     "auto": "Auto (Smart Router)",
     "tet4_fem": "Tet4 적합 FEM (Gmsh)",
     "dyn_tet4_modal": "Tet4 모달 (Gmsh · Newmark-β)",
+    "tet10_fem": "Tet10 2차 고정밀 FEM (Gmsh)",
+    "dyn_tet10_modal": "Tet10 2차 모달 (Consistent M · Mode-Accel)",
     "track_fem": "Track FEM (직접해)",
     "track_a_pcg": "Track A (PCG · 0 B K)",
     "track_a_pcg_itd": "Track A (PCG)+ITD",
@@ -93,7 +97,7 @@ ALGO_LABELS: dict[str, str] = {
     "track_a_td_balanced": "Track A (TD-Balanced)",
     "track_a_td_refined": "Track A (TD-Refined)",
     "track_a_td_bal_itd": "Track A (TD-Bal)+ITD",
-    "dyn_fem_modal": "Full FEM 모달 (Newmark-β)",
+    "dyn_fem_modal": "Full FEM 모달 (Newmark-β · Mode-Accel)",
     "dyn_cms": "Craig-Bampton CMS 축소",
     "dyn_td_modal": "1D-TD 모달 (0 B K/M)",
     "dyn_spacetime_pgd": "4D Space-Time PGD",
@@ -102,6 +106,7 @@ ALGO_LABELS: dict[str, str] = {
 
 _MESH_BADGES: dict[str, str] = {
     "tet4": "Tet4(Gmsh)",
+    "tet10": "Tet10(Gmsh 2차)",
     "itd_hex": "ITD헥사",
     "voxel": "0/1복셀",
 }
@@ -136,15 +141,23 @@ def _parse_mesh_algo_spec(
         a_key = spec.strip()
         if a_key in (TET4_STATIC_KEY, TET4_DYNAMIC_KEY):
             m_key = "tet4"
+        elif a_key in (TET10_STATIC_KEY, TET10_DYNAMIC_KEY):
+            m_key = "tet10"
         else:
             m_key = default_mesh
-    if m_key not in ("tet4", "itd_hex", "voxel"):
+    if m_key not in ("tet4", "tet10", "itd_hex", "voxel"):
         raise ValueError(f"Unsupported mesh mode {m_key!r} in spec {spec!r}.")
     if analysis_type == "static":
         a_key = _STATIC_ALIASES.get(a_key, a_key)
-        allowed = (TET4_STATIC_KEY,) if m_key == "tet4" else STATIC_ALGO_KEYS
+        allowed = (
+            (TET4_STATIC_KEY,) if m_key == "tet4"
+            else ((TET10_STATIC_KEY,) if m_key == "tet10" else STATIC_ALGO_KEYS)
+        )
     else:
-        allowed = (TET4_DYNAMIC_KEY,) if m_key == "tet4" else DYNAMIC_ALGO_KEYS
+        allowed = (
+            (TET4_DYNAMIC_KEY,) if m_key == "tet4"
+            else ((TET10_DYNAMIC_KEY,) if m_key == "tet10" else DYNAMIC_ALGO_KEYS)
+        )
     if a_key not in allowed:
         raise ValueError(
             f"Unsupported algorithm {a_key!r} for mesh={m_key!r}, analysis_type={analysis_type!r}; "
@@ -258,11 +271,28 @@ def _compute_field_arrays(
     edofs: np.ndarray,
     *,
     elem_vol_frac: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute element-wise strain energy, von Mises stress (MPa), and mean disp magnitude (mm)."""
-    vm_solid, _, _ = compute_element_von_mises_3d(mesh, u_glob, edofs)
-    ue = u_glob[edofs]
-    e_elem = mesh.E0 * np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
+    td_solver: CHiDeNNTDSolver3D | None = None,
+    use_chidenn: bool = False,
+    return_gp_max: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute element-wise strain energy, von Mises stress (MPa), disp magnitude (mm), and optional 8-GP max.
+
+    When ``use_chidenn=True`` and ``td_solver`` is supplied, evaluates both strain energy and
+    von Mises stress using the actual C-HiDeNN ``p=2`` 1D convolution patch derivatives rather
+    than falling back to linear P1 H8 operators.
+    """
+    if use_chidenn and td_solver is not None:
+        u_3d = np.asarray(u_glob, dtype=np.float64).reshape(mesh.nnx, mesh.nny, mesh.nnz, 3)
+        ce_unit = td_solver.compute_element_strain_energies(u_3d).ravel()
+        e_elem = mesh.E0 * ce_unit
+        vm_mid_3d, vm_gp_3d = td_solver.compute_element_von_mises(u_3d, return_gp_max=True)  # type: ignore[misc]
+        vm_solid = vm_mid_3d.ravel()
+        vm_gp_max = vm_gp_3d.ravel()
+    else:
+        vm_solid, _, _ = compute_element_von_mises_3d(mesh, u_glob, edofs)
+        vm_gp_max, _ = compute_element_von_mises_gp_3d(mesh, u_glob, edofs)
+        ue = u_glob[edofs]
+        e_elem = mesh.E0 * np.einsum("ij,jk,ik->i", ue, mesh.Ke_unit, ue)
     if elem_vol_frac is not None:
         evf_flat = np.clip(np.asarray(elem_vol_frac, dtype=np.float64).ravel(), 0.0, 1.0)
         e_elem = e_elem * evf_flat
@@ -271,8 +301,11 @@ def _compute_field_arrays(
     disp_elem = np.mean(u_mag_node[mesh.conn], axis=1)
     void_flat = void_mask.ravel()
     vm_solid = np.where(void_flat, 0.0, vm_solid)
+    vm_gp_max = np.where(void_flat, 0.0, vm_gp_max)
     e_elem = np.where(void_flat, 0.0, np.maximum(e_elem, 0.0))
     disp_elem = np.where(void_flat, 0.0, disp_elem)
+    if return_gp_max:
+        return e_elem, vm_solid, disp_elem, vm_gp_max
     return e_elem, vm_solid, disp_elem
 
 
@@ -404,9 +437,9 @@ def _build_tet4_analysis_viewer_payload(
     dynamic_response: dict[str, Any] | None = None,
     node_disp: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Build Studio Three.js-compatible payload carrying a conforming Gmsh ``tet4`` boundary surface mesh."""
-    bnd_faces, parent_elems = extract_tet4_boundary_surface(tet_mesh)
-    surf_payload = build_tet4_surface_payload(
+    """Build Studio Three.js-compatible payload carrying a conforming Gmsh ``tet4`` or ``tet10`` boundary surface."""
+    bnd_faces, parent_elems = extract_tet_boundary_surface(tet_mesh)
+    surf_payload = build_tet_surface_payload(
         tet_mesh,
         bnd_faces=bnd_faces,
         parent_elems=parent_elems,
@@ -422,7 +455,7 @@ def _build_tet4_analysis_viewer_payload(
     payload: dict[str, Any] = {
         "model": model_info,
         "analysis_type": analysis_type,
-        "mesh_mode": "tet4",
+        "mesh_mode": tet_mesh.cell_type,
         "has_cad": True,
         "has_displacement": node_disp is not None,
         "is_standalone_analysis": True,
@@ -745,6 +778,7 @@ def _solve_dynamic_single_algo(
     m_vec = mesh.lumped_mass_vector(rho_solid, pedersen_cutoff=0.05, elem_vol_frac=elem_vol_frac)
     m_f = np.maximum(m_vec[free_dofs], 1e-18)
     mass_field_3d = elem_vol_frac if elem_vol_frac is not None else rho_solid
+    td_used: CHiDeNNTDSolver3D | None = None
     k_mem_mb = 0.0
     freqs_hz: list[float] = []
     u_qs_energy = np.zeros(len(ts.t), dtype=np.float64)
@@ -778,7 +812,11 @@ def _solve_dynamic_single_algo(
             q_dyn, q_qs, u_dyn_energy = newmark_modal_integrate(omegas, p_modal, dt=dt, zeta=damping_zeta)
             u_qs_energy = 0.5 * np.sum((omegas[:, None] ** 2) * (q_qs**2), axis=0)
             peak_idx = int(np.argmax(u_dyn_energy))
-            u_peak = phi_full @ q_dyn[:, peak_idx]
+            # Mode-Acceleration static residual correction (reuses open K_ff factorization)
+            f_peak_m = b_rbe @ loads_6[peak_idx]
+            u_stat_f = fac.solve(f_peak_m[free_dofs])
+            u_peak = np.zeros(mesh.n_dof, dtype=np.float64)
+            u_peak[free_dofs] = u_stat_f + (phi_full[free_dofs, :] @ (q_dyn[:, peak_idx] - q_qs[:, peak_idx]))
         elapsed = float(time.perf_counter() - t0)
         freqs_hz = [round(float(w / (2.0 * np.pi)), 3) for w in omegas]
         daf = float(np.sqrt(max(float(np.max(u_dyn_energy)), 0.0) / max(float(np.max(u_qs_energy)), 1e-30)))
@@ -819,6 +857,7 @@ def _solve_dynamic_single_algo(
             nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
             E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn),
         )
+        td_used = td
         rho_m_3d = mesh.rho_mat * np.maximum(mass_field_3d, 1e-4)
         sep_mod = solve_3d_separated_td_eigenmodes(
             td, e_3d, rho_m_3d,
@@ -853,6 +892,7 @@ def _solve_dynamic_single_algo(
             nx=mesh.nx, ny=mesh.ny, nz=mesh.nz, Lx=mesh.Lx, Ly=mesh.Ly, Lz=mesh.Lz,
             E0=mesh.E0, nu=mesh.nu, use_chidenn=bool(use_chidenn),
         )
+        td_used = td
         rho_m_3d = mesh.rho_mat * np.maximum(mass_field_3d, 1e-4)
         active_cols = [c for c in range(6) if float(np.max(np.abs(loads_6[:, c]))) > 1e-12]
         if not active_cols:
@@ -943,6 +983,8 @@ def _solve_dynamic_single_algo(
         "bc_leakage": leak,
         "direct_backend": active_db,
         "extra_note": extra_note,
+        "td_solver": td_used,
+        "use_chidenn": bool(use_chidenn and td_used is not None),
     }
 
 
@@ -960,13 +1002,17 @@ def _summarize_field_metrics(
     f1_hz: float | None = None,
     modal_freqs_hz: list[float] | None = None,
     daf: float | None = None,
+    td_solver: CHiDeNNTDSolver3D | None = None,
+    use_chidenn: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
-    """Compute active-element field arrays and scalar summary metrics."""
-    e_elem, vm_elem, disp_elem = _compute_field_arrays(
-        mesh, u_sol, void_mask, edofs, elem_vol_frac=elem_vol_frac
+    """Compute active-element field arrays and scalar summary metrics (including 8-GP peak stress)."""
+    e_elem, vm_elem, disp_elem, vm_gp_max_el = _compute_field_arrays(
+        mesh, u_sol, void_mask, edofs, elem_vol_frac=elem_vol_frac,
+        td_solver=td_solver, use_chidenn=use_chidenn, return_gp_max=True,
     )
     act = ~void_mask.ravel()
     vm_act = vm_elem[act] if np.any(act) else vm_elem
+    vm_gp_act = vm_gp_max_el[act] if np.any(act) else vm_gp_max_el
     d_act = disp_elem[act] if np.any(act) else disp_elem
     if elem_vol_frac is not None:
         evf_flat = np.clip(np.asarray(elem_vol_frac, dtype=np.float64).ravel(), 0.0, 1.0)
@@ -987,6 +1033,8 @@ def _summarize_field_metrics(
         "max_disp_mm": round(float(np.max(d_act)) if d_act.size else 0.0, 6),
         "vm_max_mpa": round(float(np.max(vm_act)) if vm_act.size else 0.0, 4),
         "vm_p99_mpa": round(float(np.percentile(vm_act, 99.0)) if vm_act.size else 0.0, 4),
+        "vm_gp_max_mpa": round(float(np.max(vm_gp_act)) if vm_gp_act.size else 0.0, 4),
+        "vm_gp_p99_mpa": round(float(np.percentile(vm_gp_act, 99.0)) if vm_gp_act.size else 0.0, 4),
         "compliance_Nmm": round(float(compliance_Nmm), 4),
         "final_compliance_Nmm": round(float(compliance_Nmm), 4),
         "f1_hz": round(float(f1_hz), 3) if f1_hz is not None else None,
@@ -1028,14 +1076,14 @@ def run_standalone_analysis(
 ) -> dict[str, Any]:
     """Execute one standalone static or dynamic structural FE analysis (no topology optimization).
 
-    Supports three mesh representations for CAD-backed models (``A01``~``A05`` and uploaded STLs):
-    ``"itd_hex"`` (sub-cell cut-cell hex + ``+ITD``), ``"tet4"`` (conforming open-source Gmsh Tet4),
-    and ``"voxel"`` (staircase 0/1 hex).
+    Supports four mesh representations for CAD-backed models (``A01``~``A05`` and uploaded STLs):
+    ``"itd_hex"`` (sub-cell cut-cell hex + ``+ITD``), ``"tet10"`` (quadratic Gmsh Tet10),
+    ``"tet4"`` (conforming open-source Gmsh Tet4), and ``"voxel"`` (staircase 0/1 hex).
 
     Args:
         model_id: Model preset ID (``A01``~``A05``, ``M01``~``M14``, or uploaded CAD ID).
         analysis_type: ``"static"`` or ``"dynamic"``.
-        mesh_mode: ``"auto"``, ``"itd_hex"``, ``"tet4"``, or ``"voxel"``.
+        mesh_mode: ``"auto"``, ``"itd_hex"``, ``"tet4"``, ``"tet10"``, or ``"voxel"``.
         n_sub: Sub-cell integration subdivision per axis for ``itd_hex``.
         E_mpa: Young's modulus in MPa.
         nu: Poisson's ratio.
@@ -1062,16 +1110,22 @@ def run_standalone_analysis(
         solver info, CAD overlay metadata (when present), and 5 audit checks.
     """
     stl_p, _ = _resolve_preset_cad_files(model_id)
+    want_tet10 = (
+        mesh_mode == "tet10"
+        or (analysis_type == "static" and solver_mode == TET10_STATIC_KEY)
+        or (analysis_type == "dynamic" and dynamic_algo == TET10_DYNAMIC_KEY)
+    )
     want_tet4 = (
         mesh_mode == "tet4"
         or (analysis_type == "static" and solver_mode == TET4_STATIC_KEY)
         or (analysis_type == "dynamic" and dynamic_algo == TET4_DYNAMIC_KEY)
     )
     eff_mesh: str
-    if want_tet4:
+    if want_tet10 or want_tet4:
+        eff_tet = "tet10" if want_tet10 else "tet4"
         if stl_p is None:
-            raise ValueError(f"Model {model_id!r} has no CAD surface mesh for Gmsh Tet4 meshing.")
-        eff_mesh = "tet4"
+            raise ValueError(f"Model {model_id!r} has no CAD surface mesh for Gmsh {eff_tet.upper()} meshing.")
+        eff_mesh = eff_tet
     elif mesh_mode == "auto":
         eff_mesh = "itd_hex" if stl_p is not None else "voxel"
     else:
@@ -1079,17 +1133,22 @@ def run_standalone_analysis(
 
     active_db = "pypardiso" if is_pardiso_available() else "scipy_splu"
 
-    # ---------- Conforming Open-Source Gmsh Tet4 Path ----------
-    if eff_mesh == "tet4":
-        preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol = build_tet4_problem_from_preset(
-            model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz
+    # ---------- Conforming Open-Source Gmsh Tet4 / Tet10 Path ----------
+    if eff_mesh in ("tet4", "tet10"):
+        is_t10 = eff_mesh == "tet10"
+        tet_s_key = TET10_STATIC_KEY if is_t10 else TET4_STATIC_KEY
+        tet_d_key = TET10_DYNAMIC_KEY if is_t10 else TET4_DYNAMIC_KEY
+        tet_lbl = "Tet10 Gmsh 2차" if is_t10 else "Tet4 Gmsh"
+        preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol = build_tet_problem_from_preset(
+            model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz,
+            cell_type=eff_mesh,  # type: ignore[arg-type]
         )
         mesh_vol = float(np.sum(tet_mesh.elem_volumes))
         vol_err_pct = round(abs(mesh_vol - cad_vol) / max(abs(cad_vol), 1e-12) * 100.0, 3)
         mass_g = mesh_vol * (tet_mesh.rho_mat * 1e6)
         model_info = {
             "id": preset.id,
-            "name": f"{preset.name} (Tet4 Gmsh · {'동해석' if analysis_type == 'dynamic' else '정해석'})",
+            "name": f"{preset.name} ({tet_lbl} · {'동해석' if analysis_type == 'dynamic' else '정해석'})",
             "nx": preset.nx if nx is None else int(nx),
             "ny": preset.ny if ny is None else int(ny),
             "nz": preset.nz if nz is None else int(nz),
@@ -1100,6 +1159,7 @@ def run_standalone_analysis(
             ]
             e_env = np.zeros(tet_mesh.n_elems, dtype=np.float64)
             vm_env = np.zeros(tet_mesh.n_elems, dtype=np.float64)
+            vm_gp_env = np.zeros(tet_mesh.n_elems, dtype=np.float64)
             d_env = np.zeros(tet_mesh.n_elems, dtype=np.float64)
             u_dom_tet: np.ndarray | None = None
             u_dom_tet_norm = -1.0
@@ -1112,18 +1172,19 @@ def run_standalone_analysis(
             esl_table: list[dict[str, Any]] = []
             for idx, lc in enumerate(cases, start=1):
                 if str(lc.get("bc_type", "force")) == "displacement":
-                    raise ValueError("SPCD displacement BC is currently supported on hex meshes (itd_hex/voxel), not tet4.")
+                    raise ValueError(f"SPCD displacement BC is currently supported on hex meshes (itd_hex/voxel), not {eff_mesh}.")
                 w = float(lc.get("weight", 1.0))
                 name = str(lc.get("name", f"LC-{idx}"))
                 fv = np.asarray(lc.get("force_N", preset.default_force_N), dtype=np.float64) * float(load_scale)
                 mv = np.asarray(lc.get("moment_Nmm", preset.default_moment_Nmm), dtype=np.float64) * float(load_scale)
-                sol_t = solve_tet4_static(tet_mesh, fixed_nodes, load_nodes, fv, mv)
+                sol_t = solve_tet_static(tet_mesh, fixed_nodes, load_nodes, fv, mv)
                 u_norm_t = float(np.max(np.abs(sol_t["u"])))
                 if u_norm_t > u_dom_tet_norm:
                     u_dom_tet_norm = u_norm_t
                     u_dom_tet = sol_t["u"]
                 e_env = np.maximum(e_env, sol_t["e_elem"])
                 vm_env = np.maximum(vm_env, sol_t["vm_elem"])
+                vm_gp_env = np.maximum(vm_gp_env, sol_t["vm_gp_max_elem"])
                 d_env = np.maximum(d_env, sol_t["disp_elem"])
                 total_c += w * float(sol_t["compliance_Nmm"])
                 total_w += w
@@ -1143,6 +1204,8 @@ def run_standalone_analysis(
                 "max_disp_mm": round(float(np.max(d_env)) if d_env.size else 0.0, 6),
                 "vm_max_mpa": round(float(np.max(vm_env)) if vm_env.size else 0.0, 4),
                 "vm_p99_mpa": round(float(np.percentile(vm_env, 99.0)) if vm_env.size else 0.0, 4),
+                "vm_gp_max_mpa": round(float(np.max(vm_gp_env)) if vm_gp_env.size else 0.0, 4),
+                "vm_gp_p99_mpa": round(float(np.percentile(vm_gp_env, 99.0)) if vm_gp_env.size else 0.0, 4),
                 "compliance_Nmm": round(c_mean, 4),
                 "final_compliance_Nmm": round(c_mean, 4),
                 "f1_hz": None,
@@ -1152,18 +1215,18 @@ def run_standalone_analysis(
                 "k_mem_mb": round(max_k_mem, 3),
             }
             solver_info = {
-                "effective_solver": ALGO_LABELS[TET4_STATIC_KEY],
-                "effective_solver_key": TET4_STATIC_KEY,
+                "effective_solver": ALGO_LABELS[tet_s_key],
+                "effective_solver_key": tet_s_key,
                 "effective_preconditioner": "none",
                 "direct_backend": active_db,
                 "optimizer": "linear_fe",
                 "elapsed_s": round(total_elapsed, 4),
                 "k_mem_mb": round(max_k_mem, 3),
                 "n_loadcases": len(cases),
-                "mesh_mode": "tet4",
+                "mesh_mode": eff_mesh,
             }
             audits = _build_audit_5(
-                label=ALGO_LABELS[TET4_STATIC_KEY],
+                label=ALGO_LABELS[tet_s_key],
                 max_disp_mm=float(metrics["max_disp_mm"]),
                 vm_p99_mpa=float(metrics["vm_p99_mpa"]),
                 bc_leakage=max_leak,
@@ -1176,12 +1239,12 @@ def run_standalone_analysis(
                 analysis_type="static_analysis", esl_table=esl_table, node_disp=u_dom_tet,
             )
 
-        # Dynamic Tet4 modal Newmark-beta
+        # Dynamic Tet4 / Tet10 modal Newmark-beta + Mode-Acceleration
         ts = _load_uniform_dynamic_series(
             dynamic_source, preset.default_profile, preset.default_force_N, preset.default_moment_Nmm,
             load_scale, axis_scales, custom_table=custom_table, profiles_dir=profiles_dir,
         )
-        sol_td = solve_tet4_modal_transient(
+        sol_td = solve_tet_modal_transient(
             tet_mesh, fixed_nodes, load_nodes, ts, damping_zeta=damping_zeta, n_modes=n_modes
         )
         pk = int(sol_td["peak_idx"])
@@ -1202,6 +1265,8 @@ def run_standalone_analysis(
             "max_disp_mm": round(float(sol_td["max_disp_mm"]), 6),
             "vm_max_mpa": round(float(sol_td["vm_max_mpa"]), 4),
             "vm_p99_mpa": round(float(sol_td["vm_p99_mpa"]), 4),
+            "vm_gp_max_mpa": round(float(sol_td["vm_gp_max_mpa"]), 4),
+            "vm_gp_p99_mpa": round(float(sol_td["vm_gp_p99_mpa"]), 4),
             "compliance_Nmm": round(float(sol_td["compliance_Nmm"]), 4),
             "final_compliance_Nmm": round(float(sol_td["compliance_Nmm"]), 4),
             "f1_hz": round(float(sol_td["f1_hz"]), 3),
@@ -1211,17 +1276,17 @@ def run_standalone_analysis(
             "k_mem_mb": round(float(sol_td["k_mem_mb"]), 3),
         }
         solver_info = {
-            "effective_solver": ALGO_LABELS[TET4_DYNAMIC_KEY],
-            "effective_solver_key": TET4_DYNAMIC_KEY,
+            "effective_solver": ALGO_LABELS[tet_d_key],
+            "effective_solver_key": tet_d_key,
             "effective_preconditioner": "none",
             "direct_backend": active_db,
             "optimizer": "transient_fe",
             "elapsed_s": round(float(sol_td["elapsed_s"]), 4),
             "k_mem_mb": round(float(sol_td["k_mem_mb"]), 3),
-            "mesh_mode": "tet4",
+            "mesh_mode": eff_mesh,
         }
         audits = _build_audit_5(
-            label=ALGO_LABELS[TET4_DYNAMIC_KEY],
+            label=ALGO_LABELS[tet_d_key],
             max_disp_mm=float(metrics["max_disp_mm"]),
             vm_p99_mpa=float(metrics["vm_p99_mpa"]),
             bc_leakage=float(sol_td["bc_leakage"]),
@@ -1231,7 +1296,7 @@ def run_standalone_analysis(
         dyn_resp = {
             "t_ms": sol_td["t_ms"],
             "series": [
-                {"label": f"{ALGO_LABELS[TET4_DYNAMIC_KEY]} (U_dyn)", "color": "#22c55e", "values": sol_td["u_dyn_energy"]},
+                {"label": f"{ALGO_LABELS[tet_d_key]} (U_dyn)", "color": "#22c55e", "values": sol_td["u_dyn_energy"]},
                 {"label": "준정적 기준 (U_qs)", "color": "#94a3b8", "values": sol_td["u_qs_energy"], "dashed": True},
             ],
             "peak_t_ms": sol_td["peak_t_ms"],
@@ -1321,6 +1386,7 @@ def run_standalone_analysis(
         ]
         e_env = np.zeros(mesh.n_elems, dtype=np.float64)
         vm_env = np.zeros(mesh.n_elems, dtype=np.float64)
+        vm_gp_env = np.zeros(mesh.n_elems, dtype=np.float64)
         d_env = np.zeros(mesh.n_elems, dtype=np.float64)
         u_dom_hex: np.ndarray | None = None
         u_dom_hex_norm = -1.0
@@ -1375,9 +1441,14 @@ def run_standalone_analysis(
             if u_norm_h > u_dom_hex_norm:
                 u_dom_hex_norm = u_norm_h
                 u_dom_hex = sol["u"]
-            e_lc, vm_lc, d_lc = _compute_field_arrays(mesh, sol["u"], prob.void_mask, edofs, elem_vol_frac=evf_act)
+            e_lc, vm_lc, d_lc, vm_gp_lc = _compute_field_arrays(
+                mesh, sol["u"], prob.void_mask, edofs, elem_vol_frac=evf_act,
+                td_solver=td, use_chidenn=bool(use_chidenn and eff_key != "track_fem"),
+                return_gp_max=True,
+            )
             e_env = np.maximum(e_env, e_lc)
             vm_env = np.maximum(vm_env, vm_lc)
+            vm_gp_env = np.maximum(vm_gp_env, vm_gp_lc)
             d_env = np.maximum(d_env, d_lc)
             total_c += w * c_val
             total_w += w
@@ -1390,6 +1461,7 @@ def run_standalone_analysis(
         c_mean = total_c / max(total_w, 1e-12)
         act = ~prob.void_mask.ravel()
         vm_act = vm_env[act] if np.any(act) else vm_env
+        vm_gp_act = vm_gp_env[act] if np.any(act) else vm_gp_env
         d_act = d_env[act] if np.any(act) else d_env
         if evf_act is not None:
             evf_flat = evf_act.ravel()
@@ -1410,6 +1482,8 @@ def run_standalone_analysis(
             "max_disp_mm": round(float(np.max(d_act)) if d_act.size else 0.0, 6),
             "vm_max_mpa": round(float(np.max(vm_act)) if vm_act.size else 0.0, 4),
             "vm_p99_mpa": round(float(np.percentile(vm_act, 99.0)) if vm_act.size else 0.0, 4),
+            "vm_gp_max_mpa": round(float(np.max(vm_gp_act)) if vm_gp_act.size else 0.0, 4),
+            "vm_gp_p99_mpa": round(float(np.percentile(vm_gp_act, 99.0)) if vm_gp_act.size else 0.0, 4),
             "compliance_Nmm": round(c_mean, 4),
             "final_compliance_Nmm": round(c_mean, 4),
             "f1_hz": None,
@@ -1466,6 +1540,8 @@ def run_standalone_analysis(
         compliance_Nmm=sol_d["compliance_Nmm"], bc_leakage=sol_d["bc_leakage"], k_mem_mb=sol_d["k_mem_mb"],
         elem_vol_frac=evf_act, cad_vol_mm3=cad_vol_mm3,
         f1_hz=sol_d["f1_hz"], modal_freqs_hz=sol_d["freqs_hz"], daf=sol_d["daf"],
+        td_solver=sol_d.get("td_solver"),
+        use_chidenn=bool(sol_d.get("use_chidenn", False)),
     )
     pk = int(sol_d["peak_idx"])
     arrows = [{
@@ -1559,7 +1635,7 @@ def run_analysis_comparison(
         model_id: Model preset ID (``A01``~``A05`` CAD-backed, or ``M01``~``M14``).
         analysis_type: ``"static"`` or ``"dynamic"``.
         compare_mode: ``"vs_fem"``, ``"pair_ab"`` (same-mesh or heterogeneous), or ``"cross_mesh"``.
-        mesh_mode: Default mesh representation (``"auto"``, ``"itd_hex"``, ``"tet4"``, ``"voxel"``).
+        mesh_mode: Default mesh representation (``"auto"``, ``"itd_hex"``, ``"tet4"``, ``"tet10"``, ``"voxel"``).
         n_sub: Sub-cell subdivision per axis for ``itd_hex``.
         algorithms: Selected algorithm keys or ``'<mesh>::<algo>'`` specs for ``vs_fem``/``cross_mesh``.
         algo_a: Reference algorithm A spec for ``"pair_ab"`` mode.
@@ -1609,8 +1685,8 @@ def run_analysis_comparison(
         raw_b = algo_b or ("track_a_pcg_itd" if analysis_type == "static" else "dyn_cms")
         pa = _parse_mesh_algo_spec(raw_a, default_hex_mesh, analysis_type)
         pb = _parse_mesh_algo_spec(raw_b, default_hex_mesh, analysis_type)
-        if (pa[0] == "tet4" or pb[0] == "tet4") and stl_p is None:
-            raise ValueError(f"Model {model_id!r} has no CAD surface mesh for Tet4 comparison.")
+        if (pa[0] in ("tet4", "tet10") or pb[0] in ("tet4", "tet10")) and stl_p is None:
+            raise ValueError(f"Model {model_id!r} has no CAD surface mesh for Tet comparison.")
         ordered_specs = [pa, pb] if pa != pb else [pa]
     else:
         raw_list = list(algorithms) if algorithms else (
@@ -1619,7 +1695,11 @@ def run_analysis_comparison(
             else ["dyn_fem_modal", "dyn_cms", "dyn_td_modal", "dyn_esl_peak"]
         )
         parsed = [_parse_mesh_algo_spec(s, default_hex_mesh, analysis_type) for s in raw_list]
-        base_pair = ("tet4", baseline_tet) if mesh_mode == "tet4" else (default_hex_mesh, baseline_hex)
+        base_pair = (
+            ("tet10", TET10_STATIC_KEY if analysis_type == "static" else TET10_DYNAMIC_KEY)
+            if mesh_mode == "tet10"
+            else (("tet4", baseline_tet) if mesh_mode == "tet4" else (default_hex_mesh, baseline_hex))
+        )
         ordered_specs = [base_pair]
         for pair in parsed:
             if pair not in ordered_specs:
@@ -1632,7 +1712,7 @@ def run_analysis_comparison(
 
     # Cache constructed mesh contexts across specs to avoid duplicate meshing/voxelization.
     hex_cache: dict[str, dict[str, Any]] = {}
-    tet_cache: dict[str, Any] | None = None
+    tet_cache: dict[str, dict[str, Any]] = {}
     preset_ref: Any = None
 
     def _get_hex_ctx(m_mode: str) -> dict[str, Any]:
@@ -1678,14 +1758,15 @@ def run_analysis_comparison(
             }
         return hex_cache[m_mode]
 
-    def _get_tet_ctx() -> dict[str, Any]:
-        nonlocal tet_cache, preset_ref
-        if tet_cache is None:
-            preset, tet_mesh, fn, ln, origin, cvol = build_tet4_problem_from_preset(
-                model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz
+    def _get_tet_ctx(cell_type: str = "tet4") -> dict[str, Any]:
+        nonlocal preset_ref
+        if cell_type not in tet_cache:
+            preset, tet_mesh, fn, ln, origin, cvol = build_tet_problem_from_preset(
+                model_id, E_mpa=E_mpa, nu=nu, density_kg_m3=density_kg_m3, nx=nx, ny=ny, nz=nz,
+                cell_type=cell_type,  # type: ignore[arg-type]
             )
             preset_ref = preset
-            tet_cache = {
+            tet_cache[cell_type] = {
                 "preset": preset,
                 "mesh": tet_mesh,
                 "fixed_nodes": fn,
@@ -1693,7 +1774,7 @@ def run_analysis_comparison(
                 "origin": origin,
                 "cad_vol": cvol,
             }
-        return tet_cache
+        return tet_cache[cell_type]
 
     ref_mesh, _ref_algo = ordered_specs[0]
     same_mesh_all = len({m for m, _ in ordered_specs}) == 1
@@ -1714,7 +1795,7 @@ def run_analysis_comparison(
 
     if analysis_type == "dynamic":
         # Load dynamic series once using preset metadata from first spec.
-        first_ctx = _get_tet_ctx() if ref_mesh == "tet4" else _get_hex_ctx(ref_mesh)
+        first_ctx = _get_tet_ctx(ref_mesh) if ref_mesh in ("tet4", "tet10") else _get_hex_ctx(ref_mesh)
         fp = first_ctx["preset"]
         ts_common = _load_uniform_dynamic_series(
             dynamic_source, fp.default_profile, fp.default_force_N, fp.default_moment_Nmm,
@@ -1727,8 +1808,8 @@ def run_analysis_comparison(
         mesh_lbl = _MESH_BADGES.get(m_mode, m_mode)
         disp_name = f"[{mesh_lbl}] {ALGO_LABELS[k]}" if (compare_mode == "cross_mesh" or not same_mesh_all) else ALGO_LABELS[k]
 
-        if m_mode == "tet4":
-            tctx = _get_tet_ctx()
+        if m_mode in ("tet4", "tet10"):
+            tctx = _get_tet_ctx(m_mode)
             tp = tctx["preset"]
             tm: UnstructuredMesh3D = tctx["mesh"]
             cvol = float(tctx["cad_vol"])
@@ -1738,13 +1819,15 @@ def run_analysis_comparison(
             if analysis_type == "static":
                 f_rot = _rotate_force_xz(np.asarray(tp.default_force_N, dtype=np.float64) * float(load_scale), load_angle_deg)
                 m_vec = np.asarray(tp.default_moment_Nmm, dtype=np.float64) * float(load_scale)
-                sol_t = solve_tet4_static(tm, tctx["fixed_nodes"], tctx["load_nodes"], f_rot, m_vec)
+                sol_t = solve_tet_static(tm, tctx["fixed_nodes"], tctx["load_nodes"], f_rot, m_vec)
                 u_sol = sol_t["u"]
                 e_el, vm_el, d_el = sol_t["e_elem"], sol_t["vm_elem"], sol_t["disp_elem"]
                 c_val = float(sol_t["compliance_Nmm"])
                 max_d = float(sol_t["max_disp_mm"])
                 vm_p99 = float(sol_t["vm_p99_mpa"])
                 vm_max = float(sol_t["vm_max_mpa"])
+                vm_gp_p99_i = float(sol_t["vm_gp_p99_mpa"])
+                vm_gp_max_i = float(sol_t["vm_gp_max_mpa"])
                 elapsed_s = float(sol_t["elapsed_s"])
                 k_mem = float(sol_t["k_mem_mb"])
                 leak = float(sol_t["bc_leakage"])
@@ -1753,10 +1836,11 @@ def run_analysis_comparison(
                     "mass_g": round(mass_g, 1), "mesh_vol_mm3": round(mvol, 1), "cad_vol_mm3": round(cvol, 1), "vol_err_pct": v_err,
                     "n_tets": int(tm.n_elems), "n_nodes": int(tm.n_nodes),
                     "max_disp_mm": round(max_d, 6), "vm_max_mpa": round(vm_max, 4), "vm_p99_mpa": round(vm_p99, 4),
+                    "vm_gp_max_mpa": round(vm_gp_max_i, 4), "vm_gp_p99_mpa": round(vm_gp_p99_i, 4),
                     "compliance_Nmm": round(c_val, 4), "final_compliance_Nmm": round(c_val, 4),
                     "f1_hz": None, "modal_freqs_hz": [], "daf": None, "bc_leakage": leak, "k_mem_mb": round(k_mem, 3),
                 }
-                s_info = {"effective_solver": ALGO_LABELS[k], "effective_solver_key": k, "effective_preconditioner": "none", "direct_backend": active_db, "optimizer": "linear_fe", "elapsed_s": round(elapsed_s, 4), "mesh_mode": "tet4"}
+                s_info = {"effective_solver": ALGO_LABELS[k], "effective_solver_key": k, "effective_preconditioner": "none", "direct_backend": active_db, "optimizer": "linear_fe", "elapsed_s": round(elapsed_s, 4), "mesh_mode": m_mode}
                 vp = _build_tet4_analysis_viewer_payload(
                     tm, tctx["fixed_nodes"], tctx["load_nodes"], tctx["origin"], arrows, e_el, vm_el, d_el,
                     {"id": f"{tp.id}_{k}", "name": f"{tp.name} · {disp_name}", "nx": tp.nx if nx is None else int(nx), "ny": tp.ny if ny is None else int(ny), "nz": tp.nz if nz is None else int(nz)},
@@ -1767,13 +1851,15 @@ def run_analysis_comparison(
                 f1_val, daf_val, m_freqs, e_curve, note_str, pcg_it, pgd_m = None, None, [], None, f"{tm.n_elems} tets", 0, 0
             else:
                 assert ts_common is not None
-                sol_td = solve_tet4_modal_transient(tm, tctx["fixed_nodes"], tctx["load_nodes"], ts_common, damping_zeta=damping_zeta, n_modes=n_modes)
+                sol_td = solve_tet_modal_transient(tm, tctx["fixed_nodes"], tctx["load_nodes"], ts_common, damping_zeta=damping_zeta, n_modes=n_modes)
                 u_sol = sol_td["u"]
                 e_el, vm_el, d_el = sol_td["e_elem"], sol_td["vm_elem"], sol_td["disp_elem"]
                 c_val = float(sol_td["compliance_Nmm"])
                 max_d = float(sol_td["max_disp_mm"])
                 vm_p99 = float(sol_td["vm_p99_mpa"])
                 vm_max = float(sol_td["vm_max_mpa"])
+                vm_gp_p99_i = float(sol_td["vm_gp_p99_mpa"])
+                vm_gp_max_i = float(sol_td["vm_gp_max_mpa"])
                 elapsed_s = float(sol_td["elapsed_s"])
                 k_mem = float(sol_td["k_mem_mb"])
                 leak = float(sol_td["bc_leakage"])
@@ -1787,10 +1873,11 @@ def run_analysis_comparison(
                     "mass_g": round(mass_g, 1), "mesh_vol_mm3": round(mvol, 1), "cad_vol_mm3": round(cvol, 1), "vol_err_pct": v_err,
                     "n_tets": int(tm.n_elems), "n_nodes": int(tm.n_nodes),
                     "max_disp_mm": round(max_d, 6), "vm_max_mpa": round(vm_max, 4), "vm_p99_mpa": round(vm_p99, 4),
+                    "vm_gp_max_mpa": round(vm_gp_max_i, 4), "vm_gp_p99_mpa": round(vm_gp_p99_i, 4),
                     "compliance_Nmm": round(c_val, 4), "final_compliance_Nmm": round(c_val, 4),
                     "f1_hz": round(f1_val, 3), "modal_freqs_hz": m_freqs, "daf": round(daf_val, 3), "bc_leakage": leak, "k_mem_mb": round(k_mem, 3),
                 }
-                s_info = {"effective_solver": ALGO_LABELS[k], "effective_solver_key": k, "effective_preconditioner": "none", "direct_backend": active_db, "optimizer": "transient_fe", "elapsed_s": round(elapsed_s, 4), "mesh_mode": "tet4"}
+                s_info = {"effective_solver": ALGO_LABELS[k], "effective_solver_key": k, "effective_preconditioner": "none", "direct_backend": active_db, "optimizer": "transient_fe", "elapsed_s": round(elapsed_s, 4), "mesh_mode": m_mode}
                 vp = _build_tet4_analysis_viewer_payload(
                     tm, tctx["fixed_nodes"], tctx["load_nodes"], tctx["origin"], arrows, e_el, vm_el, d_el,
                     {"id": f"{tp.id}_{k}", "name": f"{tp.name} · {disp_name}", "nx": tp.nx if nx is None else int(nx), "ny": tp.ny if ny is None else int(ny), "nz": tp.nz if nz is None else int(nz)},
@@ -1857,6 +1944,8 @@ def run_analysis_comparison(
                     compliance_Nmm=c_val, bc_leakage=sol_d["bc_leakage"], k_mem_mb=sol_d["k_mem_mb"],
                     elem_vol_frac=evf_a, cad_vol_mm3=cad_vol_mm3,
                     f1_hz=sol_d["f1_hz"], modal_freqs_hz=sol_d["freqs_hz"], daf=sol_d["daf"],
+                    td_solver=sol_d.get("td_solver"),
+                    use_chidenn=bool(sol_d.get("use_chidenn", False)),
                 )
                 elapsed_s = float(sol_d["elapsed_s"])
                 k_mem = float(sol_d["k_mem_mb"])
@@ -1882,6 +1971,8 @@ def run_analysis_comparison(
             max_d = float(metrics["max_disp_mm"])
             vm_p99 = float(metrics["vm_p99_mpa"])
             vm_max = float(metrics["vm_max_mpa"])
+            vm_gp_p99_i = float(metrics["vm_gp_p99_mpa"])
+            vm_gp_max_i = float(metrics["vm_gp_max_mpa"])
             v_err = float(metrics["vol_err_pct"])
 
         if idx == 0:
@@ -1948,6 +2039,8 @@ def run_analysis_comparison(
             "max_disp_mm": round(max_d, 6),
             "vm_p99_mpa": round(vm_p99, 4),
             "vm_max_mpa": round(vm_max, 4),
+            "vm_gp_p99_mpa": round(vm_gp_p99_i, 4),
+            "vm_gp_max_mpa": round(vm_gp_max_i, 4),
             "bc_leakage": leak,
             "k_mem_mb": round(k_mem, 3),
             "pcg_iters": pcg_it,
@@ -2018,7 +2111,7 @@ def run_analysis_comparison(
                 else None
             ),
         }
-        if same_mesh_all and r_a["mesh_mode"] != "tet4":
+        if same_mesh_all and r_a["mesh_mode"] not in ("tet4", "tet10"):
             hctx = _get_hex_ctx(r_a["mesh_mode"])
             hm, hprob = hctx["mesh"], hctx["prob"]
             _, e_a, vm_a, d_a = fields_by_idx[0]

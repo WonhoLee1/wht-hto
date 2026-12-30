@@ -1901,6 +1901,103 @@ class CHiDeNNTDSolver3D:
         ce = np.sum(U[..., 0] * W0 + U[..., 1] * W1 + U[..., 2] * W2, axis=(3, 4, 5))
         return ce.astype(np.float64)
 
+    def _eval_vm_at_1d_weights(
+        self,
+        U: np.ndarray,
+        px: np.ndarray,
+        dx_w: np.ndarray,
+        py: np.ndarray,
+        dy_w: np.ndarray,
+        pz: np.ndarray,
+        dz_w: np.ndarray,
+        eps_mpa: float = 1e-12,
+    ) -> np.ndarray:
+        """Evaluate 3D von Mises stress ``(nx, ny, nz)`` (MPa) from 1D basis values & derivatives."""
+        du_dx = np.einsum("xyzpqra,xp,yq,zr->xyza", U, dx_w, py, pz)
+        du_dy = np.einsum("xyzpqra,xp,yq,zr->xyza", U, px, dy_w, pz)
+        du_dz = np.einsum("xyzpqra,xp,yq,zr->xyza", U, px, py, dz_w)
+
+        e00 = du_dx[..., 0]
+        e11 = du_dy[..., 1]
+        e22 = du_dz[..., 2]
+        g01 = du_dy[..., 0] + du_dx[..., 1]
+        g12 = du_dz[..., 1] + du_dy[..., 2]
+        g02 = du_dz[..., 0] + du_dx[..., 2]
+
+        c11 = self.E0 * self.c11_unit
+        lam = self.E0 * self.lam_unit
+        mu = self.E0 * self.mu_unit
+        div_e = e00 + e11 + e22
+        sxx = (c11 - lam) * e00 + lam * div_e
+        syy = (c11 - lam) * e11 + lam * div_e
+        szz = (c11 - lam) * e22 + lam * div_e
+        sxy = mu * g01
+        syz = mu * g12
+        szx = mu * g02
+        vm_sq = 0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3.0 * (
+            sxy * sxy + syz * syz + szx * szx
+        )
+        return np.sqrt(np.maximum(vm_sq, 0.0) + float(eps_mpa) ** 2)
+
+    def compute_element_von_mises(
+        self,
+        u_3d: np.ndarray,
+        *,
+        return_gp_max: bool = False,
+        eps_mpa: float = 1e-12,
+    ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+        """Compute solid von Mises stress (MPa) using the exact 1D C-HiDeNN/FEM basis derivatives.
+
+        When ``use_chidenn=False``, matches ``compute_element_von_mises_3d`` (and
+        ``compute_element_von_mises_gp_3d`` when ``return_gp_max=True``) to machine precision.
+        When ``use_chidenn=True``, uses the actual ``p=2`` convolution patch derivatives rather
+        than falling back to linear P1 operators.
+
+        Args:
+            u_3d: Nodal displacement array of shape ``(nnx, nny, nnz, 3)`` or flat ``(3*n_nodes,)``.
+            return_gp_max: When ``True``, also evaluate all ``2x2x2`` Gauss points and return
+                ``(vm_centroid_3d, vm_gp_max_3d)``.
+            eps_mpa: Small smoothing constant (MPa).
+
+        Returns:
+            ``vm_centroid_3d`` of shape ``(nx, ny, nz)``, or ``(vm_centroid_3d, vm_gp_max_3d)``.
+        """
+        u_arr = np.asarray(u_3d, dtype=np.float64).reshape(self.nnx, self.nny, self.nnz, 3)
+        U = u_arr[
+            self._ix[:, None, None, :, None, None],
+            self._iy[None, :, None, None, :, None],
+            self._iz[None, None, :, None, None, :],
+            :,
+        ]
+        vm_mid = self._eval_vm_at_1d_weights(
+            U,
+            self.bx["phi_mid"],
+            self.bx["dphi_mid"],
+            self.by["phi_mid"],
+            self.by["dphi_mid"],
+            self.bz["phi_mid"],
+            self.bz["dphi_mid"],
+            eps_mpa=eps_mpa,
+        )
+        if not return_gp_max:
+            return vm_mid
+        vm_gp_max = np.zeros_like(vm_mid)
+        for gx in range(2):
+            for gy in range(2):
+                for gz in range(2):
+                    vm_g = self._eval_vm_at_1d_weights(
+                        U,
+                        self.bx["phi_gp2"][:, gx, :],
+                        self.bx["dphi_gp2"][:, gx, :],
+                        self.by["phi_gp2"][:, gy, :],
+                        self.by["dphi_gp2"][:, gy, :],
+                        self.bz["phi_gp2"][:, gz, :],
+                        self.bz["dphi_gp2"][:, gz, :],
+                        eps_mpa=eps_mpa,
+                    )
+                    vm_gp_max = np.maximum(vm_gp_max, vm_g)
+        return vm_mid, vm_gp_max
+
     def matvec(self, E_3d: np.ndarray, u_3d: np.ndarray) -> np.ndarray:
         """Matrix-free exact operator action ``K_td(E) @ u`` returning shape ``(nnx, nny, nnz, 3)``."""
         E_arr = np.asarray(E_3d, dtype=np.float64).reshape(self.nx, self.ny, self.nz)

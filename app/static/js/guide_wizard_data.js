@@ -357,7 +357,7 @@
     const hasSubcell = ans.goal === "cad_to" || Boolean(ans.has_cad_or_nonplanar_bc);
     const useBeyond = ans.goal === "dynamic_to" && Boolean(ans.use_beyond_esl);
     const canCoarsen = [nx, ny, nz].some((n) => n >= 4 && n % 2 === 0);
-    const directGuard = useBeyond || Boolean(ans.is_free_free) || Boolean(ans.has_stress_or_freq) || ans.mesh_type === "unstructured_tet4";
+    const directGuard = useBeyond || Boolean(ans.is_free_free) || Boolean(ans.has_stress_or_freq) || ans.mesh_type === "unstructured_tet4" || ans.mesh_type === "unstructured_tet10";
 
     let effSolver = "fem_3d";
     let effPrec = "none";
@@ -372,7 +372,7 @@
       reason = "연구/초저메모리 1D PGD(hidenn_td)를 직접 선택하셨습니다.";
     } else if (directGuard) {
       effSolver = "fem_3d";
-      reason = "Beyond-ESL / Free-Free / 응력·고유치 / 비정형 Tet4 보호 가드 → 직접해 안전 보장.";
+      reason = "Beyond-ESL / Free-Free / 응력·고유치 / 비정형 Tet4·Tet10 보호 가드 → 직접해 안전 보장.";
     } else if ((ans.priority === "low_memory" || ans.memory_concern) && ans.mesh_type === "structured_h8") {
       effSolver = "hidenn_pcg";
       usePcRb = true;

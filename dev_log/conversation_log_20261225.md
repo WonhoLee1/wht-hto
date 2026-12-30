@@ -625,3 +625,39 @@
   3. `solver_advisor.py`·프론트엔드(`main.js`, `guide_wizard_data.js`, `offline_studio_boot.js`, `index.html`): `_formatAppliedSolverTag` `"+ITD"` 오매칭/중복 제거, `_matchesAppliedCandidate` 수동 편집/위저드 `appliedSolverId` 해제, `fem_3d` 요약 정리, `btnSolverSimple` 경고, Auto 노드 `chkPcRb: false`, `#dynAlgo`/CAD/SPCD 추천 반영, 컨텍스트 메뉴 외부 우클릭 닫힘, 버전/오프라인 대칭 동기화.
   4. 테스트 +2건 및 확장: `test_oc_continue_beta_monotonic_and_final_frame_matches_rho`, `test_nlopt_chained_plus_one_and_cancel_completed_iters`, `test_ui_mesh_mode_wiring_in_to_request`, `test_standalone_static_pgd_preset_and_chidenn_wiring`.
 - **검증**: 전체 CPU 회귀 **`268 passed, 4 deselected in 172.39s`** (`39`개 모듈), `ruff 0`, `JS_OK`, `BOM_FILES: 0`, 라이브 스모크(`AUTO+CH: track_a_pcg True`, `FEM+CH: track_fem False`, `REC_TET4: unstructured_tet4 track_fem_pardiso`).
+
+## Turn 84 (2026-12-29) — `v3.36.0`: 물리 정확성 3대 업그레이드 (`Gmsh Tet10` · Mode-Acceleration · `use_chidenn` 응력/에너지 정합화 · 4-GP/8-GP 가우스점 응력)
+- **사용자 요청**: 정확성 논란 진단 후 `gmsh` 최신 버전(`5.0.0` 이미 최신 확인) 대신 **1번(`Tet10` 2차 사면체 + Kratos `3D10N` 교차 검증) + 2번(모드 가속 보정 · `use_chidenn` 응력/에너지 정합화) + 3번(가우스점 최대 응력)** 일괄 실시.
+- **주요 구현**:
+  1. `unstructured_mesh.py` · `hidenn_fem_solver.py`: Canonical `tet10` (Gmsh `11` → Kratos `3D10N` **`8↔9` 스왑**), 4-GP Hammer-Stroud `Ke`(30×30) & `elem_volumes`, **11-점 Keast 4차 정확도 SPD 일관질량**(30×30, Zienkiewicz `[6,1,1,1,-4,-6;32,16]/420` **`4.34e-19`** 일치, row-sum 음수 질량 `-0.05` 차단), `assemble_consistent_M`, `compute_element_von_mises_gp`.
+  2. `cad_tet_mesher.py`: `generate_tet10_from_surface_mesh`(`setOrder(2)`, 음의 체적 시 `1↔2, 4↔6, 8↔9` 동시 스왑, 4-GP 야코비안 안전 복원), `extract_tet_boundary_surface`(외곽면 4 서브-삼각형 분할), `solve_tet_modal_transient`(`tet10` 일관질량 + `tet4`/`tet10` **Mode-Acceleration 정적 잔차 보정**).
+  3. `mesh_model.py` · `responses.py` · `chidenn_1d_basis.py` · `chidenn_td_solver.py`: `unit_h8_gp_stress_matrices` (`S0_gp`) / `compute_element_von_mises_gp_3d` (8-GP), `phi_mid/dphi_mid/phi_gp2/dphi_gp2` + `CHiDeNNTDSolver3D.compute_element_von_mises(..., return_gp_max=True)`.
+  4. `examples_catalog.py` · `studio_analysis.py` · `solver_advisor.py` · `app/server.py` · Studio UI(`index.html`, `main.js`, `guide_wizard_data.js`): `tet10` 전 경로 연동(`_TET10_CACHE`), `dyn_fem_modal` Mode-Acceleration, `use_chidenn=True` 후처리 정합화, `vm_gp_max_mpa`/`vm_gp_p99_mpa` 리포팅 및 KPI `GP max` 표기.
+- **Kratos `10.4.4` 독립 검증 발견**:
+  - `3D10N` 강성: Kratos `10.4.4`는 내부 4-GP 표를 8자리(`0.58541020`, `0.13819660`)로 절사 → full-FP64 `sqrt(5)`와 `~1.1e-8`, 8자리 동일 좌표 시 `1.06e-16` 일치.
+  - `3D10N` 일관질량: 우리 Keast-11은 이론해 `4.34e-19` 엄밀 SPD(`min_eig=0.007276 > 0`), 반면 Kratos 내장 `CalculateMassMatrix`는 `29.7143/420`, `min_eig=-3.0e-17` 특이행렬.
+- **실측 벤치마크**:
+  - `10×2×2` 외팔보 STL (Timoshenko `0.28794 mm`): `Tet4 = 0.09713 mm (66.27% 오차, vm 6.956 MPa)` → **`Tet10 = 0.28285 mm (1.77% 오차, 37× 개선, vmC 10.332 / vmGP 12.660 MPa)`**.
+  - `A01~A05` 실제 OCC CAD (전 5종 `Tet10 ΔVol = 0.0%`): `A01` `C 4.86→5.71`, `A02` `C 5.02→5.82`, **`A03` `C 50.21→80.50 (+60.3%), d 0.0512→0.0836 (+63.3%), vmC 4.24→6.51 / vmGP 8.22 (+93.9%)`**, `A04` `C 1.43→1.70`, `A05` `C 73.07→82.63`.
+- **검증**: 신규 `tests/test_tet10_and_accuracy_upgrades.py` **`7 passed in 17.02s`**, 전체 CPU 회귀 **`275 passed, 4 deselected in 240.10s`** (`40`개 모듈), `ruff check src tests examples app` **`All checks passed!`**, `JS_OK`, `BOM_FILES: 0`.
+
+## Turn 85 (2026-12-30) — `v3.37.0`: TO `0/1` Kratos `10.4.4` 정적+모달 자동 검증 배지 · ASME V&V 20 3단계 메쉬 수렴성(h-Refinement) 체크
+- **사용자 요청**: "다음 작업 실시" (직전 제안 로드맵 4번).
+- **주요 구현**:
+  1. `src/wht_hto/api.py` · `examples_catalog.py`: 기존 `verify_with_kratos()`의 정적 검증 누락(`kr_u=self.max_disp_mm` 자기 대입) 해소 → 실제 `run_kratos_static_verification` + `run_kratos_eigenvalue_verification`(`fixed_dofs` 일치, 유클리드 노름 `||u_i||_2` 비교) 실행. `OptimizationResult`에 `fixed_dofs`/`representative_force_glob`/`kratos_verification` 추가, `DesignProblem.solve(..., auto_verify_kratos_binary=False, kratos_solid_threshold=0.45)` 추가. `KratosVerificationReport`에 `static`, `material_mode`, `binary_vol_frac`, `grayness_mnd_pct`, `compliance_gap_pct`, `verdict(PASS|WARN|FAIL)` 추가.
+  2. `src/wht_hto/verification/mesh_convergence.py` (신규) · `verification/__init__.py` · `__init__.py`: `tet10`/`tet4`/`itd_hex`/`voxel` 전 4종 3단계(`Coarse→Medium→Fine`) h-Refinement 실행, $h=(V/N_e)^{1/3}$, 변화율 `Δu₂₁%/ΔC₂₁%/Δσ_GP₂₁%`, 고정점 관측 수렴 차수 `p_obs`, Richardson 외삽해, ASME `GCI_fine%`, `CONVERGED|MARGINAL|NOT_CONVERGED` 판정.
+  3. `app/server.py` · `app/static/{index.html,js/api.js,js/main.js}`: `RunJobRequest.auto_verify_kratos`, `POST /api/jobs/{job_id}/verify/kratos`(기본 `binary`, `#slRho` 임계값 연동), `POST /api/analysis/mesh-convergence`(409 가드), `#btnMeshConvergence`, `#chkAutoKratos`, `#meshConvCard`, `#kratosBadge` 상세 배지.
+- **실측 확인**:
+  - `A01 Tet10` 3단계 수렴성: `3,198 → 3,412 → 3,810 el`, `d = 0.008855 → 0.008856 → 0.008860 mm`, `Δu₂₁ = 0.045%`, `ΔC₂₁ = 0.025%` → **`CONVERGED`**.
+  - 미수렴 10회 OC (`Mnd = 20.15%`): `ρ ≥ 0.45` 이산화 시 `bin_vf = 0.15` 체적 붕괴로 **`FAIL`** (`f_gap 98.611%`, `u_gap 90.555%`, `C_gap 90.201%`, `vm_kr 4.582 MPa`)을 정직하게 탐지.
+- **검증**: 신규 `tests/test_kratos_binary_and_mesh_convergence.py` **`4 passed in 13.89s`**, 전체 CPU 회귀 **`279 passed, 4 deselected in 254.03s`** (`41`개 모듈), `ruff 0`, `JS_OK`, `BOM_FILES: 0`.
+
+## Turn 86 (2026-12-30) — `v3.37.1`: `v3.36.0–v3.37.0` 독립 코드 리뷰 8건 전수 수정 및 커밋·푸시
+- **독립 코드 리뷰 결과**: `CRITICAL 1 · MAJOR 3 · MINOR 3 · NIT 1` 전수 수정 완료.
+  1. `[CRITICAL]` `unstructured_mesh.py`: `meshio` Gmsh `tetra10` 중복 `(8,9)` 스왑 제거(`meshio`가 이미 VTK/Kratos 순서 반환).
+  2. `[MAJOR]` `verification/mesh_convergence.py`: `_solve_observed_order`의 정확한 $p>0$ 존재 조건(`|eps32/eps21| > ln(r32)/ln(r21)`) + 단조 이분법(`abs(...)` 접기 제거), `1e-4` 상대 플래토 가드, 원시 FP64 지표 전달, `diverging`의 `"CONVERGED"` 판정 차단.
+  3. `[MAJOR]` `studio_analysis.py`: 동해석(`dyn_td_modal`, `dyn_spacetime_pgd`) `use_chidenn=True` 후처리 `td_solver` 전달 연결(두 호출처 모두).
+  4. `[MAJOR]` `api.py`: SPCD 지배 케이스일 때 타 Force 케이스 폴백 대입(`f_rep_glob`/`u_glob` 불일치) 차단.
+  5. `[MINOR/NIT]`: `app/server.py` 업로드 CSV `profiles_dir` 전달, `main.js` `state.running` 잠금 & `escapeHtml(pTxt)`, `examples_catalog.py` `tet10` `target_h` 하한 `min(span)/10 → /18`, 독스트링 `tet10` 반영.
+- **회귀 테스트 추가**: `test_meshio_gmsh_tet10_no_double_swap`, 비균일 $O(h^1)$·발산·플래토·0.16% 성장 판정.
+- **검증**: 전체 CPU 회귀 **`280 passed, 4 deselected in 384.45s`** (`41`개 모듈), `ruff check src tests examples app` **`All checks passed!`**, `JS_OK`, `BOM_FILES: 0`.

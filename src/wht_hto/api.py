@@ -30,9 +30,11 @@ from wht_hto.geometry.surface_mesh_io import (
 )
 from wht_hto.geometry.voxel_sdf import build_robot_hub_link_geometry, voxelize_surface_triangles
 from wht_hto.kratos_adapter.implicit_dynamic import (
+    KratosStaticResult,
     KratosTransientResult,
     build_kratos_implicit_dynamic_params,
     run_kratos_implicit_dynamic_verification,
+    run_kratos_static_verification,
 )
 from wht_hto.kratos_adapter.kratos_opt_runner import run_kratos_polish_step
 from wht_hto.kratos_adapter.mdpa_bridge import (
@@ -336,11 +338,20 @@ def _estimate_f1_hz_matrix_free(
 
 @dataclass
 class KratosVerificationReport:
-    """Combined Kratos 10.4.4 modal and optional implicit-dynamic cross-verification report."""
+    """Combined Kratos 10.4.4 modal, static (0/1 binary or SIMP), and optional implicit-dynamic report."""
 
     modal: KratosModalResult
     transient: KratosTransientResult | None
     surrogate_gap: SurrogateGapReport
+    static: KratosStaticResult | None = None
+    material_mode: str = "simp"
+    solid_threshold: float = 0.45
+    binary_vol_frac: float | None = None
+    grayness_mnd_pct: float | None = None
+    compliance_opt_Nmm: float | None = None
+    compliance_kratos_Nmm: float | None = None
+    compliance_gap_pct: float | None = None
+    verdict: Literal["PASS", "WARN", "FAIL"] = "PASS"
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize verification summary metrics to a JSON-compatible dictionary."""
@@ -356,8 +367,27 @@ class KratosVerificationReport:
                 "freq_gap_pct": round(self.surrogate_gap.freq_gap_pct, 3),
                 "requires_kratos_polish": self.surrogate_gap.requires_kratos_polish,
             },
+            "static": None,
             "transient": None,
+            "material_mode": self.material_mode,
+            "solid_threshold": float(self.solid_threshold),
+            "binary_vol_frac": None if self.binary_vol_frac is None else round(float(self.binary_vol_frac), 4),
+            "grayness_mnd_pct": None if self.grayness_mnd_pct is None else round(float(self.grayness_mnd_pct), 2),
+            "compliance_opt_Nmm": None if self.compliance_opt_Nmm is None else round(float(self.compliance_opt_Nmm), 4),
+            "compliance_kratos_Nmm": None if self.compliance_kratos_Nmm is None else round(float(self.compliance_kratos_Nmm), 4),
+            "compliance_gap_pct": None if self.compliance_gap_pct is None else round(float(self.compliance_gap_pct), 3),
+            "verdict": self.verdict,
+            "passed": bool(self.verdict == "PASS"),
         }
+        if self.static is not None:
+            st = self.static
+            out["static"] = {
+                "max_disp_mm": round(float(st.max_disp_mm), 6),
+                "vm_max_mpa": round(float(st.vm_max_mpa), 3),
+                "vm_p99_mpa": round(float(st.vm_p99_mpa), 3),
+                "compliance_Nmm": None if self.compliance_kratos_Nmm is None else round(float(self.compliance_kratos_Nmm), 4),
+                "elapsed_s": round(float(st.elapsed_s), 3),
+            }
         if self.transient is not None:
             tr = self.transient
             out["transient"] = {
@@ -408,6 +438,9 @@ class OptimizationResult:
     non_design_mask: np.ndarray | None = None
     u_glob: np.ndarray | None = None
     rho_design_3d: np.ndarray | None = None
+    fixed_dofs: np.ndarray | None = None
+    representative_force_glob: np.ndarray | None = None
+    kratos_verification: dict[str, Any] | None = None
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -535,27 +568,39 @@ class OptimizationResult:
         stride: int | None = None,
         gap_alert_pct: float = 10.0,
         use_cleaned_rho: bool = True,
+        run_static: bool = True,
+        force_glob: np.ndarray | None = None,
     ) -> KratosVerificationReport:
         """Independently cross-verify this result using live Kratos Multiphysics 10.4.4.
+
+        Executes real Kratos eigenvalue analysis and (when ``run_static=True`` and a force
+        vector is available) real Kratos linear static verification using the exact same
+        fixed DOFs and either continuous ``"simp"`` or thresholded ``"binary"`` (0/1)
+        solid/void material mapping.
 
         Args:
             dynamic_case: Optional `DynamicMBDLoadCase` or `MBDTimeSeries` to also run Bossak/Newmark
                 Implicit Dynamic time integration and extract peak von Mises stress and Kratos DAF.
             n_modes: Number of eigenvalues to compute.
             penal: SIMP penalization exponent `p`.
-            material_mode: `"simp"` or `"binary"` element property mapping.
-            solid_threshold: Solid element threshold for von Mises stress statistics.
+            material_mode: `"simp"` or `"binary"` (0/1 thresholded design check).
+            solid_threshold: Solid element threshold for binary conversion & von Mises stats.
             lumped_mass: Enable Kratos lumped mass matrix in eigenvalue verification.
             scheme: Implicit dynamic integration scheme (`"bossak"` or `"newmark"`).
             max_steps: Maximum implicit steps covering the full MBD duration.
             stride: Optional explicit time-series stride.
             gap_alert_pct: Threshold (%) for flagging `requires_kratos_polish`.
             use_cleaned_rho: Verify `cleaned_rho_3d` (True) or raw `rho_3d` (False).
+            run_static: When True and a representative force vector exists, run live Kratos
+                static verification (eliminating self-comparison on displacement).
+            force_glob: Optional explicit global nodal force vector `(mesh.n_dof,)` in N.
 
         Returns:
-            `KratosVerificationReport` containing modal, optional transient, and surrogate gap results.
+            `KratosVerificationReport` containing modal, static (when run), optional transient,
+            binary grayness metrics, surrogate gap, and ``PASS | WARN | FAIL`` verdict.
         """
         rho_eval = self.cleaned_rho_3d if use_cleaned_rho else self.rho_3d
+        use_fd = self.fixed_dofs if (self.fixed_dofs is not None and self.fixed_dofs.size >= 6) else None
         modal = run_kratos_eigenvalue_verification(
             self.mesh,
             rho_eval,
@@ -565,7 +610,35 @@ class OptimizationResult:
             material_mode=material_mode,
             solid_threshold=solid_threshold,
             fixed_nodes=self.fixed_nodes,
+            fixed_dofs=use_fd,
         )
+
+        f_eval = force_glob if force_glob is not None else self.representative_force_glob
+        static_res: KratosStaticResult | None = None
+        c_opt_val: float | None = None
+        c_kr_val: float | None = None
+        c_gap_pct: float | None = None
+        if run_static and f_eval is not None:
+            f_arr = np.asarray(f_eval, dtype=np.float64).ravel()
+            if f_arr.size == self.mesh.n_dof and float(np.linalg.norm(f_arr)) > 1e-18:
+                static_res = run_kratos_static_verification(
+                    self.mesh,
+                    rho_eval,
+                    f_arr,
+                    penal=penal,
+                    material_mode=material_mode,
+                    solid_threshold=solid_threshold,
+                    fixed_nodes=self.fixed_nodes,
+                    fixed_dofs=use_fd,
+                )
+                c_kr_val = float(f_arr @ static_res.u_glob)
+                if self.u_glob is not None and self.u_glob.size == self.mesh.n_dof:
+                    c_opt_val = float(f_arr @ self.u_glob)
+                elif self.compliance_history:
+                    c_opt_val = float(self.compliance_history[-1])
+                if c_opt_val is not None:
+                    c_gap_pct = 100.0 * abs(c_opt_val - c_kr_val) / max(abs(c_kr_val), 1e-12)
+
         transient: KratosTransientResult | None = None
         if dynamic_case is not None:
             if isinstance(dynamic_case, DynamicMBDLoadCase):
@@ -596,14 +669,59 @@ class OptimizationResult:
                 stride=stride,
                 max_steps=max_steps,
                 fixed_nodes=self.fixed_nodes,
+                fixed_dofs=use_fd,
                 load_nodes=self.load_nodes,
                 f1_f2_hz=f1_f2,
             )
 
+        # Match Kratos Euclidean nodal norm ||u_i||_2 when full displacement vector is stored.
+        if self.u_glob is not None and self.u_glob.size == self.mesh.n_dof:
+            ref_u_mm = float(np.max(np.linalg.norm(self.u_glob.reshape(self.mesh.n_nodes, 3), axis=1)))
+        else:
+            ref_u_mm = float(self.max_disp_mm)
+
         kr_f1 = modal.frequencies_hz[0] if modal.frequencies_hz else 0.0
-        kr_u = transient.peak_disp_mm if transient is not None else self.max_disp_mm
-        gap = evaluate_surrogate_gap(self.max_disp_mm, kr_u, self.f1_hz, kr_f1, gap_alert_pct=gap_alert_pct)
-        return KratosVerificationReport(modal=modal, transient=transient, surrogate_gap=gap)
+        kr_u = (
+            transient.peak_disp_mm
+            if transient is not None
+            else (static_res.max_disp_mm if static_res is not None else ref_u_mm)
+        )
+        gap = evaluate_surrogate_gap(ref_u_mm, kr_u, self.f1_hz, kr_f1, gap_alert_pct=gap_alert_pct)
+
+        nonvoid = ~self.void_mask
+        bin_vf = float(np.mean(rho_eval[nonvoid] >= float(solid_threshold))) if np.any(nonvoid) else 0.0
+        mnd_pct = float(compute_grayness_mnd(rho_eval, nonvoid))
+
+        pass_lim = max(float(gap_alert_pct), 15.0 if material_mode == "binary" else float(gap_alert_pct))
+        warn_lim = 2.5 * pass_lim
+        gaps_to_check = [gap.disp_gap_pct, gap.freq_gap_pct]
+        if c_gap_pct is not None:
+            gaps_to_check.append(c_gap_pct)
+        if not all(np.isfinite(g) for g in gaps_to_check):
+            verdict: Literal["PASS", "WARN", "FAIL"] = "FAIL"
+        else:
+            worst_gap = max(gaps_to_check)
+            if worst_gap <= pass_lim:
+                verdict = "PASS"
+            elif worst_gap <= warn_lim:
+                verdict = "WARN"
+            else:
+                verdict = "FAIL"
+
+        return KratosVerificationReport(
+            modal=modal,
+            transient=transient,
+            surrogate_gap=gap,
+            static=static_res,
+            material_mode=material_mode,
+            solid_threshold=float(solid_threshold),
+            binary_vol_frac=bin_vf,
+            grayness_mnd_pct=mnd_pct,
+            compliance_opt_Nmm=c_opt_val,
+            compliance_kratos_Nmm=c_kr_val,
+            compliance_gap_pct=c_gap_pct,
+            verdict=verdict,
+        )
 
     def plot_3d(
         self,
@@ -728,6 +846,8 @@ class OptimizationResult:
             out_payload["grid_node_disp_b64"] = base64.b64encode(
                 np.asarray(self.u_glob, dtype="<f4").ravel().tobytes()
             ).decode("ascii")
+        if self.kratos_verification is not None:
+            out_payload["kratos_verification"] = self.kratos_verification
         return out_payload
 
 
@@ -1384,6 +1504,8 @@ class DesignProblem:
         modal_adjoint_config: ModalTransientAdjointConfig | None = None,
         direct_adjoint_config: DirectTransientAdjointConfig | None = None,
         two_stage_esl_warmstart: bool = False,
+        auto_verify_kratos_binary: bool = False,
+        kratos_solid_threshold: float = 0.45,
     ) -> OptimizationResult:
         """Solve the multi-loadcase 3D topology optimization problem in strict FP64.
 
@@ -3396,12 +3518,27 @@ class DesignProblem:
         )
 
         u_list_final = field_aux.get("u_list") or []
-        u_glob_final = (
-            np.asarray(max(u_list_final, key=lambda arr: float(np.max(np.abs(arr)))), dtype=np.float64).copy()
-            if u_list_final
-            else None
-        )
-        return OptimizationResult(
+        u_glob_final: np.ndarray | None = None
+        f_rep_glob: np.ndarray | None = None
+        if u_list_final:
+            best_idx = int(max(range(len(u_list_final)), key=lambda idx: float(np.max(np.abs(u_list_final[idx])))))
+            u_glob_final = np.asarray(u_list_final[best_idx], dtype=np.float64).copy()
+            if best_idx < len(solver_cases):
+                cs_rep = solver_cases[best_idx]
+                if cs_rep.get("kind") != "spcd":
+                    kin_rep = cs_rep.get("inertia_kinematics")
+                    f_rep_glob = (
+                        cs_rep["f_base"] + compute_dalembert_nodal_forces(mesh, rho_phys, **kin_rep)
+                        if kin_rep is not None
+                        else np.asarray(cs_rep["f_base"], dtype=np.float64).copy()
+                    )
+        if f_rep_glob is None and u_glob_final is None and solver_cases:
+            for cs_cand in solver_cases:
+                if cs_cand.get("kind") != "spcd" and cs_cand.get("f_base") is not None:
+                    f_rep_glob = np.asarray(cs_cand["f_base"], dtype=np.float64).copy()
+                    break
+
+        res_out = OptimizationResult(
             mesh=mesh,
             rho_3d=rho_phys,
             cleaned_rho_3d=cleaned,
@@ -3422,6 +3559,8 @@ class DesignProblem:
             audit_checks=audit_checks,
             u_glob=u_glob_final,
             rho_design_3d=rho.copy(),
+            fixed_dofs=fixed_dofs.copy(),
+            representative_force_glob=f_rep_glob,
             metadata={
                 "aggregation": aggregation,
                 "symmetry": sym,
@@ -3512,6 +3651,19 @@ class DesignProblem:
             load_nodes=self.load_nodes.copy(),
             non_design_mask=self.non_design_mask.copy(),
         )
+        if auto_verify_kratos_binary and is_kratos_available() and fixed_dofs.size >= 6:
+            kr_rep = res_out.verify_with_kratos(
+                n_modes=4,
+                penal=penal,
+                material_mode="binary",
+                solid_threshold=float(kratos_solid_threshold),
+                run_static=(f_rep_glob is not None),
+                force_glob=f_rep_glob,
+            )
+            kr_dict = kr_rep.to_dict()
+            res_out.kratos_verification = kr_dict
+            res_out.metadata["kratos_binary_verification"] = kr_dict
+        return res_out
 
     def check_gradients(
         self,

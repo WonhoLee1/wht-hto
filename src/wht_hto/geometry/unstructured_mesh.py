@@ -1,4 +1,4 @@
-"""Unstructured 3D volume mesh model (tet4/hex8) with FP64 parsers and Kratos `.mdpa` writer."""
+"""Unstructured 3D volume mesh model (tet4/tet10/hex8) with FP64 parsers and Kratos `.mdpa` writer."""
 from __future__ import annotations
 
 import math
@@ -8,16 +8,52 @@ from typing import Literal
 
 import numpy as np
 
-CellType3D = Literal["tet4", "hex8"]
+CellType3D = Literal["tet4", "tet10", "hex8"]
 
-_CELL_NODE_COUNTS: dict[str, int] = {"tet4": 4, "hex8": 8}
+_CELL_NODE_COUNTS: dict[str, int] = {"tet4": 4, "tet10": 10, "hex8": 8}
 _KRATOS_ELEMENT_NAMES: dict[str, str] = {
     "tet4": "SmallDisplacementElement3D4N",
+    "tet10": "SmallDisplacementElement3D10N",
     "hex8": "SmallDisplacementElement3D8N",
 }
-_VTK_CELL_TYPE_MAP: dict[int, CellType3D] = {10: "tet4", 12: "hex8"}
-_GMSH_ELEM_TYPE_MAP: dict[int, CellType3D] = {4: "tet4", 5: "hex8"}
-_MESHIO_TYPE_MAP: dict[str, CellType3D] = {"tetra": "tet4", "hexahedron": "hex8"}
+_VTK_CELL_TYPE_MAP: dict[int, CellType3D] = {10: "tet4", 24: "tet10", 12: "hex8"}
+_GMSH_ELEM_TYPE_MAP: dict[int, CellType3D] = {4: "tet4", 11: "tet10", 5: "hex8"}
+_MESHIO_TYPE_MAP: dict[str, CellType3D] = {"tetra": "tet4", "tetra10": "tet10", "hexahedron": "hex8"}
+
+# 4-point Hammer-Stroud quadrature for tetrahedra (exact for degree <= 2; matches Kratos 3D10N)
+_TET_GP4_A: float = (5.0 + 3.0 * math.sqrt(5.0)) / 20.0
+_TET_GP4_B: float = (5.0 - math.sqrt(5.0)) / 20.0
+_TET_GP4_PTS: tuple[tuple[float, float, float], ...] = (
+    (_TET_GP4_A, _TET_GP4_B, _TET_GP4_B),
+    (_TET_GP4_B, _TET_GP4_A, _TET_GP4_B),
+    (_TET_GP4_B, _TET_GP4_B, _TET_GP4_A),
+    (_TET_GP4_B, _TET_GP4_B, _TET_GP4_B),
+)
+_TET_GP4_W: float = 1.0 / 24.0
+
+
+def _tet10_dn_dxi_gp4() -> np.ndarray:
+    """Precompute canonical ``tet10`` local shape derivatives ``(4, 3, 10)`` at the 4 Hammer-Stroud points.
+
+    Canonical node ordering (Kratos ``SmallDisplacementElement3D10N`` / VTK ``24``):
+        corners ``0..3``; edge midnodes ``4=(0,1), 5=(1,2), 6=(2,0), 7=(0,3), 8=(1,3), 9=(2,3)``.
+    """
+    out = np.empty((4, 3, 10), dtype=np.float64)
+    for g, (xi, et, zt) in enumerate(_TET_GP4_PTS):
+        l0 = 1.0 - xi - et - zt
+        l1, l2, l3 = xi, et, zt
+        dn_dl0 = np.array([4.0 * l0 - 1.0, 0.0, 0.0, 0.0, 4.0 * l1, 0.0, 4.0 * l2, 4.0 * l3, 0.0, 0.0])
+        dn_dl1 = np.array([0.0, 4.0 * l1 - 1.0, 0.0, 0.0, 4.0 * l0, 4.0 * l2, 0.0, 0.0, 4.0 * l3, 0.0])
+        dn_dl2 = np.array([0.0, 0.0, 4.0 * l2 - 1.0, 0.0, 0.0, 4.0 * l1, 4.0 * l0, 0.0, 0.0, 4.0 * l3])
+        dn_dl3 = np.array([0.0, 0.0, 0.0, 4.0 * l3 - 1.0, 0.0, 0.0, 0.0, 4.0 * l0, 4.0 * l1, 4.0 * l2])
+        # dL0/dxi = -1, dL0/det = -1, dL0/dzt = -1
+        out[g, 0, :] = dn_dl1 - dn_dl0
+        out[g, 1, :] = dn_dl2 - dn_dl0
+        out[g, 2, :] = dn_dl3 - dn_dl0
+    return out
+
+
+_TET10_DN_DXI_GP4: np.ndarray = _tet10_dn_dxi_gp4()
 
 _HEX_XI_N = np.array([-1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0], dtype=np.float64)
 _HEX_ET_N = np.array([-1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0], dtype=np.float64)
@@ -26,13 +62,15 @@ _HEX_ZT_N = np.array([-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0], dtype=np.floa
 
 @dataclass
 class UnstructuredMesh3D:
-    """Unstructured 3D volume mesh (`tet4` or `hex8`) in strict FP64 (`mm-N-s-MPa-tonne`).
+    """Unstructured 3D volume mesh (`tet4`, `tet10`, or `hex8`) in strict FP64 (`mm-N-s-MPa-tonne`).
 
     Attributes:
         coords: Nodal coordinates array of shape `(n_nodes, 3)` in `np.float64`.
         conn: Zero-based element connectivity array of shape `(n_elems, k)` in `np.int64`,
-            where `k = 4` for `"tet4"` and `k = 8` for `"hex8"`.
-        cell_type: Volume element topology (`"tet4"` or `"hex8"`).
+            where `k = 4` for `"tet4"`, `k = 10` for `"tet10"` (canonical Kratos/VTK order:
+            corners `0..3`, midnodes `4=(0,1), 5=(1,2), 6=(2,0), 7=(0,3), 8=(1,3), 9=(2,3)`),
+            and `k = 8` for `"hex8"`.
+        cell_type: Volume element topology (`"tet4"`, `"tet10"`, or `"hex8"`).
         E0: Base Young's modulus (MPa).
         nu: Poisson's ratio in `[0, 0.5)`.
         rho_mat: Base mass density (`tonne / mm^3`).
@@ -47,7 +85,7 @@ class UnstructuredMesh3D:
 
     def __post_init__(self) -> None:
         if self.cell_type not in _CELL_NODE_COUNTS:
-            raise ValueError(f"Unsupported cell_type {self.cell_type!r}; expected 'tet4' or 'hex8'.")
+            raise ValueError(f"Unsupported cell_type {self.cell_type!r}; expected 'tet4', 'tet10', or 'hex8'.")
         expected_k = _CELL_NODE_COUNTS[self.cell_type]
 
         self.coords = np.asarray(self.coords, dtype=np.float64)
@@ -115,6 +153,7 @@ class UnstructuredMesh3D:
         """Exact element volumes `(n_elems,)` in FP64.
 
         - `tet4`: `|det([v1 - v0, v2 - v0, v3 - v0])| / 6.0`.
+        - `tet10`: 4-point Hammer-Stroud quadrature of `|det(J)|`.
         - `hex8`: 8-point `2x2x2` Gauss quadrature of `|det(J)|`.
         """
         elem_xyz = self.coords[self.conn]
@@ -123,6 +162,13 @@ class UnstructuredMesh3D:
             d2 = elem_xyz[:, 2, :] - elem_xyz[:, 0, :]
             d3 = elem_xyz[:, 3, :] - elem_xyz[:, 0, :]
             return np.abs(np.einsum("ij,ij->i", d1, np.cross(d2, d3))) / 6.0
+
+        if self.cell_type == "tet10":
+            vols = np.zeros(self.n_elems, dtype=np.float64)
+            for g in range(4):
+                jac = np.einsum("ia,eab->eib", _TET10_DN_DXI_GP4[g], elem_xyz)
+                vols += _TET_GP4_W * np.abs(np.linalg.det(jac))
+            return vols
 
         # Exact 2x2x2 Gauss quadrature (all weights equal to 1.0 in [-1, 1]^3)
         gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
@@ -149,9 +195,9 @@ def export_unstructured_to_mdpa(
 ) -> Path:
     """Export an `UnstructuredMesh3D` to a lossless 1-based Kratos `.mdpa` file (UTF-8).
 
-    Writes `SmallDisplacementElement3D4N` for `tet4` and `SmallDisplacementElement3D8N` for
-    `hex8`, formatting nodal coordinates with 17 significant digits (`:.16e`) for lossless
-    IEEE-754 FP64 round-trip fidelity.
+    Writes `SmallDisplacementElement3D4N` for `tet4`, `SmallDisplacementElement3D10N` for
+    `tet10`, and `SmallDisplacementElement3D8N` for `hex8`, formatting nodal coordinates with
+    17 significant digits (`:.16e`) for lossless IEEE-754 FP64 round-trip fidelity.
 
     Args:
         mesh: Source unstructured 3D volume mesh.
@@ -199,7 +245,7 @@ def _strip_mdpa_line(raw: str) -> str:
 
 
 def _parse_mdpa(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
-    """Parse Kratos `.mdpa` nodes and 3D volume elements (`3D4N` or `3D8N`) in FP64."""
+    """Parse Kratos `.mdpa` nodes and 3D volume elements (`3D4N`, `3D10N`, or `3D8N`) in FP64."""
     text = path.read_text(encoding="utf-8")
     node_ids: list[int] = []
     node_coords: list[tuple[float, float, float]] = []
@@ -220,7 +266,9 @@ def _parse_mdpa(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
                 section = "nodes"
             elif len(tokens) >= 3 and tokens[0] == "Begin" and tokens[1] == "Elements":
                 elem_header = tokens[2]
-                if "3D4N" in elem_header:
+                if "3D10N" in elem_header:
+                    active_elem_type = "tet10"
+                elif "3D4N" in elem_header:
                     active_elem_type = "tet4"
                 elif "3D8N" in elem_header:
                     active_elem_type = "hex8"
@@ -264,7 +312,7 @@ def _parse_mdpa(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
     if not node_coords:
         raise ValueError(f"No nodes found in .mdpa file: {path}")
     if detected_type is None or not raw_elems:
-        raise ValueError(f"No supported 3D volume elements (3D4N or 3D8N) found in {path}.")
+        raise ValueError(f"No supported 3D volume elements (3D4N, 3D10N, or 3D8N) found in {path}.")
 
     id_to_idx: dict[int, int] = {}
     for idx, nid in enumerate(node_ids):
@@ -408,7 +456,7 @@ def _parse_legacy_vtk(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
         volume_cells.append(nodes)
 
     if detected_type is None or not volume_cells:
-        raise ValueError(f"No supported 3D volume cells (type 10 tet4 or 12 hex8) found in {path}.")
+        raise ValueError(f"No supported 3D volume cells (type 10 tet4, 24 tet10, or 12 hex8) found in {path}.")
 
     return coords, np.asarray(volume_cells, dtype=np.int64), detected_type
 
@@ -436,6 +484,8 @@ def _parse_gmsh_with_meshio(path: Path) -> tuple[np.ndarray, np.ndarray, CellTyp
         if detected_type is not None and detected_type != mapped:
             raise ValueError(f"Mixed 3D cell types ({detected_type} and {mapped}) in {path}.")
         detected_type = mapped
+        # Note: meshio.read() already converts Gmsh tetra10 node ordering into canonical
+        # VTK/Kratos order [0..7, 9, 8]; do NOT swap (8, 9) a second time here.
         conn_blocks.append(np.asarray(block.data, dtype=np.int64))
 
     if detected_type is None or not conn_blocks:
@@ -445,7 +495,7 @@ def _parse_gmsh_with_meshio(path: Path) -> tuple[np.ndarray, np.ndarray, CellTyp
 
 
 def _parse_gmsh_msh(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
-    """Parse Gmsh v2.2 ASCII `.msh` files (`4` = tet4, `5` = hex8) with optional `meshio` fallback."""
+    """Parse Gmsh v2.2 ASCII `.msh` files (`4`=tet4, `11`=tet10, `5`=hex8) with `meshio` fallback."""
     version = ""
     file_type = -1
     with path.open("rb") as fb:
@@ -527,6 +577,9 @@ def _parse_gmsh_msh(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
                     raise ValueError(f"Mixed 3D element types ({detected_type} and {mapped}) in {path}.")
                 detected_type = mapped
                 raw_elems.append([int(tok) for tok in parts[node_start : node_start + k]])
+                if mapped == "tet10":
+                    # Gmsh type 11 orders edge midnodes (2,3)=idx 8 and (1,3)=idx 9; swap to canonical Kratos/VTK order.
+                    raw_elems[-1][8], raw_elems[-1][9] = raw_elems[-1][9], raw_elems[-1][8]
             while idx < n_lines and lines[idx].strip() != "$EndElements":
                 idx += 1
             idx += 1
@@ -534,7 +587,7 @@ def _parse_gmsh_msh(path: Path) -> tuple[np.ndarray, np.ndarray, CellType3D]:
     if not node_coords:
         raise ValueError(f"No nodes found in Gmsh file: {path}")
     if detected_type is None or not raw_elems:
-        raise ValueError(f"No supported 3D volume elements (type 4 tet4 or 5 hex8) found in {path}.")
+        raise ValueError(f"No supported 3D volume elements (type 4 tet4, 11 tet10, or 5 hex8) found in {path}.")
 
     id_to_idx: dict[int, int] = {}
     for i, nid in enumerate(node_ids):
@@ -561,11 +614,11 @@ def load_unstructured_mesh(
     nu: float = 0.33,
     rho_mat: float = 2.7e-9,
 ) -> UnstructuredMesh3D:
-    """Load an unstructured 3D `tet4` or `hex8` volume mesh in strict FP64 (UTF-8).
+    """Load an unstructured 3D `tet4`, `tet10`, or `hex8` volume mesh in strict FP64 (UTF-8).
 
     Supported formats:
-    - `.mdpa`: Kratos Multiphysics ASCII (`3D4N` -> `tet4`, `3D8N` -> `hex8`).
-    - `.vtk`: Legacy ASCII `UNSTRUCTURED_GRID` (cell type `10` -> `tet4`, `12` -> `hex8`).
+    - `.mdpa`: Kratos Multiphysics ASCII (`3D4N` -> `tet4`, `3D10N` -> `tet10`, `3D8N` -> `hex8`).
+    - `.vtk`: Legacy ASCII `UNSTRUCTURED_GRID` (cell type `10` -> `tet4`, `24` -> `tet10`, `12` -> `hex8`).
     - `.msh`: Gmsh v2.2 ASCII (`4` -> `tet4`, `5` -> `hex8`), with optional `meshio` fallback
       for v4/other variants.
 

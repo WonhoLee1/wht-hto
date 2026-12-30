@@ -74,10 +74,27 @@ export async function fetchJobFrame(jobId, frameIdx) {
   return data;
 }
 
-export async function verifyJobWithKratos(jobId) {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/verify/kratos`, { method: "POST" });
+export async function verifyJobWithKratos(jobId, opts = {}) {
+  const q = new URLSearchParams({
+    material_mode: String(opts.material_mode || "binary"),
+    solid_threshold: String(opts.solid_threshold ?? 0.45),
+    n_modes: String(opts.n_modes ?? 6),
+    run_static: String(opts.run_static !== false),
+  });
+  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/verify/kratos?${q.toString()}`, { method: "POST" });
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || `Kratos 검증 실패 (${res.status})`);
+  return data;
+}
+
+export async function runMeshConvergence(payload) {
+  const res = await fetch("/api/analysis/mesh-convergence", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || `메쉬 수렴성 체크 실패 (${res.status})`);
   return data;
 }
 

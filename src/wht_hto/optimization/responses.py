@@ -140,6 +140,34 @@ def compute_element_von_mises_3d(
     return vm, sig, vsig
 
 
+def compute_element_von_mises_gp_3d(
+    mesh: StructuredHexMesh3D,
+    u_glob: np.ndarray,
+    edofs: np.ndarray,
+    eps_mpa: float = 1e-12,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute ``2x2x2`` Gauss-point solid von Mises stress (MPa) for every H8 element in FP64.
+
+    Element-centroid sampling systematically under-predicts bending peak stress by 15~35% on
+    coarse meshes; evaluating all 8 Gauss points reveals near-surface bending stress peaks.
+
+    Args:
+        mesh: Source 3D structured hexahedral mesh (``mm-N-s-MPa-tonne``).
+        u_glob: Global nodal displacement vector ``(mesh.n_dof,)`` in mm.
+        edofs: Element DOF connectivity array ``(mesh.n_elems, 24)``.
+        eps_mpa: Small smoothing constant (MPa) to ensure differentiability at zero stress.
+
+    Returns:
+        Tuple ``(vm_gp_max, vm_gp_all)`` with shapes ``(n_elems,)`` and ``(n_elems, 8)``.
+    """
+    ue = np.asarray(u_glob, dtype=np.float64)[edofs]
+    # sig_gp shape: (n_elems, 8, 6)
+    sig_gp = np.einsum("ei,gji->egj", ue, mesh.S0_gp)
+    vsig_gp = np.einsum("egj,jk->egk", sig_gp, VON_MISES_MATRIX_3D)
+    vm_all = np.sqrt(np.maximum(np.sum(sig_gp * vsig_gp, axis=2), 0.0) + float(eps_mpa) ** 2)
+    return np.max(vm_all, axis=1), vm_all
+
+
 def evaluate_eigenfreq_constraint(
     mesh: StructuredHexMesh3D,
     rho_phys_3d: np.ndarray,

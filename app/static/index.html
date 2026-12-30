@@ -13,7 +13,7 @@
       <div class="brand-mark">WH</div>
       <h1>WHT-HTO Studio <span style="font-weight:500;color:var(--accent);font-size:11px">v4.7</span></h1>
       <span id="backendStatusBadge" class="badge INFO" style="font-size:9.5px;white-space:nowrap">연결 확인 중...</span>
-      <span class="brand-sub">v3.35.1 · CAD(STL) · ITD Hex / Gmsh Tet4 / Voxel · Cross-Mesh Compare</span>
+      <span class="brand-sub">v3.37.0 · Tet10·Tet4 / ITD / Voxel · Kratos 0/1 Auto-Verify · ASME Mesh Convergence</span>
     </div>
     <div class="toolbar-group">
       <button class="tb-btn" id="btnViewXY" type="button" title="XY 평면 뷰 (단축키 1)">XY</button>
@@ -104,7 +104,8 @@
             <select id="meshMode">
               <option value="auto" selected>Auto (CAD→ITD 헥사 / 일반→복셀)</option>
               <option value="itd_hex">ITD 헥사 + 외형 서브셀 (Meshfree / 0 B K)</option>
-              <option value="tet4">Tet4 체적적합 메쉬 (Gmsh 오픈소스)</option>
+              <option value="tet4">Tet4 체적적합 메쉬 (Gmsh 오픈소스 · 1차)</option>
+              <option value="tet10">Tet10 체적적합 메쉬 (Gmsh · 2차 고정밀·잠김해소)</option>
               <option value="voxel">0/1 계단 복셀 메쉬 (기준선 비교)</option>
             </select>
           </div>
@@ -112,6 +113,7 @@
           <div id="meshCost" class="hint mt4"></div>
           <div id="meshWarn" class="warn-banner"></div>
           <button class="ghost mt6" id="btnApplyMesh" type="button">👁 복셀 메시 프리뷰 갱신</button>
+          <button class="ghost mt4" id="btnMeshConvergence" type="button" title="Coarse → Medium → Fine 3단계 실측 h-Refinement 및 ASME GCI 수렴성 검사">📏 메쉬 수렴성 체크 (3단계 h-Refinement)</button>
         </div>
 
         <div class="card">
@@ -495,7 +497,8 @@
                 <select id="acMeshMode">
                   <option value="auto" selected>Auto (CAD→ITD 헥사)</option>
                   <option value="itd_hex">ITD 헥사 + 서브셀</option>
-                  <option value="tet4">Tet4 체적적합 (Gmsh)</option>
+                  <option value="tet4">Tet4 체적적합 (Gmsh · 1차)</option>
+                  <option value="tet10">Tet10 체적적합 (Gmsh · 2차 고정밀)</option>
                   <option value="voxel">0/1 계단 복셀</option>
                 </select>
               </div>
@@ -539,6 +542,7 @@
             <div id="acCrossMeshBox">
               <div id="acCrossStaticChks" class="chk-grid">
                 <label class="chk-row"><input type="checkbox" checked disabled /> [Tet4] Gmsh 적합 FEM (기준)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="tet10::tet10_fem" /> [Tet10] Gmsh 2차 고정밀 FEM</label>
                 <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="itd_hex::track_a_pcg_itd" checked /> [ITD헥사] Track A+ITD</label>
                 <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="itd_hex::track_fem" checked /> [ITD헥사] Track FEM</label>
                 <label class="chk-row"><input type="checkbox" class="ac-cross-chk" value="voxel::track_fem" checked /> [0/1복셀] Track FEM</label>
@@ -546,6 +550,7 @@
               </div>
               <div id="acCrossDynChks" class="chk-grid" style="display:none">
                 <label class="chk-row"><input type="checkbox" checked disabled /> [Tet4] Gmsh 모달 (기준)</label>
+                <label class="chk-row"><input type="checkbox" class="ac-cross-dyn-chk" value="tet10::dyn_tet10_modal" /> [Tet10] Gmsh 2차 모달 (Consistent M)</label>
                 <label class="chk-row"><input type="checkbox" class="ac-cross-dyn-chk" value="itd_hex::dyn_fem_modal" checked /> [ITD헥사] FEM 모달</label>
                 <label class="chk-row"><input type="checkbox" class="ac-cross-dyn-chk" value="itd_hex::dyn_td_modal" checked /> [ITD헥사] 1D-TD 모달</label>
                 <label class="chk-row"><input type="checkbox" class="ac-cross-dyn-chk" value="voxel::dyn_fem_modal" checked /> [0/1복셀] FEM 모달</label>
@@ -677,6 +682,9 @@
         <button id="btnContinue" class="ghost" type="button" disabled title="현재 결과에서 1회 추가 반복">+1 반복 진행</button>
         <button id="btnReset" class="ghost" type="button" title="최적화 결과·프레임 초기화">↺ 초기화</button>
       </div>
+      <label class="chk-row" style="font-size:10.5px;margin:2px 0 3px;opacity:.92" title="체크하면 위상최적화 완료 직후 0/1 이산화 형상을 Kratos 10.4.4 정적+모달로 자동 재검증하고 배지를 표시합니다">
+        <input id="chkAutoKratos" type="checkbox" /> TO 완료 후 Kratos 0/1 자동 검증
+      </label>
       <div class="export-row">
         <button class="ghost" id="btnExportStl" type="button" disabled title="CAD STL 내보내기">STL</button>
         <button class="ghost" id="btnExportVtk" type="button" disabled title="ParaView VTK 내보내기">VTK</button>
@@ -804,6 +812,7 @@
             <div class="audit-item"><span>실행 대기 중</span><span class="badge INFO">READY</span></div>
           </div>
           <div id="advisoryList" class="advisory-list" style="margin-top:6px"></div>
+          <div id="meshConvCard" class="advisory-list" style="display:none;margin-top:6px"></div>
         </div>
 
         <div class="bottom-pane">
@@ -929,7 +938,8 @@
                     <label>메쉬 형태</label>
                     <select id="wizMeshType">
                       <option value="structured_h8" selected>정형 복셀 (기본 H8)</option>
-                      <option value="unstructured_tet4">비정형 사면체 (Tet4)</option>
+                      <option value="unstructured_tet4">비정형 사면체 (Tet4 · 1차)</option>
+                      <option value="unstructured_tet10">비정형 2차 사면체 (Tet10 · 고정밀)</option>
                     </select>
                   </div>
                   <div style="display:flex;flex-direction:column;justify-content:end;gap:4px">

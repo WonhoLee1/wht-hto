@@ -235,6 +235,11 @@ from wht_hto.verification.full_transient_audit import (
     PerformanceComparison,
     run_full_transient_audit,
 )
+from wht_hto.verification.mesh_convergence import (
+    MeshConvergenceLevel,
+    MeshConvergenceReport,
+    run_mesh_convergence_study,
+)
 from wht_hto.verification.static_vs_dynamic import StaticVsDynamicProof, run_static_vs_dynamic_kratos_proof
 from wht_hto.visualization.benchmark_dashboard import (
     BenchmarkDashboardBuilder,
@@ -305,6 +310,8 @@ __all__ = [
     "LoadCaseSet",
     "ManufacturingConfig",
     "MaterialConfig",
+    "MeshConvergenceLevel",
+    "MeshConvergenceReport",
     "ModalESLExtraction",
     "ModalTransientAdjointConfig",
     "ModalTransientAdjointResult",
@@ -406,6 +413,7 @@ __all__ = [
     "run_kratos_only_case",
     "run_kratos_polish_step",
     "run_kratos_unstructured_static_verification",
+    "run_mesh_convergence_study",
     "run_static_vs_dynamic_kratos_proof",
     "run_studio_track_comparison",
     "solve_1d_beam_modal_upper_bound",

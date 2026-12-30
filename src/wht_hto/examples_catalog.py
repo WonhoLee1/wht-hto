@@ -12,9 +12,10 @@ import numpy as np
 from wht_hto.api import DesignProblem
 from wht_hto.config import MaterialConfig
 from wht_hto.geometry.cad_tet_mesher import (
-    build_tet4_surface_payload,
+    build_tet_surface_payload,
     compute_surface_mesh_volume,
     generate_tet4_from_surface_mesh,
+    generate_tet10_from_surface_mesh,
 )
 from wht_hto.geometry.mesh_model import StructuredHexMesh3D
 from wht_hto.geometry.surface_mesh_io import compute_surface_subcell_volume_fractions, load_surface_mesh
@@ -24,7 +25,9 @@ from wht_hto.loadcases import DynamicMBDLoadCase, EnforcedMotionLoadCase, ForceL
 from wht_hto.mbd.base_adapter import MBDTimeSeries
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-MeshMode = Literal["auto", "voxel", "itd_hex", "tet4"]
+MeshMode = Literal["auto", "voxel", "itd_hex", "tet4", "tet10"]
+_TET10_CACHE: dict[tuple[str, float, float, float, float], UnstructuredMesh3D] = {}
+_TET10_CACHE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -350,7 +353,7 @@ def build_cad_overlay_payload(stl_path: Path) -> dict[str, Any]:
     }
 
 
-def build_tet4_problem_from_preset(
+def build_tet_problem_from_preset(
     model_id: str,
     E_mpa: float = 70000.0,
     nu: float = 0.33,
@@ -359,8 +362,9 @@ def build_tet4_problem_from_preset(
     nx: int | None = None,
     ny: int | None = None,
     nz: int | None = None,
+    cell_type: Literal["tet4", "tet10"] = "tet4",
 ) -> tuple[ModelPreset, UnstructuredMesh3D, np.ndarray, np.ndarray, list[float], float]:
-    """Load or generate a conforming ``tet4`` mesh and consistent BC nodes for a CAD preset."""
+    """Load or generate a conforming ``tet4`` or quadratic ``tet10`` mesh and BC nodes for a CAD preset."""
     with _UPLOADED_CADS_LOCK:
         uploaded_entry = _UPLOADED_CADS.get(model_id)
     if uploaded_entry is not None:
@@ -374,31 +378,75 @@ def build_tet4_problem_from_preset(
 
     stl_p, msh_p = _resolve_preset_cad_files(model_id)
     if stl_p is None:
-        raise ValueError(f"Model {model_id!r} does not have an attached CAD surface mesh for tet4 meshing.")
+        raise ValueError(f"Model {model_id!r} does not have an attached CAD surface mesh for {cell_type} meshing.")
     verts, faces = load_surface_mesh(stl_p)
     cad_vol = compute_surface_mesh_volume(verts, faces)
     rho_t = float(density_kg_m3) * 1e-12
 
-    use_prebuilt = (
-        msh_p is not None
-        and (nx is None or int(nx) == preset.nx)
-        and (ny is None or int(ny) == preset.ny)
-        and (nz is None or int(nz) == preset.nz)
-    )
-    if use_prebuilt and msh_p is not None:
-        tet_mesh = load_unstructured_mesh(msh_p, E0=float(E_mpa), nu=float(nu), rho_mat=rho_t)
-    else:
+    if cell_type == "tet10":
         nx_e = int(nx) if nx is not None else preset.nx
         ny_e = int(ny) if ny is not None else preset.ny
         nz_e = int(nz) if nz is not None else preset.nz
         bbox_span = np.max(verts, axis=0) - np.min(verts, axis=0)
-        target_h = float(max(np.mean(bbox_span / np.array([nx_e, ny_e, nz_e])), np.min(bbox_span) / 14.0))
-        tet_mesh = generate_tet4_from_surface_mesh(
-            verts, faces, target_h=target_h, E0=float(E_mpa), nu=float(nu), rho_mat=rho_t, stl_path=stl_p
+        # Slightly coarser base spacing for quadratic Tet10 keeps solve time snappy while beating Tet4 accuracy.
+        target_h = float(max(np.mean(bbox_span / np.array([nx_e, ny_e, nz_e])) * 1.15, np.min(bbox_span) / 18.0))
+        cache_key = (model_id, round(target_h, 4), float(E_mpa), float(nu), float(rho_t))
+        with _TET10_CACHE_LOCK:
+            cached = _TET10_CACHE.get(cache_key)
+        if cached is not None:
+            tet_mesh = cached
+        else:
+            tet_mesh = generate_tet10_from_surface_mesh(
+                verts, faces, target_h=target_h, E0=float(E_mpa), nu=float(nu), rho_mat=rho_t, stl_path=stl_p
+            )
+            with _TET10_CACHE_LOCK:
+                if len(_TET10_CACHE) >= 24:
+                    _TET10_CACHE.clear()
+                _TET10_CACHE[cache_key] = tet_mesh
+    else:
+        use_prebuilt = (
+            msh_p is not None
+            and (nx is None or int(nx) == preset.nx)
+            and (ny is None or int(ny) == preset.ny)
+            and (nz is None or int(nz) == preset.nz)
         )
+        if use_prebuilt and msh_p is not None:
+            tet_mesh = load_unstructured_mesh(msh_p, E0=float(E_mpa), nu=float(nu), rho_mat=rho_t)
+        else:
+            nx_e = int(nx) if nx is not None else preset.nx
+            ny_e = int(ny) if ny is not None else preset.ny
+            nz_e = int(nz) if nz is not None else preset.nz
+            bbox_span = np.max(verts, axis=0) - np.min(verts, axis=0)
+            target_h = float(max(np.mean(bbox_span / np.array([nx_e, ny_e, nz_e])), np.min(bbox_span) / 14.0))
+            tet_mesh = generate_tet4_from_surface_mesh(
+                verts, faces, target_h=target_h, E0=float(E_mpa), nu=float(nu), rho_mat=rho_t, stl_path=stl_p
+            )
 
     fixed_nodes, load_nodes, origin = _select_cad_bc_nodes(preset.geometry_kind, tet_mesh.coords, tol_mm=0.5)
     return preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol
+
+
+def build_tet4_problem_from_preset(
+    model_id: str,
+    E_mpa: float = 70000.0,
+    nu: float = 0.33,
+    density_kg_m3: float = 2700.0,
+    *,
+    nx: int | None = None,
+    ny: int | None = None,
+    nz: int | None = None,
+) -> tuple[ModelPreset, UnstructuredMesh3D, np.ndarray, np.ndarray, list[float], float]:
+    """Backward-compatible wrapper returning a conforming ``tet4`` mesh for a CAD preset."""
+    return build_tet_problem_from_preset(
+        model_id,
+        E_mpa=E_mpa,
+        nu=nu,
+        density_kg_m3=density_kg_m3,
+        nx=nx,
+        ny=ny,
+        nz=nz,
+        cell_type="tet4",
+    )
 
 
 def preview_model_geometry(
@@ -416,19 +464,19 @@ def preview_model_geometry(
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl",
     fast_iter: bool = False,
 ) -> dict[str, Any]:
-    """Return initial geometry preview in ``voxel``, ``itd_hex`` (sub-cell), or ``tet4`` surface mode."""
+    """Return initial geometry preview in ``voxel``, ``itd_hex``, ``tet4``, or ``tet10`` surface mode."""
     stl_p, _ = _resolve_preset_cad_files(model_id)
-    eff_mode: Literal["voxel", "itd_hex", "tet4"]
+    eff_mode: Literal["voxel", "itd_hex", "tet4", "tet10"]
     if mesh_mode == "auto":
         eff_mode = "itd_hex" if stl_p is not None else "voxel"
     else:
         eff_mode = mesh_mode
 
-    if eff_mode == "tet4" and stl_p is not None:
-        preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol = build_tet4_problem_from_preset(
-            model_id, nx=nx, ny=ny, nz=nz
+    if eff_mode in ("tet4", "tet10") and stl_p is not None:
+        preset, tet_mesh, fixed_nodes, load_nodes, origin, cad_vol = build_tet_problem_from_preset(
+            model_id, nx=nx, ny=ny, nz=nz, cell_type=eff_mode  # type: ignore[arg-type]
         )
-        surf_payload = build_tet4_surface_payload(
+        surf_payload = build_tet_surface_payload(
             tet_mesh,
             fixed_nodes=fixed_nodes,
             load_nodes=load_nodes,
@@ -440,7 +488,7 @@ def preview_model_geometry(
         mass_g = float(np.sum(tet_mesh.elem_volumes) * tet_mesh.rho_mat * 1e6)
         return {
             "preview": True,
-            "mesh_mode": "tet4",
+            "mesh_mode": eff_mode,
             "has_cad": True,
             "model": asdict(preset),
             "bbox": [round(float(span[0]), 2), round(float(span[1]), 2), round(float(span[2]), 2)],
@@ -616,7 +664,7 @@ def build_problem_from_preset(
         bmin = np.min(verts, axis=0)
         bmax = np.max(verts, axis=0)
         mesh = vox.mesh
-        eff_hex_mode = "itd_hex" if mesh_mode in ("auto", "itd_hex", "tet4") else "voxel"
+        eff_hex_mode = "itd_hex" if mesh_mode in ("auto", "itd_hex", "tet4", "tet10") else "voxel"
         if eff_hex_mode == "itd_hex":
             evf = compute_surface_subcell_volume_fractions(
                 verts, faces, vox, bmin=bmin, bmax=bmax, n_sub=max(2, int(n_sub)), alpha_min=1e-6
@@ -936,7 +984,7 @@ def run_interactive_to_job(
     nx: int | None = None,
     ny: int | None = None,
     nz: int | None = None,
-    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto",
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = "auto",
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma",
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto",
     pgd_preset: Literal["base", "balanced", "refined"] | None = None,
@@ -955,6 +1003,7 @@ def run_interactive_to_job(
     warm_start_is_design: bool = False,
     continue_state: dict[str, Any] | None = None,
     load_element_indices: list[int] | None = None,
+    auto_verify_kratos: bool = False,
     on_step: Any = None,
     cancel_event: Any = None,
     return_result_object: bool = False,
@@ -966,7 +1015,7 @@ def run_interactive_to_job(
         raise ValueError("Conflicting values passed for use_pc_rb and legacy alias use_rb_recycle.")
     pc_rb_arg = use_pc_rb if use_pc_rb is not None else use_rb_recycle
     eff_to_mesh_mode: Literal["auto", "itd_hex", "voxel"] = (
-        "itd_hex" if mesh_mode == "tet4" else mesh_mode
+        "itd_hex" if mesh_mode in ("tet4", "tet10") else mesh_mode
     )
     preset, prob = build_problem_from_preset(
         model_id,
@@ -1082,6 +1131,7 @@ def run_interactive_to_job(
         cancel_event=cancel_event,
         dynamic_method=dynamic_method,
         two_stage_esl_warmstart=(dynamic_method in ("modal_adjoint", "direct_adjoint") and n_iter >= 6),
+        auto_verify_kratos_binary=bool(auto_verify_kratos),
     )
     elapsed_s = time.perf_counter() - t0
     payload = result.to_web_payload(asdict(preset), analysis_type=analysis_type)

@@ -61,6 +61,11 @@ def build_1d_element_basis(
     Me = np.zeros((n_elem, max_local, max_local), dtype=np.float64)
     De = np.zeros((n_elem, max_local, max_local), dtype=np.float64)
     Se = np.zeros((n_elem, max_local, max_local), dtype=np.float64)
+    phi_mid = np.zeros((n_elem, max_local), dtype=np.float64)
+    dphi_mid = np.zeros((n_elem, max_local), dtype=np.float64)
+    phi_gp2 = np.zeros((n_elem, 2, max_local), dtype=np.float64)
+    dphi_gp2 = np.zeros((n_elem, 2, max_local), dtype=np.float64)
+    gp2_xi = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
 
     def eval_basis(e: int, x_val: float, act_nodes: np.ndarray) -> np.ndarray:
         x0, x1 = xs[e], xs[e + 1]
@@ -111,6 +116,20 @@ def build_1d_element_basis(
             Me[e, :m, :m] += jw * np.outer(phi, phi)
             De[e, :m, :m] += jw * np.outer(phi, dphi)
             Se[e, :m, :m] += jw * np.outer(dphi, dphi)
+        # Precompute centroid and 2-point Gauss values/derivatives for exact C-HiDeNN stress postprocessing
+        if not use_chidenn:
+            phi_mid[e, :2] = (0.5, 0.5)
+            dphi_mid[e, :2] = (-1.0 / h, 1.0 / h)
+            for g_i, xi_g in enumerate(gp2_xi):
+                phi_gp2[e, g_i, :2] = (0.5 * (1.0 - xi_g), 0.5 * (1.0 + xi_g))
+                dphi_gp2[e, g_i, :2] = (-1.0 / h, 1.0 / h)
+        else:
+            phi_mid[e, :m] = eval_basis(e, x_mid, act)
+            dphi_mid[e, :m] = (eval_basis(e, x_mid + eps_fd, act) - eval_basis(e, x_mid - eps_fd, act)) / (2.0 * eps_fd)
+            for g_i, xi_g in enumerate(gp2_xi):
+                xg = x_mid + half_h * xi_g
+                phi_gp2[e, g_i, :m] = eval_basis(e, xg, act)
+                dphi_gp2[e, g_i, :m] = (eval_basis(e, xg + eps_fd, act) - eval_basis(e, xg - eps_fd, act)) / (2.0 * eps_fd)
 
     Me = 0.5 * (Me + np.swapaxes(Me, 1, 2))
     Se = 0.5 * (Se + np.swapaxes(Se, 1, 2))
@@ -121,6 +140,10 @@ def build_1d_element_basis(
         "Me": Me,
         "De": De,
         "Se": Se,
+        "phi_mid": phi_mid,
+        "dphi_mid": dphi_mid,
+        "phi_gp2": phi_gp2,
+        "dphi_gp2": dphi_gp2,
     }
 
 

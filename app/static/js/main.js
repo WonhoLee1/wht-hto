@@ -13,6 +13,7 @@ import {
   fetchWizardRecommendation,
   getExportUrl,
   runAnalysisCompare,
+  runMeshConvergence,
   runParametricSweep,
   runStandaloneAnalysis,
   runTrackCompare,
@@ -756,9 +757,11 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
     viewer.renderCadOverlay(res.cad_overlay || null, Boolean($("chkCadOverlay")?.checked ?? true));
   }
 
-  const mmBadge = res.mesh_mode === "tet4"
-    ? "Tet4(Gmsh)"
-    : res.mesh_mode === "itd_hex"
+  const mmBadge = res.mesh_mode === "tet10"
+    ? "Tet10(Gmsh 2차)"
+    : res.mesh_mode === "tet4"
+      ? "Tet4(Gmsh)"
+      : res.mesh_mode === "itd_hex"
       ? "ITD 헥사"
       : res.mesh_mode === "voxel"
         ? "0/1 복셀"
@@ -784,7 +787,8 @@ function renderCurrentScene(customVoxels = null, frameMeta = null) {
     const m = res.metrics || {};
     const f1Txt = m.f1_hz != null ? ` · f1: ${escapeHtml(m.f1_hz)} Hz` : "";
     const dafTxt = m.daf != null ? ` · DAF: ${escapeHtml(m.daf)}×` : "";
-    const vmTxt = m.vm_p99_mpa != null ? ` · σ_P99: ${escapeHtml(m.vm_p99_mpa)} MPa` : "";
+    const vmGpTxt = m.vm_gp_max_mpa != null ? ` (GP max: ${escapeHtml(m.vm_gp_max_mpa)})` : "";
+    const vmTxt = m.vm_p99_mpa != null ? ` · σ_P99: ${escapeHtml(m.vm_p99_mpa)} MPa${vmGpTxt}` : "";
     const elemLbl = isTet ? `표면 ${count}△ (${res.surface_mesh.n_tets} tets)` : `활성 복셀: ${count}`;
     $("hud").innerHTML =
       `<b>[${escapeHtml(res.model.id)}] ${escapeHtml(res.model.name)}</b>`
@@ -1708,6 +1712,7 @@ function buildRunPayload() {
     initial_density: Math.min(0.99, Math.max(0.01,
       parseFloat($("rhoInit").value) || (parseFloat($("volFrac").value) || 0.35))),
     load_element_indices: state.loadSelected.size > 0 ? [...state.loadSelected].sort((a, b) => a - b) : null,
+    auto_verify_kratos: Boolean($("chkAutoKratos")?.checked),
   };
 }
 
@@ -1794,7 +1799,11 @@ function applyFinishedResult(jobId, data) {
   }
   refreshAllCharts();
   setExportButtonsEnabled(true);
-  $("kratosBadge").style.display = "none";
+  if (data.kratos_verification) {
+    renderKratosBadge(data.kratos_verification);
+  } else {
+    $("kratosBadge").style.display = "none";
+  }
 
   updateContinueState();
   const statusMsg = data.cancelled ? "중지됨 — 현재까지 최적 형상 표시" : `최적화 완료 (${data.solver_info?.elapsed_s ?? "-"}s)`;
@@ -1906,7 +1915,7 @@ function applyStandaloneAnalysisResult(data) {
     strip.innerHTML =
       `<span class="kpi-chip">솔버 <b class="kpi-chip-val">${escapeHtml(_formatAppliedSolverTag(si))}</b></span>`
       + `<span class="kpi-chip">메모리 <b class="kpi-chip-val">${kTxt}</b></span>`
-      + `<span class="kpi-chip">σ_P99 <b class="kpi-chip-val">${m.vm_p99_mpa != null ? Number(m.vm_p99_mpa).toFixed(2) + " MPa" : "-"}</b></span>`
+      + `<span class="kpi-chip" title="요소 중심 P99 응력${m.vm_gp_max_mpa != null ? ' · 가우스점 최대 ' + Number(m.vm_gp_max_mpa).toFixed(2) + ' MPa' : ''}">σ_P99 <b class="kpi-chip-val">${m.vm_p99_mpa != null ? Number(m.vm_p99_mpa).toFixed(2) + " MPa" : "-"}</b>${m.vm_gp_max_mpa != null ? ` <small style="opacity:.78">(GP ${Number(m.vm_gp_max_mpa).toFixed(1)})</small>` : ""}</span>`
       + `<span class="kpi-chip">|u|max <b class="kpi-chip-val">${m.max_disp_mm != null ? Number(m.max_disp_mm).toFixed(4) + " mm" : "-"}</b></span>`
       + (m.f1_hz != null ? `<span class="kpi-chip">f1 <b class="kpi-chip-val">${Number(m.f1_hz).toFixed(1)} Hz</b></span>` : "")
       + (m.daf != null ? `<span class="kpi-chip">DAF <b class="kpi-chip-val">${Number(m.daf).toFixed(2)}×</b></span>` : "")
@@ -2045,19 +2054,113 @@ $("btnExportStl").onclick = () => { if (state.completedJobId) window.open(getExp
 $("btnExportVtk").onclick = () => { if (state.completedJobId) window.open(getExportUrl(state.completedJobId, "vtk"), "_blank"); };
 $("btnExportKratos").onclick = () => { if (state.completedJobId) window.open(getExportUrl(state.completedJobId, "kratos"), "_blank"); };
 
+function renderKratosBadge(rep) {
+  const el = $("kratosBadge");
+  if (!el || !rep) return;
+  const modeTag = rep.material_mode === "binary" ? "0/1" : "SIMP";
+  const f1Kr = rep.modal?.frequencies_hz?.[0];
+  const gapF = rep.surrogate_gap?.freq_gap_pct;
+  const gapU = rep.surrogate_gap?.disp_gap_pct;
+  const vmKr = rep.static?.vm_max_mpa;
+  const mnd = rep.grayness_mnd_pct;
+  const verdict = rep.verdict || (gapF <= 10 ? "PASS" : "WARN");
+  const cls = verdict === "PASS" ? "PASS" : (verdict === "WARN" ? "WARN" : "FAIL");
+  const parts = [`KRATOS ${modeTag} ${verdict}`];
+  if (f1Kr != null) parts.push(`f1=${f1Kr}Hz(Δ${gapF}%)`);
+  if (rep.static != null && gapU != null) parts.push(`|u|Δ${gapU}%`);
+  if (vmKr != null) parts.push(`σ=${Number(vmKr).toFixed(1)}MPa`);
+  el.style.display = "inline-block";
+  el.textContent = parts.join(" · ");
+  el.className = `badge ${cls}`;
+  el.title = `모드: ${modeTag} (임계 ρ≥${rep.solid_threshold ?? 0.45}) · 회색도 Mnd=${mnd ?? "-"}% · C Δ=${rep.compliance_gap_pct ?? "-"}% · Kratos σ_P99=${rep.static?.vm_p99_mpa ?? "-"} MPa`;
+}
+
+function renderMeshConvergenceCard(rep) {
+  const card = $("meshConvCard");
+  if (!card || !rep) return;
+  const cls = rep.verdict === "CONVERGED" ? "PASS" : (rep.verdict === "MARGINAL" ? "WARN" : "FAIL");
+  const rowsHtml = (rep.levels || []).map((lv) =>
+    `<tr>`
+    + `<td>${escapeHtml(lv.label)}</td>`
+    + `<td>${lv.nx}×${lv.ny}×${lv.nz}</td>`
+    + `<td>${Number(lv.h_char_mm).toFixed(2)}</td>`
+    + `<td>${Number(lv.max_disp_mm).toFixed(5)}</td>`
+    + `<td>${Number(lv.vm_gp_max_mpa).toFixed(2)}</td>`
+    + `</tr>`
+  ).join("");
+  const gciTxt = rep.gci_fine_disp_pct != null ? `GCI=${Number(rep.gci_fine_disp_pct).toFixed(2)}%` : "GCI=N/A";
+  const pTxt = rep.p_obs_disp != null ? `p=${Number(rep.p_obs_disp).toFixed(2)}` : rep.convergence_type;
+  const extTxt = rep.u_extrap_mm != null ? ` · u_ext=${Number(rep.u_extrap_mm).toFixed(5)}mm` : "";
+  card.style.display = "block";
+  card.innerHTML =
+    `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">`
+    + `<b style="font-size:10.5px">📏 메쉬 수렴성 (${escapeHtml(rep.mesh_mode)})</b>`
+    + `<span class="badge ${cls}">${escapeHtml(rep.verdict)}</span></div>`
+    + `<table style="width:100%;font-size:9.5px;border-collapse:collapse;margin-bottom:3px">`
+    + `<thead><tr style="opacity:.75"><th style="text-align:left">단계</th><th>격자</th><th>h(mm)</th><th>|u|(mm)</th><th>σ_GP</th></tr></thead>`
+    + `<tbody>${rowsHtml}</tbody></table>`
+    + `<div style="font-size:9.5px;opacity:.9">Δu₂₁=${Number(rep.delta_disp_21_pct).toFixed(2)}% · ΔC₂₁=${Number(rep.delta_c_21_pct).toFixed(2)}% · ${escapeHtml(pTxt)} · ${escapeHtml(gciTxt)}${escapeHtml(extTxt)} (${rep.total_elapsed_s}s)</div>`
+    + `<div style="font-size:9.5px;opacity:.8;margin-top:2px">${escapeHtml(rep.recommendation || "")}</div>`;
+}
+
+if ($("btnMeshConvergence")) {
+  $("btnMeshConvergence").onclick = async () => {
+    if (state.running) {
+      showToast("다른 작업이 실행 중입니다.", "warn");
+      return;
+    }
+    const btn = $("btnMeshConvergence");
+    const dims = getMeshDims();
+    const isDyn = $("analysisType")?.value === "dynamic";
+    state.running = true;
+    btn.disabled = true;
+    btn.textContent = "수렴성 분석 중...";
+    try {
+      const rep = await runMeshConvergence({
+        model_id: state.activeModelId || "A01",
+        analysis_type: isDyn ? "dynamic" : "static",
+        mesh_mode: $("meshMode")?.value || "auto",
+        nx: Math.max(6, Math.min(32, dims.nx)),
+        ny: Math.max(3, Math.min(14, dims.ny)),
+        nz: Math.max(3, Math.min(20, dims.nz)),
+        E_mpa: +(parseFloat($("eMpa")?.value) || 70000),
+        nu: +(parseFloat($("nuVal")?.value) || 0.33),
+        density_kg_m3: +(parseFloat($("rhoKg")?.value) || 2700),
+        load_scale: isDyn ? +(parseFloat($("loadScale")?.value) || 1.0) : +(parseFloat($("staticLoadScale")?.value) || 1.0),
+        solver_mode: "track_fem",
+        dynamic_algo: "dyn_fem_modal",
+        dynamic_source: isDyn ? ($("dynSource")?.value || "half_sine") : null,
+        n_modes: 6,
+      });
+      renderMeshConvergenceCard(rep);
+      showToast(`메쉬 수렴성 완료: ${rep.verdict} (Δu=${rep.delta_disp_21_pct}%)`, rep.verdict === "CONVERGED" ? "success" : "warn", 6000);
+    } catch (err) {
+      showToast(`메쉬 수렴성 실패: ${err.message}`, "error", 6000);
+    } finally {
+      state.running = false;
+      btn.disabled = false;
+      btn.textContent = "📏 메쉬 수렴성 체크 (3단계 h-Refinement)";
+    }
+  };
+}
+
 $("btnVerifyKratos").onclick = async () => {
   if (!state.completedJobId) return;
   const btn = $("btnVerifyKratos");
   btn.disabled = true;
   btn.textContent = "검증중";
   try {
-    const rep = await verifyJobWithKratos(state.completedJobId);
+    const thresh = parseFloat($("slRho")?.value || "0.45");
+    const rep = await verifyJobWithKratos(state.completedJobId, {
+      material_mode: "binary",
+      solid_threshold: thresh,
+      run_static: true,
+    });
+    renderKratosBadge(rep);
     const f1Kr = rep.modal?.frequencies_hz?.[0];
     const gapF = rep.surrogate_gap?.freq_gap_pct;
-    $("kratosBadge").style.display = "inline-block";
-    $("kratosBadge").textContent = `KRATOS f1=${f1Kr}Hz (gap ${gapF}%)`;
-    $("kratosBadge").className = `badge ${gapF <= 10 ? "PASS" : "WARN"}`;
-    showToast(`Kratos 10.4.4 검증 완료: f1=${f1Kr} Hz (오차 ${gapF}%)`, gapF <= 10 ? "success" : "warn", 6000);
+    const gapU = rep.surrogate_gap?.disp_gap_pct;
+    showToast(`Kratos 0/1 검증 ${rep.verdict}: f1=${f1Kr} Hz (Δ${gapF}%), |u| Δ${gapU}%`, rep.verdict === "PASS" ? "success" : "warn", 6000);
   } catch (err) {
     showToast(`Kratos 검증 실패: ${err.message}`, "error", 6000);
   } finally {
@@ -3039,13 +3142,15 @@ function initAnalysisCompareUI(catalogData) {
     const list = hasCad
       ? (isDyn
         ? [
-          ["tet4::dyn_tet4_modal", "[Tet4 Gmsh] 모달 (Newmark-β)"],
-          ["itd_hex::dyn_fem_modal", "[ITD헥사] FEM 모달"],
+          ["tet10::dyn_tet10_modal", "[Tet10 Gmsh 2차] 모달 (Consistent M · Mode-Accel)"],
+          ["tet4::dyn_tet4_modal", "[Tet4 Gmsh] 모달 (Newmark-β · Mode-Accel)"],
+          ["itd_hex::dyn_fem_modal", "[ITD헥사] FEM 모달 (Mode-Accel)"],
           ["itd_hex::dyn_td_modal", "[ITD헥사] 1D-TD 모달"],
-          ["voxel::dyn_fem_modal", "[0/1복셀] FEM 모달"],
+          ["voxel::dyn_fem_modal", "[0/1복셀] FEM 모달 (Mode-Accel)"],
           ...baseList,
         ]
         : [
+          ["tet10::tet10_fem", "[Tet10 Gmsh 2차] 고정밀 FEM"],
           ["tet4::tet4_fem", "[Tet4 Gmsh] 적합 FEM"],
           ["itd_hex::track_a_pcg_itd", "[ITD헥사] Track A+ITD"],
           ["itd_hex::track_fem", "[ITD헥사] Track FEM"],
@@ -3086,7 +3191,7 @@ function initAnalysisCompareUI(catalogData) {
       if (forceFit) viewer?.fitToView(data.bbox);
       if ($("acStatus")) {
         const countTxt = data.surface_mesh
-          ? `Tet4 ${data.surface_mesh.n_tets} tets (ΔVol ${data.metrics?.vol_err_pct ?? 0}%)`
+          ? `${data.surface_mesh.cell_type === "tet10" ? "Tet10" : "Tet4"} ${data.surface_mesh.n_tets} tets (ΔVol ${data.metrics?.vol_err_pct ?? 0}%)`
           : `활성 복셀 ${data.voxels.length.toLocaleString()}개${data.has_cad ? ` (ΔVol ${data.metrics?.vol_err_pct ?? 0}%)` : ""}`;
         $("acStatus").textContent = `[${mid}] ${data.model.name} · ${countTxt} 프리뷰 표시`;
       }

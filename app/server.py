@@ -48,6 +48,7 @@ from wht_hto.studio_track_compare import (
     build_track_compare_preview,
     run_studio_track_comparison,
 )
+from wht_hto.verification.mesh_convergence import run_mesh_convergence_study
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROFILES_DIR = REPO_ROOT / "data" / "profiles"
@@ -137,7 +138,7 @@ class RunJobRequest(BaseModel):
     maxdim_mm: float | None = Field(default=None, gt=0.0)
     min_freq_hz: float | None = Field(default=None, gt=0.0)
     max_stress_mpa: float | None = Field(default=None, gt=0.0)
-    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = "auto"
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
     solver_mode: Literal["auto", "fem_3d", "hidenn_td", "hidenn_pcg"] = "auto"
     preconditioner: Literal["auto", "block_jacobi", "gmg"] = "auto"
@@ -154,6 +155,7 @@ class RunJobRequest(BaseModel):
     initial_density: float | None = Field(default=None, ge=0.01, le=1.0)
     warm_start_job_id: str | None = None
     load_element_indices: list[int] | None = None
+    auto_verify_kratos: bool = False
 
 
 class UploadProfileRequest(BaseModel):
@@ -190,7 +192,7 @@ class TrackCompareRequest(BaseModel):
 class StandaloneAnalysisRequest(BaseModel):
     model_id: str = "A01"
     analysis_type: Literal["static", "dynamic"] = "static"
-    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = "auto"
     n_sub: int = Field(default=2, ge=1, le=4)
     E_mpa: float = Field(default=70000.0, gt=0.0)
     nu: float = Field(default=0.33, ge=0.0, lt=0.5)
@@ -214,11 +216,28 @@ class StandaloneAnalysisRequest(BaseModel):
     load_element_indices: list[int] | None = None
 
 
+class MeshConvergenceRequest(BaseModel):
+    model_id: str = "A01"
+    analysis_type: Literal["static", "dynamic"] = "static"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = "auto"
+    nx: int = Field(default=16, ge=6, le=32)
+    ny: int = Field(default=6, ge=3, le=14)
+    nz: int = Field(default=12, ge=3, le=20)
+    E_mpa: float = Field(default=70000.0, gt=0.0)
+    nu: float = Field(default=0.33, ge=0.0, lt=0.5)
+    density_kg_m3: float = Field(default=2700.0, gt=0.0)
+    load_scale: float = Field(default=1.0, gt=0.0)
+    solver_mode: str = "track_fem"
+    dynamic_algo: str = "dyn_fem_modal"
+    dynamic_source: str | None = None
+    n_modes: int = Field(default=6, ge=1, le=16)
+
+
 class AnalysisCompareRequest(BaseModel):
     model_id: str = "A01"
     analysis_type: Literal["static", "dynamic"] = "static"
     compare_mode: Literal["vs_fem", "pair_ab", "cross_mesh"] = "vs_fem"
-    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = "auto"
     n_sub: int = Field(default=2, ge=1, le=4)
     algorithms: list[str] | None = Field(default=None, max_length=10)
     algo_a: str | None = None
@@ -244,7 +263,7 @@ class SolverRecommendRequest(BaseModel):
     ny: int | None = Field(default=None, ge=2, le=24)
     nz: int | None = Field(default=None, ge=2, le=30)
     analysis_type: Literal["static", "dynamic"] = "static"
-    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = "auto"
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = "auto"
     optimizer: Literal["oc", "nlopt_ccsaq", "nlopt_mma"] = "nlopt_mma"
     dynamic_method: Literal["esl", "modal_adjoint", "direct_adjoint"] = "esl"
     min_freq_hz: float | None = Field(default=None, gt=0.0)
@@ -260,7 +279,7 @@ class WizardRecommendRequest(BaseModel):
     nx: int = Field(default=24, ge=3, le=120)
     ny: int = Field(default=8, ge=2, le=60)
     nz: int = Field(default=10, ge=2, le=60)
-    mesh_type: Literal["structured_h8", "unstructured_tet4"] = "structured_h8"
+    mesh_type: Literal["structured_h8", "unstructured_tet4", "unstructured_tet10"] = "structured_h8"
     memory_concern: bool = False
     memory_budget_mb: float | None = Field(default=None, gt=0.0)
     has_cad_or_nonplanar_bc: bool = False
@@ -589,8 +608,8 @@ def _execute_request_core(
         }
         if req.model_id not in _preset_dims:
             raise ValueError(f"Unknown warm-start model_id: {req.model_id!r}")
-        _prev_mm = "itd_hex" if prev_request.mesh_mode == "tet4" else prev_request.mesh_mode
-        _req_mm = "itd_hex" if req.mesh_mode == "tet4" else req.mesh_mode
+        _prev_mm = "itd_hex" if prev_request.mesh_mode in ("tet4", "tet10") else prev_request.mesh_mode
+        _req_mm = "itd_hex" if req.mesh_mode in ("tet4", "tet10") else req.mesh_mode
         if _prev_mm != _req_mm:
             raise ValueError(
                 f"Warm-start mesh_mode mismatch: source {_prev_mm!r} vs requested {_req_mm!r}."
@@ -673,6 +692,7 @@ def _execute_request_core(
         warm_start_is_design=warm_start_is_design,
         continue_state=continue_state,
         load_element_indices=req.load_element_indices,
+        auto_verify_kratos=req.auto_verify_kratos,
         on_step=_on_step,
         cancel_event=job_state.cancel_event if job_state is not None else None,
         return_result_object=True,
@@ -835,7 +855,7 @@ def get_model_preview(
     nx: int | None = Query(default=None, ge=3, le=60),
     ny: int | None = Query(default=None, ge=2, le=24),
     nz: int | None = Query(default=None, ge=2, le=30),
-    mesh_mode: Literal["auto", "itd_hex", "tet4", "voxel"] = Query(default="auto"),
+    mesh_mode: Literal["auto", "itd_hex", "tet4", "tet10", "voxel"] = Query(default="auto"),
     n_sub: int = Query(default=2, ge=1, le=4),
 ) -> dict[str, Any]:
     try:
@@ -1027,7 +1047,13 @@ def export_job_artifact(job_id: str, fmt: Literal["stl", "vtk", "kratos"]) -> Re
 
 
 @app.post("/api/jobs/{job_id}/verify/kratos")
-def verify_job_kratos(job_id: str) -> dict[str, Any]:
+def verify_job_kratos(
+    job_id: str,
+    material_mode: Literal["binary", "simp"] = Query(default="binary"),
+    solid_threshold: float = Query(default=0.45, ge=0.1, le=0.9),
+    n_modes: int = Query(default=6, ge=1, le=12),
+    run_static: bool = Query(default=True),
+) -> dict[str, Any]:
     with _JOBS_LOCK:
         js = _JOBS.get(job_id)
     if js is None:
@@ -1037,10 +1063,71 @@ def verify_job_kratos(job_id: str) -> dict[str, Any]:
     if res_obj is None:
         raise HTTPException(status_code=404, detail=f"Completed job not found: {job_id}")
     try:
-        rep = res_obj.verify_with_kratos(n_modes=6)
-        return rep.to_dict()
+        rep = res_obj.verify_with_kratos(
+            n_modes=n_modes,
+            material_mode=material_mode,
+            solid_threshold=solid_threshold,
+            run_static=run_static,
+        )
+        rep_dict = rep.to_dict()
+        with js.lock:
+            res_obj.kratos_verification = rep_dict
+            if js.result_payload is not None:
+                js.result_payload["kratos_verification"] = rep_dict
+        return rep_dict
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/analysis/mesh-convergence")
+def run_mesh_convergence_endpoint(req: MeshConvergenceRequest) -> dict[str, Any]:
+    """Run a 3-level ASME V&V 20 h-refinement mesh convergence & Richardson extrapolation study."""
+    global _ACTIVE_JOB_ID
+    job_id = f"mcv_{uuid.uuid4().hex[:8]}"
+    js = JobState(job_id=job_id, request=RunJobRequest(model_id=req.model_id), status="running")
+    with _JOBS_LOCK:
+        if _ACTIVE_JOB_ID is not None:
+            active = _JOBS.get(_ACTIVE_JOB_ID)
+            if active is not None:
+                with active.lock:
+                    is_busy = active.status in ("queued", "running")
+                if is_busy:
+                    raise HTTPException(status_code=409, detail="Another analysis/optimization job is already running.")
+        _JOBS[job_id] = js
+        _ACTIVE_JOB_ID = job_id
+    prof_dir = PROFILES_DIR
+    if req.analysis_type == "dynamic" and req.dynamic_source and req.dynamic_source not in ("half_sine", "sine"):
+        safe_name = Path(req.dynamic_source).name
+        if (UPLOADS_DIR / safe_name).exists() and not (PROFILES_DIR / safe_name).exists():
+            prof_dir = UPLOADS_DIR
+    try:
+        rep = run_mesh_convergence_study(
+            req.model_id,
+            analysis_type=req.analysis_type,
+            mesh_mode=req.mesh_mode,
+            nx=req.nx,
+            ny=req.ny,
+            nz=req.nz,
+            E_mpa=req.E_mpa,
+            nu=req.nu,
+            density_kg_m3=req.density_kg_m3,
+            load_scale=req.load_scale,
+            solver_mode=req.solver_mode,
+            dynamic_algo=req.dynamic_algo,
+            dynamic_source=req.dynamic_source,
+            n_modes=req.n_modes,
+            profiles_dir=prof_dir,
+        )
+        return rep.to_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Mesh convergence study failed: {exc}") from exc
+    finally:
+        with _JOBS_LOCK:
+            _JOBS.pop(job_id, None)
+            if _ACTIVE_JOB_ID == job_id:
+                _ACTIVE_JOB_ID = None
 
 
 @app.get("/api/portal/summary")
@@ -1422,7 +1509,7 @@ def run_track_compare(req: TrackCompareRequest) -> dict[str, Any]:
 def recommend_solvers_endpoint(req: SolverRecommendRequest) -> dict[str, Any]:
     """Return ranked candidate solvers with Memory / Speed / Accuracy benchmark evidence."""
     try:
-        eff_hex_mm: Literal["auto", "itd_hex", "voxel"] = "itd_hex" if req.mesh_mode == "tet4" else req.mesh_mode
+        eff_hex_mm: Literal["auto", "itd_hex", "voxel"] = "itd_hex" if req.mesh_mode in ("tet4", "tet10") else req.mesh_mode
         _, prob = build_problem_from_preset(
             req.model_id, nx=req.nx, ny=req.ny, nz=req.nz, mesh_mode=eff_hex_mm
         )
@@ -1434,7 +1521,10 @@ def recommend_solvers_endpoint(req: SolverRecommendRequest) -> dict[str, Any]:
         req.min_freq_hz is not None or req.max_stress_mpa is not None or use_beyond_esl
     )
     report = recommend_solvers(
-        mesh_type=("unstructured_tet4" if req.mesh_mode == "tet4" else "structured_h8"),
+        mesh_type=(
+            "unstructured_tet10" if req.mesh_mode == "tet10"
+            else ("unstructured_tet4" if req.mesh_mode == "tet4" else "structured_h8")
+        ),
         matrix_type="spd",
         nx=prob.mesh.nx,
         ny=prob.mesh.ny,
@@ -1552,8 +1642,9 @@ def wizard_recommend_endpoint(req: WizardRecommendRequest) -> dict[str, Any]:
         caveats.append("순수 1D 분리(hidenn_td)는 급경계 0/1 위상최적화에서 반드시 Kratos 10.4.4 검증 게이트를 통과해야 합니다.")
     if req.goal == "parametric_sweep":
         caveats.append("10회 이상 반복 탐색 시 Track B(ParametricTOSurrogate) + +PC+RB 결합을 권장하며, OOD/구속 변경 시 Cold Track A+PC+RB로 폴백하세요.")
-    if req.mesh_type == "unstructured_tet4":
-        caveats.append("비정형 Tet4 메쉬는 직교 텐서 솔버 대신 Track FEM(PyPARDISO) 또는 Kratos 체적적합 경로를 사용합니다.")
+    if req.mesh_type in ("unstructured_tet4", "unstructured_tet10"):
+        t_lbl = "Tet10 (2차 고정밀)" if req.mesh_type == "unstructured_tet10" else "Tet4 (1차)"
+        caveats.append(f"비정형 {t_lbl} 메쉬는 직교 텐서 솔버 대신 Track FEM(PyPARDISO) 또는 Kratos 체적적합 경로를 사용합니다.")
     if not hw.pardiso_available:
         caveats.append("현재 SciPy SuperLU 백엔드가 감지되었습니다. `uv sync --extra pardiso` 설치 시 직접해가 4~17× 빨라집니다.")
 

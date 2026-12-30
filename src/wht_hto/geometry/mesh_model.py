@@ -99,6 +99,60 @@ def unit_h8_centroid_stress_matrix(dx: float, dy: float, dz: float, E0: float, n
     return D0 @ B0
 
 
+def unit_h8_gp_stress_matrices(dx: float, dy: float, dz: float, E0: float, nu: float = 0.33) -> np.ndarray:
+    """Compute the ``(8, 6, 24)`` solid stress operators ``S_g = D0 @ B(xi_g)`` at ``2x2x2`` Gauss points.
+
+    Args:
+        dx: Element length along X (mm).
+        dy: Element length along Y (mm).
+        dz: Element length along Z (mm).
+        E0: Base solid Young's modulus (MPa).
+        nu: Poisson's ratio in ``[0, 0.5)``.
+
+    Returns:
+        ``(8, 6, 24)`` FP64 array mapping 24-DOF element displacement (mm) to Voigt stress (MPa)
+        at the 8 Gauss points ordered by nested loops ``(xi, eta, zeta) in (-1/sqrt(3), +1/sqrt(3))``.
+    """
+    c = E0 / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    D0 = c * np.array(
+        [
+            [1.0 - nu, nu, nu, 0.0, 0.0, 0.0],
+            [nu, 1.0 - nu, nu, 0.0, 0.0, 0.0],
+            [nu, nu, 1.0 - nu, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu), 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu), 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.5 * (1.0 - 2.0 * nu)],
+        ],
+        dtype=np.float64,
+    )
+    xi_n = np.array([-1, 1, 1, -1, -1, 1, 1, -1], dtype=np.float64)
+    et_n = np.array([-1, -1, 1, 1, -1, -1, 1, 1], dtype=np.float64)
+    zt_n = np.array([-1, -1, -1, -1, 1, 1, 1, 1], dtype=np.float64)
+    gp = (-1.0 / math.sqrt(3.0), 1.0 / math.sqrt(3.0))
+    out = np.empty((8, 6, 24), dtype=np.float64)
+    idx = 0
+    for xi in gp:
+        for et in gp:
+            for zt in gp:
+                dN_dx = 0.125 * xi_n * (1.0 + et_n * et) * (1.0 + zt_n * zt) * (2.0 / dx)
+                dN_dy = 0.125 * (1.0 + xi_n * xi) * et_n * (1.0 + zt_n * zt) * (2.0 / dy)
+                dN_dz = 0.125 * (1.0 + xi_n * xi) * (1.0 + et_n * et) * zt_n * (2.0 / dz)
+                B = np.zeros((6, 24), dtype=np.float64)
+                for a in range(8):
+                    B[0, 3 * a + 0] = dN_dx[a]
+                    B[1, 3 * a + 1] = dN_dy[a]
+                    B[2, 3 * a + 2] = dN_dz[a]
+                    B[3, 3 * a + 0] = dN_dy[a]
+                    B[3, 3 * a + 1] = dN_dx[a]
+                    B[4, 3 * a + 1] = dN_dz[a]
+                    B[4, 3 * a + 2] = dN_dy[a]
+                    B[5, 3 * a + 0] = dN_dz[a]
+                    B[5, 3 * a + 2] = dN_dx[a]
+                out[idx] = D0 @ B
+                idx += 1
+    return out
+
+
 @dataclass
 class StructuredHexMesh3D:
     """Structured 3D H8 mesh for robot frame design & verification (consistent units, FP64)."""
@@ -164,6 +218,7 @@ class StructuredHexMesh3D:
         self.elem_vol = self.dx * self.dy * self.dz
         self.Ke_unit = unit_h8_stiffness_matrix(self.dx, self.dy, self.dz, self.nu)
         self.S0_centroid = unit_h8_centroid_stress_matrix(self.dx, self.dy, self.dz, self.E0, self.nu)
+        self.S0_gp = unit_h8_gp_stress_matrices(self.dx, self.dy, self.dz, self.E0, self.nu)
 
         self.axis_A_nodes = np.flatnonzero(np.isclose(self.coords[:, 0], 0.0))
         self.axis_B_nodes = np.flatnonzero(np.isclose(self.coords[:, 0], self.Lx))
