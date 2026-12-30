@@ -538,8 +538,25 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
             return eps @ (d_j @ eps)
 
         if self.mesh.cell_type == "tet10":
-            raise NotImplementedError("compute_node_coordinate_sensitivity is currently implemented for tet4 and hex8.")
-        if self.mesh.cell_type == "tet4":
+            dn_gp4_j = jnp.asarray(np.stack(_TET10_DN_GP4, axis=0), dtype=jnp.float64)  # (4, 3, 10)
+
+            def _elem_energy_tet10(xe: jnp.ndarray, ue_e: jnp.ndarray) -> jnp.ndarray:
+                u_mat = ue_e.reshape(10, 3)
+
+                def _gp_contrib(dn_dxi: jnp.ndarray) -> jnp.ndarray:
+                    jac = dn_dxi @ xe
+                    det_j = jnp.abs(jnp.linalg.det(jac))
+                    dn_dx = jnp.linalg.solve(jac, dn_dxi)
+                    grad_u = u_mat.T @ dn_dx.T
+                    return _strain_energy_voigt(grad_u) * (det_j * (1.0 / 24.0))
+
+                return jnp.sum(jax.vmap(_gp_contrib)(dn_gp4_j))
+
+            def _total_energy(x_all: jnp.ndarray) -> jnp.ndarray:
+                xe_all = x_all[conn_j]
+                ee = jax.vmap(_elem_energy_tet10)(xe_all, ue_j)
+                return jnp.sum(e_el_j * ee)
+        elif self.mesh.cell_type == "tet4":
             def _elem_energy_tet4(xe: jnp.ndarray, ue_e: jnp.ndarray) -> jnp.ndarray:
                 mat = jnp.concatenate([jnp.ones((4, 1), dtype=jnp.float64), xe], axis=1)
                 vol = jnp.abs(jnp.linalg.det(mat)) / 6.0
@@ -569,23 +586,124 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
                             )
                         )
             dn_gp_j = jnp.asarray(np.stack(dn_list, axis=0), dtype=jnp.float64)  # (8, 3, 8)
+            if self.hex_formulation == "b_bar":
+                p_vol_j = jnp.asarray((1.0 / 3.0) * np.outer(_HEX_VOIGT_M, _HEX_VOIGT_M), dtype=jnp.float64)
 
-            def _elem_energy_hex8(xe: jnp.ndarray, ue_e: jnp.ndarray) -> jnp.ndarray:
-                u_mat = ue_e.reshape(8, 3)
+                def _b_from_dn_j(dn_dx: jnp.ndarray) -> jnp.ndarray:
+                    b = jnp.zeros((6, 24), dtype=jnp.float64)
+                    for a in range(8):
+                        b = b.at[0, 3 * a + 0].set(dn_dx[0, a])
+                        b = b.at[1, 3 * a + 1].set(dn_dx[1, a])
+                        b = b.at[2, 3 * a + 2].set(dn_dx[2, a])
+                        b = b.at[3, 3 * a + 0].set(dn_dx[1, a])
+                        b = b.at[3, 3 * a + 1].set(dn_dx[0, a])
+                        b = b.at[4, 3 * a + 1].set(dn_dx[2, a])
+                        b = b.at[4, 3 * a + 2].set(dn_dx[1, a])
+                        b = b.at[5, 3 * a + 0].set(dn_dx[2, a])
+                        b = b.at[5, 3 * a + 2].set(dn_dx[0, a])
+                    return b
 
-                def _gp_contrib(dn_dxi: jnp.ndarray) -> jnp.ndarray:
-                    jac = dn_dxi @ xe
-                    det_j = jnp.abs(jnp.linalg.det(jac))
-                    dn_dx = jnp.linalg.solve(jac, dn_dxi)
-                    grad_u = u_mat.T @ dn_dx.T
-                    return _strain_energy_voigt(grad_u) * det_j
+                def _elem_energy_hex8_bbar(xe: jnp.ndarray, ue_e: jnp.ndarray) -> jnp.ndarray:
+                    def _gp_b_det(dn_dxi: jnp.ndarray) -> tuple[jnp.ndarray, jnp.ndarray]:
+                        jac = dn_dxi @ xe
+                        det_j = jnp.abs(jnp.linalg.det(jac))
+                        dn_dx = jnp.linalg.solve(jac, dn_dxi)
+                        return _b_from_dn_j(dn_dx), det_j
 
-                return jnp.sum(jax.vmap(_gp_contrib)(dn_gp_j))
+                    b_all, det_all = jax.vmap(_gp_b_det)(dn_gp_j)  # (8, 6, 24), (8,)
+                    b_vol_all = jax.vmap(lambda bg: p_vol_j @ bg)(b_all)
+                    b_vol_bar = jnp.sum(b_vol_all * det_all[:, None, None], axis=0) / jnp.sum(det_all)
+                    b_bar_all = b_all - b_vol_all + b_vol_bar[None, :, :]
+                    eps_all = jax.vmap(lambda bb: bb @ ue_e)(b_bar_all)
+                    return jnp.sum(jax.vmap(lambda e: e @ (d_j @ e))(eps_all) * det_all)
 
-            def _total_energy(x_all: jnp.ndarray) -> jnp.ndarray:
-                xe_all = x_all[conn_j]
-                ee = jax.vmap(_elem_energy_hex8)(xe_all, ue_j)
-                return jnp.sum(e_el_j * ee)
+                def _total_energy(x_all: jnp.ndarray) -> jnp.ndarray:
+                    xe_all = x_all[conn_j]
+                    ee = jax.vmap(_elem_energy_hex8_bbar)(xe_all, ue_j)
+                    return jnp.sum(e_el_j * ee)
+            elif self.hex_formulation == "q1m6":
+                dn0_j = jnp.asarray(_hex8_dn_dxi(0.0, 0.0, 0.0), dtype=jnp.float64)
+                dn_inc_all_j = jnp.asarray(
+                    np.stack([np.diag([-2.0 * xi, -2.0 * et, -2.0 * zt]) for xi, et, zt in _HEX_GP2_PTS], axis=0),
+                    dtype=jnp.float64,
+                )
+
+                def _b_from_dn_j(dn_dx: jnp.ndarray) -> jnp.ndarray:
+                    b = jnp.zeros((6, 24), dtype=jnp.float64)
+                    for a in range(8):
+                        b = b.at[0, 3 * a + 0].set(dn_dx[0, a])
+                        b = b.at[1, 3 * a + 1].set(dn_dx[1, a])
+                        b = b.at[2, 3 * a + 2].set(dn_dx[2, a])
+                        b = b.at[3, 3 * a + 0].set(dn_dx[1, a])
+                        b = b.at[3, 3 * a + 1].set(dn_dx[0, a])
+                        b = b.at[4, 3 * a + 1].set(dn_dx[2, a])
+                        b = b.at[4, 3 * a + 2].set(dn_dx[1, a])
+                        b = b.at[5, 3 * a + 0].set(dn_dx[2, a])
+                        b = b.at[5, 3 * a + 2].set(dn_dx[0, a])
+                    return b
+
+                def _ba_from_g_j(g_inc: jnp.ndarray) -> jnp.ndarray:
+                    ba = jnp.zeros((6, 9), dtype=jnp.float64)
+                    for m in range(3):
+                        gx, gy, gz = g_inc[0, m], g_inc[1, m], g_inc[2, m]
+                        ba = ba.at[0, 3 * m + 0].set(gx)
+                        ba = ba.at[1, 3 * m + 1].set(gy)
+                        ba = ba.at[2, 3 * m + 2].set(gz)
+                        ba = ba.at[3, 3 * m + 0].set(gy)
+                        ba = ba.at[3, 3 * m + 1].set(gx)
+                        ba = ba.at[4, 3 * m + 1].set(gz)
+                        ba = ba.at[4, 3 * m + 2].set(gy)
+                        ba = ba.at[5, 3 * m + 0].set(gz)
+                        ba = ba.at[5, 3 * m + 2].set(gx)
+                    return ba
+
+                def _elem_energy_hex8_q1m6(xe: jnp.ndarray, ue_e: jnp.ndarray) -> jnp.ndarray:
+                    j0 = dn0_j @ xe
+                    det_j0 = jnp.abs(jnp.linalg.det(j0))
+
+                    def _gp_mats(
+                        dn_dxi: jnp.ndarray, dn_inc_dxi: jnp.ndarray
+                    ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+                        jac = dn_dxi @ xe
+                        det_j = jnp.abs(jnp.linalg.det(jac))
+                        dn_dx = jnp.linalg.solve(jac, dn_dxi)
+                        b_u = _b_from_dn_j(dn_dx)
+                        g_inc = (det_j0 / det_j) * jnp.linalg.solve(j0, dn_inc_dxi)
+                        b_a = _ba_from_g_j(g_inc)
+                        k_uu = (b_u.T @ d_j @ b_u) * det_j
+                        k_ua = (b_u.T @ d_j @ b_a) * det_j
+                        k_aa = (b_a.T @ d_j @ b_a) * det_j
+                        return k_uu, k_ua, k_aa
+
+                    k_uu_all, k_ua_all, k_aa_all = jax.vmap(_gp_mats)(dn_gp_j, dn_inc_all_j)
+                    k_uu = jnp.sum(k_uu_all, axis=0)
+                    k_ua = jnp.sum(k_ua_all, axis=0)
+                    k_aa = jnp.sum(k_aa_all, axis=0)
+                    k_aa = 0.5 * (k_aa + k_aa.T)
+                    alpha = -jnp.linalg.solve(k_aa, k_ua.T @ ue_e)
+                    return ue_e @ (k_uu @ ue_e + k_ua @ alpha)
+
+                def _total_energy(x_all: jnp.ndarray) -> jnp.ndarray:
+                    xe_all = x_all[conn_j]
+                    ee = jax.vmap(_elem_energy_hex8_q1m6)(xe_all, ue_j)
+                    return jnp.sum(e_el_j * ee)
+            else:
+                def _elem_energy_hex8(xe: jnp.ndarray, ue_e: jnp.ndarray) -> jnp.ndarray:
+                    u_mat = ue_e.reshape(8, 3)
+
+                    def _gp_contrib(dn_dxi: jnp.ndarray) -> jnp.ndarray:
+                        jac = dn_dxi @ xe
+                        det_j = jnp.abs(jnp.linalg.det(jac))
+                        dn_dx = jnp.linalg.solve(jac, dn_dxi)
+                        grad_u = u_mat.T @ dn_dx.T
+                        return _strain_energy_voigt(grad_u) * det_j
+
+                    return jnp.sum(jax.vmap(_gp_contrib)(dn_gp_j))
+
+                def _total_energy(x_all: jnp.ndarray) -> jnp.ndarray:
+                    xe_all = x_all[conn_j]
+                    ee = jax.vmap(_elem_energy_hex8)(xe_all, ue_j)
+                    return jnp.sum(e_el_j * ee)
 
         grad_x = -jax.grad(_total_energy)(coords_j)
         return np.asarray(grad_x, dtype=np.float64)
@@ -651,6 +769,10 @@ class HiDeNNFEMSolver3D(BasePhysicsSolver):
                 new_ke[e] = _tet4_unit_stiffness(xe, self.d_unit)
             elif self.mesh.cell_type == "tet10":
                 new_ke[e] = _tet10_unit_stiffness(xe, self.d_unit)
+            elif self.hex_formulation == "b_bar":
+                new_ke[e] = _hex8_b_bar_unit_stiffness(xe, self.d_unit)
+            elif self.hex_formulation == "q1m6":
+                new_ke[e] = _hex8_q1m6_unit_stiffness(xe, self.d_unit)
             else:
                 new_ke[e] = _hex8_unit_stiffness(xe, self.d_unit)
         self.mesh = UnstructuredMesh3D(

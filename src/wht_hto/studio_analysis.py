@@ -875,7 +875,12 @@ def _solve_dynamic_single_algo(
         for k in range(len(freqs_arr)):
             v_glob = sep_mod.reconstruct_mode_3d(k).ravel()
             v_glob[fixed_dofs] = 0.0
-            norm_m = float(np.sqrt(max(float(v_glob @ (m_vec * v_glob)), 1e-30)))
+            if use_chidenn and any(td.use_chidenn_axes):
+                mv_glob = td.matvec_M(rho_m_3d, v_glob).ravel()
+                mv_glob[fixed_dofs] = 0.0
+                norm_m = float(np.sqrt(max(float(v_glob @ mv_glob), 1e-30)))
+            else:
+                norm_m = float(np.sqrt(max(float(v_glob @ (m_vec * v_glob)), 1e-30)))
             phi_full[:, k] = v_glob / norm_m
         p_modal = (phi_full.T @ b_rbe) @ loads_6.T
         q_dyn, q_qs, u_dyn_energy = newmark_modal_integrate(omegas, p_modal, dt=dt, zeta=damping_zeta)

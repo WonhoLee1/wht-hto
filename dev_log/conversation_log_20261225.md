@@ -675,3 +675,23 @@
   - Euler 기둥 `300×20×10`: `Hex8 Q1M6 λ₁=3.22802 vs 3.19848 (0.923% 오차)`, `M2=12.863, M3=29.207, M4=81.993`, `Tet10 < 3%`, 3D 고정단 포아송 횡압축 반전(`λ=+55,094`, `reverse=-3.228019`).
 - **HiDeNN 5대 차기 개선 과제 (`v3.39.0` 후보)**: ① `p`-Multigrid (`C-HiDeNN p=2 → p=1 GMG/Warp/PARDISO`), ② 1D 분리형 `B-bar` (`ν=0.499` 잠김·미수렴 해소), ③ `n=2` 얇은 축 패치 활성화 + `solid-void` 재료 인식 패치 클리핑, ④ `Tet10`/`Hex8 Q1M6` `r`-adaptivity (`dC/dX`), ⑤ 동적/좌굴 `C-HiDeNN` 일관질량·행렬-프리 `K_G` 연동.
 - **검증**: 신규 **`4 passed in 68.90s`**, 전체 CPU 회귀 **`284 passed, 4 deselected in 501.33s`** (`42`개 모듈), `ruff 0`, `JS_OK`, `BOM_FILES: 0`.
+
+## Turn 88 (2026-12-31) — CLI 상태줄 최적화 및 `v3.39.0`: HiDeNN 5대 핵심 업그레이드 완료
+- **사용자 요청**: 상태줄 오류(`exit status 1`) 및 지연 최적화 우선 수행 → HiDeNN 5대 핵심 개선 과제(`4qjs` / `4`) 일괄 구현·검증·문서 동기화·커밋·푸시.
+- **CLI 상태줄 최적화 (`C:\Users\GOODMAN\Apps\Antigravity Statusline\statusline.ps1`, `settings.json`)**:
+  - UTF-8 BOM(`EF-BB-BF`) 및 Nerd Font 아이콘 보존, `-NonInteractive` 적용, 백업본(`*.bak_20261231`) 유지 → 평균 지연 `6,590.3 ms → 1,349.0 ms` (`4.9×` 가속, `EXIT=0`).
+- **`v3.39.0` 주요 구현 (7개 소스 파일 수정 + 1개 테스트 모듈 신설)**:
+  1. `solvers/chidenn_1d_basis.py`: `_cubic_bspline_deriv` + `_mls_1d_weights_and_deriv` **해석적 1D MLS 도함수** 및 조건부 정칙화(`cond > 1e12`), `active_elem_mask` 연속 활성 구간 패치 클리핑, `Me_1pt/De_1pt/Se_1pt` 1점 감차행렬 사전 계산.
+  2. `solvers/chidenn_td_solver.py`: `use_chidenn=True` 임계 `n≥3→n≥2`, `reduced_volumetric=False` 기본(1D 분리형 `B-bar`: 2μ 3점 + λ 1점, `SeparatedOperator3D` `c11_terms/lam_terms/mu_terms`), `material_aware_mask=None` 기본(`solid-void` 계면 로컬 SPD `H8/B-bar/Q1M6`), 행렬-프리 `matvec_M`·`matvec_KG` 신설, 미사용 변수 `u0_Mx1` 제거.
+  3. `solvers/gmg_preconditioner.py`: `GeometricMultigridPreconditioner3D` 내 symmetric SPD `p`-Multigrid (`p=2 C-HiDeNN → p=1 H8 GMG` Galerkin/V&W-Cycle/Warp/PyPARDISO 최하위 직접해).
+  4. `solvers/hidenn_fem_solver.py`: JAX FP64 `compute_node_coordinate_sensitivity` (`tet10`, `hex8 b_bar`, `hex8 q1m6` 정적 응축 포함) 및 `rebuild_stiffness_from_coords` 정식화 분기 수정.
+  5. `solvers/buckling_solver.py`, `studio_analysis.py`, `__init__.py`: `solve_linear_buckling_chidenn`(`0 B 3D K / K_G`, 단일 `p`-Multigrid 재사용) 신설·export, `dyn_td_modal` 일관질량 `td.matvec_M` 정규화.
+  6. `tests/test_hidenn_v339_upgrades.py` (신규 4건): `n≥2` & 재료 인식 패치 SPD/RBM, `p`-Multigrid 대칭/반복 절감 & `ν=0.499` 분리형 `B-bar`, `dC/dX` FD 대조, `matvec_M`/`matvec_KG`/Euler 좌굴 검증.
+- **실측 벤치마크 (전후 비교)**:
+  - 1D 기저 정밀도 (FD+무조건 `1e-13` 리지 → 해석적 MLS+조건부 리지): `POU 1.49e-13 → 0.0`, `∑dφ 1.77e-11 → 1.39e-17`, `Se row-sum 1.41e-11 → 3.30e-17`, 3D 재료 인식 RBM `3.12e-9 → 5.573e-15`.
+  - 얇은 축 `12×2×2 L/h=10`: `-5.29% → -1.83% (w=0.56535 vs 0.57589 mm, 25 iters)`.
+  - `p`-Multigrid `12×3×3 L/h=10`: `BJ 188 iters (0.461s) → pMG-V 36 iters (1.384s, 5.2×↓) / pMG-W 36 iters (1.326s)`, `sym=1.29e-12` (`K_p2=0.0`).
+  - 비압축 `ν=0.499 10×3×3` (Timoshenko `0.57657 mm`): 기존 `PCG -24.63% (600it 미수렴, res=1.12)` → **`PCG B-bar 0.56625 mm (-1.79%, 300it, res=1.69e-6)`**, `TD B-bar 0.43814 mm (8m, 4 ALS) / 0.56290 mm (-2.37%, 12m, 6 ALS)`.
+  - `HiDeNNFEMSolver3D` `dC/dX` vs 중앙차분 FD: `b_bar 2.671e-8`, `q1m6 4.949e-8`, `tet10 3.243e-8`.
+  - 행렬-프리 `C-HiDeNN p=2` Euler 좌굴 (`300×20×10`, `16×2×2`): `λ₁=3.23031 vs 3.19848 (+0.995%, k_mem=0.0 MB, max_res=9.93e-9, 53.96s)`.
+- **검증**: 대상 테스트 `15 passed, 1 skipped`, 전체 CPU 회귀 **`288 passed, 4 deselected in 367.08s`** (`43`개 모듈), `ruff check src tests examples app` **`All checks passed!`**, `BOM_FILES: 0`.

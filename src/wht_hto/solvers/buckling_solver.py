@@ -679,3 +679,172 @@ def solve_linear_buckling_unstructured(
         direct_backend=direct_backend,
         elapsed_s=float(time.perf_counter() - t0),
     )
+
+
+def solve_linear_buckling_chidenn(
+    td: Any,
+    E_3d: np.ndarray,
+    f_glob: np.ndarray,
+    fixed_dofs: np.ndarray,
+    *,
+    void_mask: np.ndarray | None = None,
+    n_modes: int = 4,
+    preconditioner: Literal["gmg", "block_jacobi"] = "gmg",
+    pcg_tol: float = 1e-10,
+    max_pcg_iter: int = 800,
+) -> LinearBucklingResult:
+    """Matrix-free linear elastic buckling solver for ``CHiDeNNTDSolver3D`` (``0 B 3D K / K_G``).
+
+    Reuses a single :class:`GeometricMultigridPreconditioner3D` (automatic ``p``-Multigrid
+    ``p=2 C-HiDeNN -> p=1 H8 GMG`` when ``use_chidenn=True``) for both pre-buckling static
+    solve and reciprocal ARPACK eigenproblem ``(-K_G) phi = mu K phi``.
+
+    Args:
+        td: Configured :class:`CHiDeNNTDSolver3D` instance.
+        E_3d: Element Young's modulus field ``(nx, ny, nz)`` (MPa).
+        f_glob: Reference global nodal load vector ``(n_dof,)`` (N).
+        fixed_dofs: Constrained global DOF indices.
+        void_mask: Optional boolean mask zeroing prestress in void elements.
+        n_modes: Maximum number of positive buckling modes to extract.
+        preconditioner: ``"gmg"`` (default, uses ``p``-Multigrid) or ``"block_jacobi"``.
+        pcg_tol: Relative residual tolerance for inner PCG solves.
+        max_pcg_iter: Maximum iterations per inner PCG solve.
+
+    Returns:
+        :class:`LinearBucklingResult` with ``k_mem_mb = 0.0``.
+    """
+    from wht_hto.solvers.gmg_preconditioner import GeometricMultigridPreconditioner3D, GMGConfig
+
+    t0 = time.perf_counter()
+    n_dof = 3 * int(td.n_nodes)
+    e_arr = np.asarray(E_3d, dtype=np.float64).reshape(td.nx, td.ny, td.nz)
+    f_arr = np.asarray(f_glob, dtype=np.float64).ravel()
+    if f_arr.size != n_dof:
+        raise ValueError(f"f_glob must have length {n_dof}, got {f_arr.size}.")
+    fd = np.unique(np.asarray(fixed_dofs, dtype=np.int64).ravel())
+    fixed_mask = np.zeros(n_dof, dtype=bool)
+    if fd.size > 0:
+        fixed_mask[fd] = True
+    free_dofs = np.flatnonzero(~fixed_mask)
+    n_f = int(free_dofs.size)
+
+    gmg_prec: Any | None = None
+    try:
+        if preconditioner == "gmg":
+            gmg_prec = GeometricMultigridPreconditioner3D(
+                td, e_arr, fixed_mask=fixed_mask, config=GMGConfig(device="cpu")
+            )
+        sol_pre = td.solve_hybrid_pgd_pcg(
+            e_arr,
+            f_arr,
+            fixed_dofs=fd,
+            pgd_modes=0,
+            pcg_tol=pcg_tol,
+            max_pcg_iter=max_pcg_iter,
+            preconditioner=preconditioner,
+            gmg_preconditioner=gmg_prec,
+        )
+        u_pre = sol_pre.reconstruct_u_glob()
+        u_pre_3d = u_pre.reshape(td.nnx, td.nny, td.nnz, 3)
+
+        def _k_mv(x_f: np.ndarray) -> np.ndarray:
+            x_full = np.zeros(n_dof, dtype=np.float64)
+            x_full[free_dofs] = x_f
+            return td.matvec(e_arr, x_full).ravel()[free_dofs]
+
+        def _neg_kg_mv(x_f: np.ndarray) -> np.ndarray:
+            x_full = np.zeros(n_dof, dtype=np.float64)
+            x_full[free_dofs] = x_f
+            return -td.matvec_KG(e_arr, u_pre_3d, x_full, void_mask=void_mask).ravel()[free_dofs]
+
+        def _k_inv_mv(r_f: np.ndarray) -> np.ndarray:
+            r_full = np.zeros(n_dof, dtype=np.float64)
+            r_full[free_dofs] = r_f
+            s_i = td.solve_hybrid_pgd_pcg(
+                e_arr,
+                r_full,
+                fixed_dofs=fd,
+                pgd_modes=0,
+                pcg_tol=pcg_tol,
+                max_pcg_iter=max_pcg_iter,
+                preconditioner=preconditioner,
+                gmg_preconditioner=gmg_prec,
+            )
+            return s_i.reconstruct_u_glob()[free_dofs]
+
+        k_op = LinearOperator((n_f, n_f), matvec=_k_mv, dtype=np.float64)
+        neg_kg_op = LinearOperator((n_f, n_f), matvec=_neg_kg_mv, dtype=np.float64)
+        k_inv_op = LinearOperator((n_f, n_f), matvec=_k_inv_mv, dtype=np.float64)
+
+        k_req = max(1, int(n_modes))
+        k_eff = min(k_req, max(1, n_f - 2))
+        idx_arr = np.arange(1, n_f + 1, dtype=np.float64)
+        v0 = np.sin(0.37 * idx_arr) + 0.5 * np.cos(1.13 * idx_arr)
+        v0 /= max(float(np.linalg.norm(v0)), 1e-30)
+
+        try:
+            mu_raw, vecs_raw = eigsh(
+                neg_kg_op,
+                k=k_eff,
+                M=k_op,
+                Minv=k_inv_op,
+                which="LA",
+                v0=v0,
+                ncv=min(n_f, max(2 * k_eff + 4, 24)),
+                tol=1e-6,
+                maxiter=max(300, 3 * n_f),
+            )
+        except ArpackNoConvergence as exc:
+            mu_raw = np.asarray(exc.eigenvalues, dtype=np.float64)
+            vecs_raw = np.asarray(exc.eigenvectors, dtype=np.float64)
+
+        mu_scale = max(1e-30, float(np.max(np.abs(mu_raw))) if mu_raw.size else 0.0)
+        mu_tol = 1e-10 * mu_scale
+        pos_pairs: list[tuple[float, np.ndarray]] = []
+        for i in range(mu_raw.size):
+            mu = float(np.real(mu_raw[i]))
+            if mu > mu_tol:
+                pos_pairs.append((1.0 / mu, np.real(vecs_raw[:, i])))
+        pos_pairs.sort(key=lambda item: item[0])
+        pos_pairs = pos_pairs[:k_req]
+
+        pos_factors: list[float] = []
+        residuals: list[float] = []
+        modes_glob = np.zeros((n_dof, len(pos_pairs)), dtype=np.float64)
+        for k, (lam, phi_f) in enumerate(pos_pairs):
+            k_phi = _k_mv(phi_f)
+            kg_phi = -_neg_kg_mv(phi_f)
+            denom = max(float(np.linalg.norm(k_phi)), 1e-30)
+            rel_res = float(np.linalg.norm(k_phi + lam * kg_phi)) / denom
+            pos_factors.append(float(lam))
+            residuals.append(rel_res)
+            phi_full = np.zeros(n_dof, dtype=np.float64)
+            phi_full[free_dofs] = phi_f
+            modes_glob[:, k] = _normalize_mode_unit_peak(phi_full)
+    finally:
+        if gmg_prec is not None:
+            gmg_prec.close()
+
+    _, vm_gp_3d = td.compute_element_von_mises(u_pre_3d, return_gp_max=True)
+    if void_mask is not None:
+        vm_gp_3d = np.where(np.asarray(void_mask, dtype=bool).reshape(td.nx, td.ny, td.nz), 0.0, vm_gp_3d)
+    u_mag_n = np.linalg.norm(u_pre.reshape(td.n_nodes, 3), axis=1)
+    is_ch = bool(any(td.use_chidenn_axes))
+    return LinearBucklingResult(
+        buckling_load_factors=pos_factors,
+        critical_load_factor=pos_factors[0] if pos_factors else None,
+        reverse_load_factors=[],
+        mode_shapes_glob=modes_glob,
+        pre_buckling_disp_glob=u_pre,
+        pre_buckling_max_disp_mm=float(np.max(u_mag_n)),
+        pre_buckling_compliance_Nmm=float(f_arr @ u_pre),
+        pre_buckling_vm_gp_max_mpa=float(np.max(vm_gp_3d)) if vm_gp_3d.size else 0.0,
+        mode_residuals=residuals,
+        mesh_type=("chidenn_p2" if is_ch else "hex8_mf"),
+        hex_formulation=("b_bar" if td.reduced_volumetric else td.hex_formulation),
+        n_elems=int(td.n_elems),
+        n_dof=n_dof,
+        k_mem_mb=0.0,
+        direct_backend=f"matrix_free_{preconditioner}",
+        elapsed_s=float(time.perf_counter() - t0),
+    )

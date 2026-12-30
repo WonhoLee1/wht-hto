@@ -34,6 +34,9 @@ class SeparatedOperator3D:
     effective_rank: int = 0
     rank_history: list[tuple[int, float]] | None = None
     cp_factors: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    c11_terms: np.ndarray | None = None
+    lam_terms: np.ndarray | None = None
+    mu_terms: np.ndarray | None = None
 
 
 @dataclass
@@ -894,9 +897,9 @@ def solve_pure_pgd_als(
       (c) top-``k`` mode 1D ALS Back-Fitting re-sweep guarded by variational monotonicity.
     """
     t0 = time.perf_counter()
-    c11_v = op.c11 if c11 is None else float(c11)
-    lam_v = op.lam if lam is None else float(lam)
-    mu_v = op.mu if mu is None else float(mu)
+    c11_v = op.c11_terms if op.c11_terms is not None else (op.c11 if c11 is None else float(c11))
+    lam_v = op.lam_terms if op.lam_terms is not None else (op.lam if lam is None else float(lam))
+    mu_v = op.mu_terms if op.mu_terms is not None else (op.mu if mu is None else float(mu))
     if c11_v is None or lam_v is None or mu_v is None:
         raise ValueError("Constitutive constants (c11, lam, mu) must be present on `op` or passed explicitly.")
 
@@ -1579,12 +1582,15 @@ class CHiDeNNTDSolver3D:
         s_patch: int = 1,
         a_dilation: float = 2.5,
         hex_formulation: Literal["standard", "b_bar", "q1m6"] = "standard",
+        reduced_volumetric: bool = False,
+        material_aware_mask: np.ndarray | None = None,
     ) -> None:
         if hex_formulation not in ("standard", "b_bar", "q1m6"):
             raise ValueError(
                 f"hex_formulation must be one of ('standard', 'b_bar', 'q1m6'), got {hex_formulation!r}."
             )
         self.hex_formulation: Literal["standard", "b_bar", "q1m6"] = hex_formulation
+        self.reduced_volumetric: bool = bool(reduced_volumetric)
         self.nx, self.ny, self.nz = nx, ny, nz
         self.nnx, self.nny, self.nnz = nx + 1, ny + 1, nz + 1
         self.n_nodes = self.nnx * self.nny * self.nnz
@@ -1594,9 +1600,10 @@ class CHiDeNNTDSolver3D:
         self.lam_unit = nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
         self.mu_unit = 0.5 / (1.0 + nu)
         self.c11_unit = self.lam_unit + 2.0 * self.mu_unit
+        self.s_patch = int(s_patch)
 
         if use_chidenn is True:
-            cx, cy, cz = (nx >= 3), (ny >= 3), (nz >= 3)
+            cx, cy, cz = (nx >= 2), (ny >= 2), (nz >= 2)
         elif use_chidenn is False:
             cx, cy, cz = False, False, False
         else:
@@ -1621,6 +1628,9 @@ class CHiDeNNTDSolver3D:
         self._dx_t = np.swapaxes(self.bx["De"], 1, 2)
         self._dy_t = np.swapaxes(self.by["De"], 1, 2)
         self._dz_t = np.swapaxes(self.bz["De"], 1, 2)
+        self._dx1_t = np.swapaxes(self.bx["De_1pt"], 1, 2)
+        self._dy1_t = np.swapaxes(self.by["De_1pt"], 1, 2)
+        self._dz1_t = np.swapaxes(self.bz["De_1pt"], 1, 2)
         ix = self.bx["elem_nodes"]
         iy = self.by["elem_nodes"]
         iz = self.bz["elem_nodes"]
@@ -1688,15 +1698,75 @@ class CHiDeNNTDSolver3D:
                 self._edofs_h8[:, 3 * a + 1] = 3 * n_flat[:, a] + 1
                 self._edofs_h8[:, 3 * a + 2] = 3 * n_flat[:, a] + 2
 
+        # Material-aware patch clipping: use local SPD H8/B-bar/Q1M6 on void & interface elements
+        self._local_patch_mask: np.ndarray | None = None
+        self._ke_local_24: np.ndarray | None = None
+        self._edofs_h8_local: np.ndarray | None = None
+        if material_aware_mask is not None and any(self.use_chidenn_axes):
+            vm = np.asarray(material_aware_mask, dtype=bool).reshape(nx, ny, nz)
+            local_m = vm.copy()
+            pad = max(1, int(s_patch))
+            for ox in range(-pad, pad + 1):
+                for oy in range(-pad, pad + 1):
+                    for oz in range(-pad, pad + 1):
+                        if ox == 0 and oy == 0 and oz == 0:
+                            continue
+                        if abs(ox) + abs(oy) + abs(oz) > pad:
+                            continue
+                        sx_src = slice(max(0, -ox), nx - max(0, ox))
+                        sx_dst = slice(max(0, ox), nx - max(0, -ox))
+                        sy_src = slice(max(0, -oy), ny - max(0, oy))
+                        sy_dst = slice(max(0, oy), ny - max(0, -oy))
+                        sz_src = slice(max(0, -oz), nz - max(0, oz))
+                        sz_dst = slice(max(0, oz), nz - max(0, -oz))
+                        local_m[sx_dst, sy_dst, sz_dst] |= vm[sx_src, sy_src, sz_src]
+            if bool(np.any(local_m)):
+                from wht_hto.geometry.mesh_model import (
+                    unit_h8_b_bar_stiffness_and_stress,
+                    unit_h8_q1m6_stiffness_and_stress,
+                )
+
+                dx_e, dy_e, dz_e = Lx / nx, Ly / ny, Lz / nz
+                if self.reduced_volumetric or self.hex_formulation == "b_bar":
+                    ke_ccw, _, _ = unit_h8_b_bar_stiffness_and_stress(dx_e, dy_e, dz_e, 1.0, nu)
+                else:
+                    ke_ccw, _, _ = unit_h8_q1m6_stiffness_and_stress(dx_e, dy_e, dz_e, 1.0, nu)
+                node_perm = (0, 4, 3, 7, 1, 5, 2, 6)
+                dof_perm = np.array([3 * p + c for p in node_perm for c in range(3)], dtype=np.int64)
+                ke_lex = ke_ccw[np.ix_(dof_perm, dof_perm)]
+                self._ke_local_24 = 0.5 * (ke_lex + ke_lex.T)
+                self._local_patch_mask = local_m
+                ii_l = np.arange(nx, dtype=np.int32)[:, None, None]
+                jj_l = np.arange(ny, dtype=np.int32)[None, :, None]
+                kk_l = np.arange(nz, dtype=np.int32)[None, None, :]
+                c_nodes = np.stack(
+                    [
+                        ((ii_l + di) * self.nny + (jj_l + dj)) * self.nnz + (kk_l + dk)
+                        for di in (0, 1)
+                        for dj in (0, 1)
+                        for dk in (0, 1)
+                    ],
+                    axis=-1,
+                ).reshape(self.n_elems, 8)
+                edofs_loc = np.empty((self.n_elems, 24), dtype=np.int32)
+                for a in range(8):
+                    edofs_loc[:, 3 * a + 0] = 3 * c_nodes[:, a] + 0
+                    edofs_loc[:, 3 * a + 1] = 3 * c_nodes[:, a] + 1
+                    edofs_loc[:, 3 * a + 2] = 3 * c_nodes[:, a] + 2
+                self._edofs_h8_local = edofs_loc
+
     @staticmethod
-    def _assemble_1d(basis: dict[str, np.ndarray], weights: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _assemble_1d(
+        basis: dict[str, np.ndarray], weights: np.ndarray, *, reduced_1pt: bool = False
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         n_nodes = len(basis["xs"])
         M = np.zeros((n_nodes, n_nodes), dtype=np.float64)
         D = np.zeros((n_nodes, n_nodes), dtype=np.float64)
         S = np.zeros((n_nodes, n_nodes), dtype=np.float64)
         enodes = basis["elem_nodes"]
         n_act = basis["elem_n_act"]
-        Me, De, Se = basis["Me"], basis["De"], basis["Se"]
+        key_sfx = "_1pt" if reduced_1pt else ""
+        Me, De, Se = basis[f"Me{key_sfx}"], basis[f"De{key_sfx}"], basis[f"Se{key_sfx}"]
         w_arr = np.asarray(weights, dtype=np.float64)
         # Fast vectorized path when all elements share the same active node count (e.g. standard H8).
         if enodes.shape[0] > 0 and bool(np.all(n_act == n_act[0])):
@@ -1792,6 +1862,43 @@ class CHiDeNNTDSolver3D:
             Dz_l.append(np.zeros((3, self.nnz, self.nnz), dtype=np.float64))
             Sz_l.append(np.zeros((3, self.nnz, self.nnz), dtype=np.float64))
 
+        c11_terms: np.ndarray | None = None
+        lam_terms: np.ndarray | None = None
+        mu_terms: np.ndarray | None = None
+        if self.reduced_volumetric:
+            n_full = len(Mx_l)
+            vol_weights: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+            if f0 > 0.0:
+                vol_weights.append((np.full(self.nx, f0), np.ones(self.ny), np.ones(self.nz)))
+            for r in range(R_cp):
+                if np.max(fx[:, r]) * np.max(fy[:, r]) * np.max(fz[:, r]) < 1e-18:
+                    continue
+                vol_weights.append((fx[:, r], fy[:, r], fz[:, r]))
+            for wx, wy, wz in vol_weights:
+                mx1, dx1, sx1 = self._assemble_1d(self.bx, wx, reduced_1pt=True)
+                my1, dy1, sy1 = self._assemble_1d(self.by, wy, reduced_1pt=True)
+                mz1, dz1, sz1 = self._assemble_1d(self.bz, wz, reduced_1pt=True)
+                Mx_l.append(mx1)
+                Dx_l.append(dx1)
+                Sx_l.append(sx1)
+                My_l.append(my1)
+                Dy_l.append(dy1)
+                Sy_l.append(sy1)
+                Mz_l.append(mz1)
+                Dz_l.append(dz1)
+                Sz_l.append(sz1)
+            n_vol = len(Mx_l) - n_full
+            two_mu = 2.0 * self.mu_unit
+            c11_terms = np.concatenate(
+                [np.full(n_full, two_mu, dtype=np.float64), np.full(n_vol, self.lam_unit, dtype=np.float64)]
+            )
+            lam_terms = np.concatenate(
+                [np.zeros(n_full, dtype=np.float64), np.full(n_vol, self.lam_unit, dtype=np.float64)]
+            )
+            mu_terms = np.concatenate(
+                [np.full(n_full, self.mu_unit, dtype=np.float64), np.zeros(n_vol, dtype=np.float64)]
+            )
+
         return SeparatedOperator3D(
             R=len(Mx_l),
             Mx=Mx_l, Dx=Dx_l, Sx=Sx_l,
@@ -1804,6 +1911,9 @@ class CHiDeNNTDSolver3D:
             effective_rank=int(R_cp),
             rank_history=rank_history,
             cp_factors=(fx, fy, fz),
+            c11_terms=c11_terms,
+            lam_terms=lam_terms,
+            mu_terms=mu_terms,
         )
 
     def elastic_bilinear_form(
@@ -1818,9 +1928,9 @@ class CHiDeNNTDSolver3D:
     ) -> float:
         """Evaluate exact 3D elastic bilinear form `a(u1, u2) = u1^T K u2` purely via 1D contractions."""
         return _bilinear_form_stacked(
-            self.c11_unit,
-            self.lam_unit,
-            self.mu_unit,
+            op.c11_terms if op.c11_terms is not None else self.c11_unit,
+            op.lam_terms if op.lam_terms is not None else self.lam_unit,
+            op.mu_terms if op.mu_terms is not None else self.mu_unit,
             np.stack(op.Mx, axis=0),
             np.stack(op.Dx, axis=0),
             np.stack(op.Sx, axis=0),
@@ -1890,6 +2000,44 @@ class CHiDeNNTDSolver3D:
         u1_Mx_My = _cy(u1_Mx, My)
         u2_Mx_My = _cy(u2_Mx, My)
 
+        if self.reduced_volumetric:
+            # Split into SPD full-Gauss deviatoric/shear (2*mu) + 1-pt midpoint volumetric (lam)
+            two_mu = 2.0 * mu
+            W0 = (
+                _cz(two_mu * _cy(u0_Sx, My) + mu * _cy(u0_Mx, Sy) + mu * _cy(u1_Dx, Dy_t), Mz)
+                + mu * _cz(u0_Mx_My, Sz)
+                + mu * _cz(_cy(u2_Dx, My), Dz_t)
+            )
+            W1 = (
+                _cz(mu * _cy(u0_Dxt, Dy) + mu * _cy(u1_Sx, My) + two_mu * _cy(u1_Mx, Sy), Mz)
+                + mu * _cz(u1_Mx_My, Sz)
+                + mu * _cz(_cy(u2_Mx, Dy), Dz_t)
+            )
+            W2 = (
+                _cz(mu * _cy(u2_Sx, My) + mu * _cy(u2_Mx, Sy), Mz)
+                + two_mu * _cz(u2_Mx_My, Sz)
+                + _cz(mu * _cy(u0_Dxt, My) + mu * _cy(u1_Mx, Dy_t), Dz)
+            )
+            Mx1, Dx1, Dx1_t, Sx1 = self.bx["Me_1pt"], self.bx["De_1pt"], self._dx1_t, self.bx["Se_1pt"]
+            My1, Dy1, Dy1_t, Sy1 = self.by["Me_1pt"], self.by["De_1pt"], self._dy1_t, self.by["Se_1pt"]
+            Mz1, Dz1, Dz1_t, Sz1 = self.bz["Me_1pt"], self.bz["De_1pt"], self._dz1_t, self.bz["Se_1pt"]
+            u0_Sx1, u0_Dx1 = _cx(u0, Sx1), _cx(u0, Dx1)
+            u1_Mx1, u1_Dxt1 = _cx(u1, Mx1), _cx(u1, Dx1_t)
+            u2_Mx1, u2_Dxt1 = _cx(u2, Mx1), _cx(u2, Dx1_t)
+            W0 = W0 + lam * (
+                _cz(_cy(u0_Sx1, My1) + _cy(u1_Dxt1, Dy1), Mz1)
+                + _cz(_cy(u2_Dxt1, My1), Dz1)
+            )
+            W1 = W1 + lam * (
+                _cz(_cy(u0_Dx1, Dy1_t) + _cy(u1_Mx1, Sy1), Mz1)
+                + _cz(_cy(u2_Mx1, Dy1_t), Dz1)
+            )
+            W2 = W2 + lam * (
+                _cz(_cy(u2_Mx1, My1), Sz1)
+                + _cz(_cy(u0_Dx1, My1) + _cy(u1_Mx1, Dy1), Dz1_t)
+            )
+            return U, W0, W1, W2
+
         W0 = (
             _cz(c11 * _cy(u0_Sx, My) + mu * _cy(u0_Mx, Sy) + lam * _cy(u1_Dxt, Dy) + mu * _cy(u1_Dx, Dy_t), Mz)
             + mu * _cz(u0_Mx_My, Sz)
@@ -1922,8 +2070,31 @@ class CHiDeNNTDSolver3D:
             ce = np.einsum("ei,ij,ej->e", ue, self._ke_h8_24, ue)
             return ce.reshape(self.nx, self.ny, self.nz)
         U, W0, W1, W2 = self._unit_element_forces_tensor(u_arr)
-        ce = np.sum(U[..., 0] * W0 + U[..., 1] * W1 + U[..., 2] * W2, axis=(3, 4, 5))
-        return ce.astype(np.float64)
+        ce = np.sum(U[..., 0] * W0 + U[..., 1] * W1 + U[..., 2] * W2, axis=(3, 4, 5)).astype(np.float64)
+        if self._local_patch_mask is not None and self._ke_local_24 is not None and self._edofs_h8_local is not None:
+            lm = self._local_patch_mask.ravel()
+            ue_l = u_arr.ravel()[self._edofs_h8_local[lm]]
+            ce_l = np.einsum("ei,ij,ej->e", ue_l, self._ke_local_24, ue_l)
+            ce_flat = ce.ravel()
+            ce_flat[lm] = ce_l
+            return ce_flat.reshape(self.nx, self.ny, self.nz)
+        return ce
+
+    def _eval_grad_at_1d_weights(
+        self,
+        U: np.ndarray,
+        px: np.ndarray,
+        dx_w: np.ndarray,
+        py: np.ndarray,
+        dy_w: np.ndarray,
+        pz: np.ndarray,
+        dz_w: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Evaluate spatial displacement gradients ``(du/dx, du/dy, du/dz)`` of shape ``(nx, ny, nz, 3)``."""
+        du_dx = np.einsum("xyzpqra,xp,yq,zr->xyza", U, dx_w, py, pz)
+        du_dy = np.einsum("xyzpqra,xp,yq,zr->xyza", U, px, dy_w, pz)
+        du_dz = np.einsum("xyzpqra,xp,yq,zr->xyza", U, px, py, dz_w)
+        return du_dx, du_dy, du_dz
 
     def _eval_vm_at_1d_weights(
         self,
@@ -1935,11 +2106,10 @@ class CHiDeNNTDSolver3D:
         pz: np.ndarray,
         dz_w: np.ndarray,
         eps_mpa: float = 1e-12,
+        div_override: np.ndarray | None = None,
     ) -> np.ndarray:
         """Evaluate 3D von Mises stress ``(nx, ny, nz)`` (MPa) from 1D basis values & derivatives."""
-        du_dx = np.einsum("xyzpqra,xp,yq,zr->xyza", U, dx_w, py, pz)
-        du_dy = np.einsum("xyzpqra,xp,yq,zr->xyza", U, px, dy_w, pz)
-        du_dz = np.einsum("xyzpqra,xp,yq,zr->xyza", U, px, py, dz_w)
+        du_dx, du_dy, du_dz = self._eval_grad_at_1d_weights(U, px, dx_w, py, dy_w, pz, dz_w)
 
         e00 = du_dx[..., 0]
         e11 = du_dy[..., 1]
@@ -1951,7 +2121,7 @@ class CHiDeNNTDSolver3D:
         c11 = self.E0 * self.c11_unit
         lam = self.E0 * self.lam_unit
         mu = self.E0 * self.mu_unit
-        div_e = e00 + e11 + e22
+        div_e = (e00 + e11 + e22) if div_override is None else div_override
         sxx = (c11 - lam) * e00 + lam * div_e
         syy = (c11 - lam) * e11 + lam * div_e
         szz = (c11 - lam) * e22 + lam * div_e
@@ -2005,6 +2175,15 @@ class CHiDeNNTDSolver3D:
         )
         if not return_gp_max:
             return vm_mid
+        div_mid: np.ndarray | None = None
+        if self.reduced_volumetric:
+            dm_x, dm_y, dm_z = self._eval_grad_at_1d_weights(
+                U,
+                self.bx["phi_mid"], self.bx["dphi_mid"],
+                self.by["phi_mid"], self.by["dphi_mid"],
+                self.bz["phi_mid"], self.bz["dphi_mid"],
+            )
+            div_mid = dm_x[..., 0] + dm_y[..., 1] + dm_z[..., 2]
         vm_gp_max = np.zeros_like(vm_mid)
         for gx in range(2):
             for gy in range(2):
@@ -2018,6 +2197,7 @@ class CHiDeNNTDSolver3D:
                         self.bz["phi_gp2"][:, gz, :],
                         self.bz["dphi_gp2"][:, gz, :],
                         eps_mpa=eps_mpa,
+                        div_override=div_mid,
                     )
                     vm_gp_max = np.maximum(vm_gp_max, vm_g)
         return vm_mid, vm_gp_max
@@ -2036,7 +2216,13 @@ class CHiDeNNTDSolver3D:
             )
             return out.reshape(self.nnx, self.nny, self.nnz, 3)
         _, W0, W1, W2 = self._unit_element_forces_tensor(u_arr)
-        E_exp = E_arr[:, :, :, None, None, None]
+        has_local = (
+            self._local_patch_mask is not None
+            and self._ke_local_24 is not None
+            and self._edofs_h8_local is not None
+        )
+        e_td = np.where(self._local_patch_mask, 0.0, E_arr) if has_local else E_arr
+        E_exp = e_td[:, :, :, None, None, None]
         out = np.empty((self.nnx, self.nny, self.nnz, 3), dtype=np.float64)
         out[..., 0] = np.bincount(self._node_ids_flat, weights=(E_exp * W0).ravel(), minlength=self.n_nodes).reshape(
             self.nnx, self.nny, self.nnz
@@ -2047,11 +2233,140 @@ class CHiDeNNTDSolver3D:
         out[..., 2] = np.bincount(self._node_ids_flat, weights=(E_exp * W2).ravel(), minlength=self.n_nodes).reshape(
             self.nnx, self.nny, self.nnz
         )
+        if has_local:
+            assert self._local_patch_mask is not None and self._ke_local_24 is not None and self._edofs_h8_local is not None
+            lm = self._local_patch_mask.ravel()
+            ed_l = self._edofs_h8_local[lm]
+            ue_l = u_arr.ravel()[ed_l]
+            fe_l = (ue_l @ self._ke_local_24.T) * E_arr.ravel()[lm, None]
+            out_flat = out.ravel()
+            out_flat += np.bincount(ed_l.ravel(), weights=fe_l.ravel(), minlength=3 * self.n_nodes)
+            return out_flat.reshape(self.nnx, self.nny, self.nnz, 3)
+        return out
+
+    def matvec_M(self, rho_m_3d: np.ndarray, u_3d: np.ndarray) -> np.ndarray:
+        """Matrix-free exact consistent mass action ``M_td(rho) @ u`` (``0 B 3D M``, FP64).
+
+        Works identically for both H8 (``use_chidenn=False``) and ``p=2`` C-HiDeNN
+        (``use_chidenn=True``) consistent mass matrices ``Mx ⊗ My ⊗ Mz``.
+        """
+        rho_arr = np.asarray(rho_m_3d, dtype=np.float64).reshape(self.nx, self.ny, self.nz)
+        u_arr = np.asarray(u_3d, dtype=np.float64).reshape(self.nnx, self.nny, self.nnz, 3)
+        U = u_arr[
+            self._ix[:, None, None, :, None, None],
+            self._iy[None, :, None, None, :, None],
+            self._iz[None, None, :, None, None, :],
+            :,
+        ]
+        Mx, My, Mz = self.bx["Me"], self.by["Me"], self.bz["Me"]
+        nx, ny, nz = self.nx, self.ny, self.nz
+        mx, my, mz = Mx.shape[1], My.shape[1], Mz.shape[1]
+        r_exp = rho_arr[:, :, :, None, None, None]
+        out = np.empty((self.nnx, self.nny, self.nnz, 3), dtype=np.float64)
+        for c in range(3):
+            t1 = np.matmul(Mx, U[..., c].transpose(0, 3, 1, 2, 4, 5).reshape(nx, mx, -1))
+            t1 = t1.reshape(nx, mx, ny, nz, my, mz).transpose(0, 2, 3, 1, 4, 5)
+            t2 = np.matmul(My, t1.transpose(1, 4, 0, 2, 3, 5).reshape(ny, my, -1))
+            t2 = t2.reshape(ny, my, nx, nz, mx, mz).transpose(2, 0, 3, 4, 1, 5)
+            t3 = np.matmul(Mz, t2.transpose(2, 5, 0, 1, 3, 4).reshape(nz, mz, -1))
+            t3 = t3.reshape(nz, mz, nx, ny, mx, my).transpose(2, 3, 0, 4, 5, 1)
+            out[..., c] = np.bincount(
+                self._node_ids_flat, weights=(r_exp * t3).ravel(), minlength=self.n_nodes
+            ).reshape(self.nnx, self.nny, self.nnz)
+        return out
+
+    def matvec_KG(
+        self,
+        E_3d: np.ndarray,
+        u_pre_3d: np.ndarray,
+        v_3d: np.ndarray,
+        *,
+        void_mask: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Matrix-free exact geometric stiffness action ``K_G(E, u_pre) @ v`` (``0 B 3D K_G``, FP64).
+
+        Evaluates prestress ``Sigma`` at all ``2x2x2`` Gauss points using the exact 1D C-HiDeNN/FEM
+        basis derivatives (respecting ``reduced_volumetric`` midpoint volumetric trace and
+        ``void_mask`` zeroing), then projects ``Sigma @ grad(v)`` back via adjoint 1D basis weights.
+        """
+        e_arr = np.asarray(E_3d, dtype=np.float64).reshape(self.nx, self.ny, self.nz)
+        if void_mask is not None:
+            e_arr = np.where(np.asarray(void_mask, dtype=bool).reshape(self.nx, self.ny, self.nz), 0.0, e_arr)
+        u_arr = np.asarray(u_pre_3d, dtype=np.float64).reshape(self.nnx, self.nny, self.nnz, 3)
+        v_arr = np.asarray(v_3d, dtype=np.float64).reshape(self.nnx, self.nny, self.nnz, 3)
+        U = u_arr[
+            self._ix[:, None, None, :, None, None],
+            self._iy[None, :, None, None, :, None],
+            self._iz[None, None, :, None, None, :],
+            :,
+        ]
+        V = v_arr[
+            self._ix[:, None, None, :, None, None],
+            self._iy[None, :, None, None, :, None],
+            self._iz[None, None, :, None, None, :],
+            :,
+        ]
+        div_mid: np.ndarray | None = None
+        if self.reduced_volumetric:
+            dm_x, dm_y, dm_z = self._eval_grad_at_1d_weights(
+                U,
+                self.bx["phi_mid"], self.bx["dphi_mid"],
+                self.by["phi_mid"], self.by["dphi_mid"],
+                self.bz["phi_mid"], self.bz["dphi_mid"],
+            )
+            div_mid = dm_x[..., 0] + dm_y[..., 1] + dm_z[..., 2]
+
+        lam_e = e_arr * self.lam_unit
+        mu_e = e_arr * self.mu_unit
+        two_mu_e = 2.0 * mu_e
+        jw = (self.Lx / self.nx) * (self.Ly / self.ny) * (self.Lz / self.nz) / 8.0
+        out_loc = np.zeros_like(V, dtype=np.float64)
+
+        for gx in range(2):
+            px, dx_w = self.bx["phi_gp2"][:, gx, :], self.bx["dphi_gp2"][:, gx, :]
+            for gy in range(2):
+                py, dy_w = self.by["phi_gp2"][:, gy, :], self.by["dphi_gp2"][:, gy, :]
+                for gz in range(2):
+                    pz, dz_w = self.bz["phi_gp2"][:, gz, :], self.bz["dphi_gp2"][:, gz, :]
+                    du_x, du_y, du_z = self._eval_grad_at_1d_weights(U, px, dx_w, py, dy_w, pz, dz_w)
+                    dv_x, dv_y, dv_z = self._eval_grad_at_1d_weights(V, px, dx_w, py, dy_w, pz, dz_w)
+
+                    e00, e11, e22 = du_x[..., 0], du_y[..., 1], du_z[..., 2]
+                    div_e = (e00 + e11 + e22) if div_mid is None else div_mid
+                    sxx = two_mu_e * e00 + lam_e * div_e
+                    syy = two_mu_e * e11 + lam_e * div_e
+                    szz = two_mu_e * e22 + lam_e * div_e
+                    sxy = mu_e * (du_y[..., 0] + du_x[..., 1])
+                    syz = mu_e * (du_z[..., 1] + du_y[..., 2])
+                    szx = mu_e * (du_z[..., 0] + du_x[..., 2])
+
+                    # q_i = Sigma_{ij} * (dv/dx_j) for each displacement component a in {0,1,2}
+                    qx = (sxx[..., None] * dv_x + sxy[..., None] * dv_y + szx[..., None] * dv_z) * jw
+                    qy = (sxy[..., None] * dv_x + syy[..., None] * dv_y + syz[..., None] * dv_z) * jw
+                    qz = (szx[..., None] * dv_x + syz[..., None] * dv_y + szz[..., None] * dv_z) * jw
+
+                    out_loc += (
+                        np.einsum("xyza,xp,yq,zr->xyzpqra", qx, dx_w, py, pz)
+                        + np.einsum("xyza,xp,yq,zr->xyzpqra", qy, px, dy_w, pz)
+                        + np.einsum("xyza,xp,yq,zr->xyzpqra", qz, px, py, dz_w)
+                    )
+
+        out = np.empty((self.nnx, self.nny, self.nnz, 3), dtype=np.float64)
+        for c in range(3):
+            out[..., c] = np.bincount(
+                self._node_ids_flat, weights=out_loc[..., c].ravel(), minlength=self.n_nodes
+            ).reshape(self.nnx, self.nny, self.nnz)
         return out
 
     def diag_stiffness(self, E_3d: np.ndarray) -> np.ndarray:
         """Exact matrix-free stiffness diagonal ``diag(K_td(E))`` for Jacobi PCG preconditioning."""
         E_arr = np.asarray(E_3d, dtype=np.float64).reshape(self.nx, self.ny, self.nz)
+        has_local = (
+            self._local_patch_mask is not None
+            and self._ke_local_24 is not None
+            and self._edofs_h8_local is not None
+        )
+        e_td = np.where(self._local_patch_mask, 0.0, E_arr) if has_local else E_arr
         mx_d = np.diagonal(self.bx["Me"], axis1=1, axis2=2)
         sx_d = np.diagonal(self.bx["Se"], axis1=1, axis2=2)
         my_d = np.diagonal(self.by["Me"], axis1=1, axis2=2)
@@ -2061,22 +2376,51 @@ class CHiDeNNTDSolver3D:
         k_smm = sx_d[:, None, None, :, None, None] * my_d[None, :, None, None, :, None] * mz_d[None, None, :, None, None, :]
         k_msm = mx_d[:, None, None, :, None, None] * sy_d[None, :, None, None, :, None] * mz_d[None, None, :, None, None, :]
         k_mms = mx_d[:, None, None, :, None, None] * my_d[None, :, None, None, :, None] * sz_d[None, None, :, None, None, :]
-        c11, mu = self.c11_unit, self.mu_unit
-        E_exp = E_arr[:, :, :, None, None, None]
-        # Broadcast to (nx, ny, nz, mx, my, mz)
-        d0 = E_exp * (c11 * k_smm + mu * k_msm + mu * k_mms)
-        d1 = E_exp * (mu * k_smm + c11 * k_msm + mu * k_mms)
-        d2 = E_exp * (mu * k_smm + mu * k_msm + c11 * k_mms)
+        c11, lam, mu = self.c11_unit, self.lam_unit, self.mu_unit
+        E_exp = e_td[:, :, :, None, None, None]
+        if self.reduced_volumetric:
+            two_mu = 2.0 * mu
+            mx1_d = np.diagonal(self.bx["Me_1pt"], axis1=1, axis2=2)
+            sx1_d = np.diagonal(self.bx["Se_1pt"], axis1=1, axis2=2)
+            my1_d = np.diagonal(self.by["Me_1pt"], axis1=1, axis2=2)
+            sy1_d = np.diagonal(self.by["Se_1pt"], axis1=1, axis2=2)
+            mz1_d = np.diagonal(self.bz["Me_1pt"], axis1=1, axis2=2)
+            sz1_d = np.diagonal(self.bz["Se_1pt"], axis1=1, axis2=2)
+            k1_smm = sx1_d[:, None, None, :, None, None] * my1_d[None, :, None, None, :, None] * mz1_d[None, None, :, None, None, :]
+            k1_msm = mx1_d[:, None, None, :, None, None] * sy1_d[None, :, None, None, :, None] * mz1_d[None, None, :, None, None, :]
+            k1_mms = mx1_d[:, None, None, :, None, None] * my1_d[None, :, None, None, :, None] * sz1_d[None, None, :, None, None, :]
+            d0 = E_exp * (two_mu * k_smm + mu * k_msm + mu * k_mms + lam * k1_smm)
+            d1 = E_exp * (mu * k_smm + two_mu * k_msm + mu * k_mms + lam * k1_msm)
+            d2 = E_exp * (mu * k_smm + mu * k_msm + two_mu * k_mms + lam * k1_mms)
+        else:
+            d0 = E_exp * (c11 * k_smm + mu * k_msm + mu * k_mms)
+            d1 = E_exp * (mu * k_smm + c11 * k_msm + mu * k_mms)
+            d2 = E_exp * (mu * k_smm + mu * k_msm + c11 * k_mms)
         out = np.empty((self.nnx, self.nny, self.nnz, 3), dtype=np.float64)
         out[..., 0] = np.bincount(self._node_ids_flat, weights=d0.ravel(), minlength=self.n_nodes).reshape(self.nnx, self.nny, self.nnz)
         out[..., 1] = np.bincount(self._node_ids_flat, weights=d1.ravel(), minlength=self.n_nodes).reshape(self.nnx, self.nny, self.nnz)
         out[..., 2] = np.bincount(self._node_ids_flat, weights=d2.ravel(), minlength=self.n_nodes).reshape(self.nnx, self.nny, self.nnz)
+        if has_local:
+            assert self._local_patch_mask is not None and self._ke_local_24 is not None and self._edofs_h8_local is not None
+            lm = self._local_patch_mask.ravel()
+            ed_l = self._edofs_h8_local[lm]
+            ke_d = np.diag(self._ke_local_24)
+            de_l = E_arr.ravel()[lm, None] * ke_d[None, :]
+            out_flat = out.ravel()
+            out_flat += np.bincount(ed_l.ravel(), weights=de_l.ravel(), minlength=3 * self.n_nodes)
+            return out_flat.reshape(self.nnx, self.nny, self.nnz, 3)
         return out
 
     def block_diag_stiffness(self, E_3d: np.ndarray) -> np.ndarray:
         """Exact matrix-free nodal `3x3` diagonal stiffness blocks of shape `(n_nodes, 3, 3)` in FP64."""
         E_arr = np.asarray(E_3d, dtype=np.float64).reshape(self.nx, self.ny, self.nz)
         diag_k = self.diag_stiffness(E_arr).reshape(self.n_nodes, 3)
+        has_local = (
+            self._local_patch_mask is not None
+            and self._ke_local_24 is not None
+            and self._edofs_h8_local is not None
+        )
+        e_td = np.where(self._local_patch_mask, 0.0, E_arr) if has_local else E_arr
 
         mx_d = np.diagonal(self.bx["Me"], axis1=1, axis2=2)
         dx_d = np.diagonal(self.bx["De"], axis1=1, axis2=2)
@@ -2086,27 +2430,57 @@ class CHiDeNNTDSolver3D:
         dz_d = np.diagonal(self.bz["De"], axis1=1, axis2=2)
 
         lam, mu = self.lam_unit, self.mu_unit
-        e_exp = E_arr[:, :, :, None, None, None]
-        # Off-diagonal (a, b) entry of exact nodal 3x3 block:
-        # Since diagonal of D^T equals diagonal of D, (lam + mu) multiplies d_a * d_b * m_c!
-        w_01 = (lam + mu) * e_exp * (
-            dx_d[:, None, None, :, None, None]
-            * dy_d[None, :, None, None, :, None]
-            * mz_d[None, None, :, None, None, :]
-        )
-        w_02 = (lam + mu) * e_exp * (
-            dx_d[:, None, None, :, None, None]
-            * my_d[None, :, None, None, :, None]
-            * dz_d[None, None, :, None, None, :]
-        )
-        w_12 = (lam + mu) * e_exp * (
-            mx_d[:, None, None, :, None, None]
-            * dy_d[None, :, None, None, :, None]
-            * dz_d[None, None, :, None, None, :]
-        )
+        e_exp = e_td[:, :, :, None, None, None]
+        if self.reduced_volumetric:
+            mx1_d = np.diagonal(self.bx["Me_1pt"], axis1=1, axis2=2)
+            dx1_d = np.diagonal(self.bx["De_1pt"], axis1=1, axis2=2)
+            my1_d = np.diagonal(self.by["Me_1pt"], axis1=1, axis2=2)
+            dy1_d = np.diagonal(self.by["De_1pt"], axis1=1, axis2=2)
+            mz1_d = np.diagonal(self.bz["Me_1pt"], axis1=1, axis2=2)
+            dz1_d = np.diagonal(self.bz["De_1pt"], axis1=1, axis2=2)
+            w_01 = e_exp * (
+                mu * dx_d[:, None, None, :, None, None] * dy_d[None, :, None, None, :, None] * mz_d[None, None, :, None, None, :]
+                + lam * dx1_d[:, None, None, :, None, None] * dy1_d[None, :, None, None, :, None] * mz1_d[None, None, :, None, None, :]
+            )
+            w_02 = e_exp * (
+                mu * dx_d[:, None, None, :, None, None] * my_d[None, :, None, None, :, None] * dz_d[None, None, :, None, None, :]
+                + lam * dx1_d[:, None, None, :, None, None] * my1_d[None, :, None, None, :, None] * dz1_d[None, None, :, None, None, :]
+            )
+            w_12 = e_exp * (
+                mu * mx_d[:, None, None, :, None, None] * dy_d[None, :, None, None, :, None] * dz_d[None, None, :, None, None, :]
+                + lam * mx1_d[:, None, None, :, None, None] * dy1_d[None, :, None, None, :, None] * dz1_d[None, None, :, None, None, :]
+            )
+        else:
+            # Since diagonal of D^T equals diagonal of D, (lam + mu) multiplies d_a * d_b * m_c!
+            w_01 = (lam + mu) * e_exp * (
+                dx_d[:, None, None, :, None, None]
+                * dy_d[None, :, None, None, :, None]
+                * mz_d[None, None, :, None, None, :]
+            )
+            w_02 = (lam + mu) * e_exp * (
+                dx_d[:, None, None, :, None, None]
+                * my_d[None, :, None, None, :, None]
+                * dz_d[None, None, :, None, None, :]
+            )
+            w_12 = (lam + mu) * e_exp * (
+                mx_d[:, None, None, :, None, None]
+                * dy_d[None, :, None, None, :, None]
+                * dz_d[None, None, :, None, None, :]
+            )
         b01 = np.bincount(self._node_ids_flat, weights=w_01.ravel(), minlength=self.n_nodes)
         b02 = np.bincount(self._node_ids_flat, weights=w_02.ravel(), minlength=self.n_nodes)
         b12 = np.bincount(self._node_ids_flat, weights=w_12.ravel(), minlength=self.n_nodes)
+        if has_local:
+            assert self._local_patch_mask is not None and self._ke_local_24 is not None and self._edofs_h8_local is not None
+            lm = self._local_patch_mask.ravel()
+            ed_l = self._edofs_h8_local[lm]
+            e_lm = E_arr.ravel()[lm]
+            ke_l = self._ke_local_24
+            for a in range(8):
+                nd_a = ed_l[:, 3 * a] // 3
+                b01 += np.bincount(nd_a, weights=e_lm * ke_l[3 * a + 0, 3 * a + 1], minlength=self.n_nodes)
+                b02 += np.bincount(nd_a, weights=e_lm * ke_l[3 * a + 0, 3 * a + 2], minlength=self.n_nodes)
+                b12 += np.bincount(nd_a, weights=e_lm * ke_l[3 * a + 1, 3 * a + 2], minlength=self.n_nodes)
 
         blocks = np.zeros((self.n_nodes, 3, 3), dtype=np.float64)
         blocks[:, 0, 0] = diag_k[:, 0]

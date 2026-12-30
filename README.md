@@ -1,4 +1,4 @@
-# WHT-HTO (`v3.0.0` · 문서 기준 `v3.38.0`)
+# WHT-HTO (`v3.0.0` · 문서 기준 `v3.39.0`)
 
 다물체 동역학(MBD: MuJoCo 등) 기반 로봇 프레임의 **초고속 3D 정적·동적 위상최적화(Static & Dynamic Topology Optimization)** 프레임워크 및 경량 3D CAE 웹 워크벤치입니다.
 무설정 **Smart Auto-Router (`solver_mode="auto"`, `preconditioner="auto"`, `use_itd_bc=None`)**, **Intel MKL `PyPARDISO (mtype=2/-2/11)` 통합 직접해 래퍼(`factorize_sparse` → `SciPy splu` 자동 폴백)**, **Matrix-Free 3D GMG V-cycle + NVIDIA Warp CPU/CUDA 커널(`GMGConfig`)**, **옵션 레이어 `+PC` / `+RB` (`use_pc_rb=True`, 구 `use_rb_recycle` 하위 호환) / `+ITD` (`0.0` BC 누설)**, **정확 그래프 컬러링 `+ITD` 순수 PGD-ALS (`solve_itd_pure_pgd_als`)**, **외부 CAD/STL/OBJ 업로드 → 서브-셀 자동 복셀화 (`DesignProblem.from_surface_mesh`, Studio `POST /api/cad/upload`)**, **Stage 0 6대 안전 라우터 (`R01~R06`)**, **3축 C-HiDeNN 합성곱 패치 민감도(`use_chidenn=True`, `< 1e-12`)**, **실시간 Kratos Multiphysics `10.4.4` 단독 최적화·과도 감사**, **Free-Free Inertia Relief**, **확장 제조 공정 제약(`3-pln-xyz`/`cyclic`/`split_draw`/`radial_draw`/`MINDIM`/`MAXDIM`)**, **비정형 Tet4/Hex8 메시 로더**, **이중 원통 허브 로봇 링크 빌더(`DesignProblem.from_robot_hub_link`)**, **전역 `pasteljet` 컬러맵**, 그리고 **59종 예제(`QS` + `H01~H17` + `P01~P12` + `S01~S15` + `D01~D07` + `T01~T06` + `RB_TO`) 오프라인 HTML 해설 포털(총 60개 HTML)**을 통합합니다.
@@ -25,7 +25,7 @@ uv run wht-hto-info
 # 3. CPU 전용 빠른 단위 테스트 실행 (GPU/Kratos 없는 PC에서도 100% 통과)
 uv run pytest -m "not kratos and not cuda"
 
-# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 284 passed, 4 CUDA deselected / 42개 모듈 · 60 HTML 포털 · 14 TO 프리셋 M01~M14 + 5 CAD 해석 전용 A01~A05 · Gmsh Tet10/Tet4 · Hex8 Q1M6/B-bar · 3D 선형 좌굴 · Kratos 0/1 자동검증 · ASME 메쉬 수렴성 · Studio v4.7)
+# (선택) Kratos 10.4.4 통합 포함 전체 검증 (현재 288 passed, 4 CUDA deselected / 43개 모듈 · 60 HTML 포털 · 14 TO 프리셋 M01~M14 + 5 CAD 해석 전용 A01~A05 · Gmsh Tet10/Tet4 · Hex8 Q1M6/B-bar · 3D 선형 좌굴 · HiDeNN p-Multigrid/분리형 B-bar/재료인식 패치/행렬-프리 좌굴 · Kratos 0/1 자동검증 · ASME 메쉬 수렴성 · Studio v4.7)
 uv run pytest -m "not cuda"
 
 # 4. 고수준 Python 라이브러리 API 퀵스타트 실행

@@ -536,31 +536,79 @@ class GeometricMultigridPreconditioner3D:
         self.active_device: str = resolved
         self.use_warp: bool = bool(HAS_WARP and (cfg.use_warp_kernels or resolved.startswith("cuda")))
 
-        # Galerkin macro-element assembly requires exact H8 unit element matrix on Level 0.
-        if cfg.coarse_operator == "galerkin" and solver._ke_h8_24 is None:
+        # p-Multigrid: when Level 0 is p=2 C-HiDeNN, smooth on p=2 and hand residual to p=1 H8 GMG
+        self.is_p_multigrid: bool = bool(any(solver.use_chidenn_axes))
+        self._p_fine_level: GMGLevel | None = None
+        if self.is_p_multigrid:
+            self.effective_coarse_operator: Literal["arithmetic", "galerkin"] = cfg.coarse_operator
+            e0_p = np.ascontiguousarray(E_3d, dtype=np.float64).reshape(solver.nx, solver.ny, solver.nz)
+            if phi_3d is not None:
+                phi_p_flat: np.ndarray | None = np.ascontiguousarray(phi_3d, dtype=np.float64).ravel()
+                act_p = phi_p_flat > 0.0
+            else:
+                phi_p_flat = None
+                if fixed_mask is None:
+                    act_p = np.ones(3 * solver.n_nodes, dtype=bool)
+                else:
+                    act_p = ~np.ascontiguousarray(fixed_mask, dtype=bool).ravel()
+            b_inv_p = _build_safe_block_jacobi_inv(solver, e0_p, act_p, phi_p_flat)
+            p_lvl = GMGLevel(
+                level=0,
+                nx=int(solver.nx),
+                ny=int(solver.ny),
+                nz=int(solver.nz),
+                nnx=int(solver.nnx),
+                nny=int(solver.nny),
+                nnz=int(solver.nnz),
+                solver=solver,
+                E_3d=e0_p,
+                active_mask=act_p,
+                phi_flat=phi_p_flat,
+                b_inv=b_inv_p,
+                omega_eff=float(cfg.omega),
+                coarsen_axes=None,
+                galerkin_csr=None,
+            )
+            p_lvl.omega_eff = self._estimate_safe_omega(p_lvl)
+            self._p_fine_level = p_lvl
+            h_solver = CHiDeNNTDSolver3D(
+                nx=solver.nx,
+                ny=solver.ny,
+                nz=solver.nz,
+                Lx=solver.Lx,
+                Ly=solver.Ly,
+                Lz=solver.Lz,
+                E0=solver.E0,
+                nu=solver.nu,
+                use_chidenn=False,
+                hex_formulation=("b_bar" if getattr(solver, "reduced_volumetric", False) else "standard"),
+            )
+        elif cfg.coarse_operator == "galerkin" and solver._ke_h8_24 is None:
             if cfg.cycle == "w":
                 raise ValueError("W-cycle requires H8 Galerkin coarse operators (use_chidenn=False).")
-            self.effective_coarse_operator: Literal["arithmetic", "galerkin"] = "arithmetic"
+            self.effective_coarse_operator = "arithmetic"
+            h_solver = solver
         else:
             self.effective_coarse_operator = cfg.coarse_operator
+            h_solver = solver
 
-        e0 = np.ascontiguousarray(E_3d, dtype=np.float64).reshape(solver.nx, solver.ny, solver.nz)
+        e0 = np.ascontiguousarray(E_3d, dtype=np.float64).reshape(h_solver.nx, h_solver.ny, h_solver.nz)
         if phi_3d is not None:
             phi_4d_cur: np.ndarray | None = np.ascontiguousarray(phi_3d, dtype=np.float64).reshape(
-                solver.nnx, solver.nny, solver.nnz, 3
+                h_solver.nnx, h_solver.nny, h_solver.nnz, 3
             )
             fixed_4d_cur: np.ndarray | None = None
         else:
             phi_4d_cur = None
             if fixed_mask is None:
-                fixed_4d_cur = np.zeros((solver.nnx, solver.nny, solver.nnz, 3), dtype=bool)
+                fixed_4d_cur = np.zeros((h_solver.nnx, h_solver.nny, h_solver.nnz, 3), dtype=bool)
             else:
                 fixed_4d_cur = np.ascontiguousarray(fixed_mask, dtype=bool).reshape(
-                    solver.nnx, solver.nny, solver.nnz, 3
+                    h_solver.nnx, h_solver.nny, h_solver.nnz, 3
                 )
 
         self.levels: list[GMGLevel] = []
-        cur_solver = solver
+        cur_solver = h_solver
         cur_e = e0
         prev_lvl: GMGLevel | None = None
         for lv in range(cfg.max_levels):
@@ -1111,9 +1159,8 @@ class GeometricMultigridPreconditioner3D:
             )
             wp.copy(lvl.wp_u, lvl.wp_tmp)
 
-    def apply(self, r: np.ndarray) -> np.ndarray:
-        """Apply one symmetric SPD GMG V- or W-cycle to residual vector ``r``."""
-        r_arr = np.ascontiguousarray(r, dtype=np.float64).ravel()
+    def _apply_h_gmg(self, r_arr: np.ndarray) -> np.ndarray:
+        """Apply the internal ``h``-GMG V/W-cycle hierarchy on ``self.levels``."""
         if self._device_resident:
             lvl0 = self.levels[0]
             if not np.any(lvl0.active_mask):
@@ -1128,6 +1175,31 @@ class GeometricMultigridPreconditioner3D:
             self._cycle_warp(0)
             return lvl0.wp_u.numpy()
         return self._cycle_numpy(0, r_arr)
+
+    def apply(self, r: np.ndarray) -> np.ndarray:
+        """Apply one symmetric SPD GMG (or ``p``-Multigrid ``p=2 -> p=1 GMG``) cycle to ``r``."""
+        r_arr = np.ascontiguousarray(r, dtype=np.float64).ravel()
+        if self.is_p_multigrid and self._p_fine_level is not None:
+            p_lvl = self._p_fine_level
+            b = r_arr.copy()
+            b[~p_lvl.active_mask] = 0.0
+            if not np.any(p_lvl.active_mask):
+                return np.zeros_like(b)
+            # Symmetric SPD p-Multigrid: pre-smooth (p=2) -> p=1 H8 GMG -> post-smooth (p=2)
+            u = np.zeros_like(b)
+            for _ in range(self.config.n_pre_smooth):
+                res = b - self._matvec_level(p_lvl, u)
+                u = self._smooth_step(p_lvl, u, res)
+            res_p = b - self._matvec_level(p_lvl, u)
+            e_p1 = self._apply_h_gmg(res_p)
+            e_p1[~p_lvl.active_mask] = 0.0
+            u = u + e_p1
+            for _ in range(self.config.n_post_smooth):
+                res = b - self._matvec_level(p_lvl, u)
+                u = self._smooth_step(p_lvl, u, res)
+            u[~p_lvl.active_mask] = 0.0
+            return u
+        return self._apply_h_gmg(r_arr)
 
     def __call__(self, r: np.ndarray) -> np.ndarray:
         """Callable alias for :meth:`apply`."""
@@ -1147,7 +1219,25 @@ class GeometricMultigridPreconditioner3D:
 
     def level_summary(self) -> list[dict[str, Any]]:
         """Return diagnostic summary for every level in the GMG hierarchy."""
-        return [
+        rows: list[dict[str, Any]] = []
+        if self.is_p_multigrid and self._p_fine_level is not None:
+            pl = self._p_fine_level
+            rows.append(
+                {
+                    "level": -1,
+                    "grid": f"{pl.nx}x{pl.ny}x{pl.nz} (p=2 C-HiDeNN)",
+                    "n_dof": int(3 * pl.solver.n_nodes),
+                    "n_active": int(np.sum(pl.active_mask)),
+                    "omega_eff": round(float(pl.omega_eff), 4),
+                    "coarsen_axes": None,
+                    "direct_coarse": False,
+                    "coarse_operator": "p_multigrid",
+                    "coarse_backend": "none",
+                    "cycle": self.config.cycle,
+                    "is_p_multigrid": True,
+                }
+            )
+        rows.extend(
             {
                 "level": lv.level,
                 "grid": f"{lv.nx}x{lv.ny}x{lv.nz}",
@@ -1159,6 +1249,8 @@ class GeometricMultigridPreconditioner3D:
                 "coarse_operator": "matrix_free" if lv.level == 0 else self.effective_coarse_operator,
                 "coarse_backend": lv.coarse_backend,
                 "cycle": self.config.cycle,
+                "is_p_multigrid": self.is_p_multigrid,
             }
             for lv in self.levels
-        ]
+        )
+        return rows

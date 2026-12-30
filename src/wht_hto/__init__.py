@@ -162,6 +162,7 @@ from wht_hto.solvers.buckling_solver import (
     LinearBucklingResult,
     assemble_geometric_stiffness_hex8,
     assemble_geometric_stiffness_unstructured,
+    solve_linear_buckling_chidenn,
     solve_linear_buckling_structured,
     solve_linear_buckling_unstructured,
 )
@@ -439,6 +440,7 @@ __all__ = [
     "solve_inertia_relief_static",
     "solve_itd_blended_pcg",
     "solve_itd_pure_pgd_als",
+    "solve_linear_buckling_chidenn",
     "solve_linear_buckling_structured",
     "solve_linear_buckling_unstructured",
     "solve_morphed_pgd_displacement",
